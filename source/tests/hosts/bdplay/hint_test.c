@@ -17,7 +17,10 @@
  * the H1 bound is asserted from both sides. */
 #define _GNU_SOURCE
 #define UB_HOST_TEST 1
+#define UB_BD_SIZE_REPORT 1
+#define ub_bus_report capture_report
 #include <pthread.h>
+#include <assert.h>
 static char play_path[160],lock_path[160];
 #define UB_PLAY_DAT play_path
 #define UB_PLAY_LOCK lock_path
@@ -31,6 +34,7 @@ static int x1_unlock(pthread_mutex_t *m){if(m!=x1_skip)x1_held--;return pthread_
 #define pthread_mutex_trylock x1_trylock
 #define pthread_mutex_unlock x1_unlock
 #include "tests/hosts/bdplay/bdplay_units.h"
+#undef ub_bus_report
 #undef pthread_mutex_lock
 #undef pthread_mutex_trylock
 #undef pthread_mutex_unlock
@@ -157,7 +161,7 @@ static void h1_in_time(void){
  CHECK(open_at(UB_DEFAULT_SRT,&took)==0&&took<1500);
  CHECK(!strcmp(fe.path,"/mnt/usb/sub/mem.srt")&&fe.sync_ms==2250);          /* the remembered file with its D */
  play_read(rec);
- CHECK((signed char)rec[0]==-5&&rec[2]==1&&rec[3]==2&&rec[4]==0&&rec[5]==0);   /* the start bytes; b5: the viewer's Off */
+ CHECK((signed char)rec[0]==-8&&fe.attrs[2]==5&&rec[2]==1&&rec[3]==2&&rec[4]==0&&rec[5]==0);   /* the start bytes; b5: the viewer's Off */
  ub_test_ctl_lock();CHECK(!display_intent()&&atomic_read(&bd.display_known));ub_test_ctl_unlock();
  CHECK(lane_on());
  pthread_mutex_lock(&sm);
@@ -180,7 +184,7 @@ static void h1_late(void){
  CHECK(open_at(UB_DEFAULT_SRT,&took)==0&&took>=1450&&took<5000);   /* the H1 bound, from both sides */
  CHECK(!strcmp(fe.path,UB_DEFAULT_SRT));                          /* no autoload */
  play_read(rec);CHECK(!memcmp(rec,before,8));                     /* play_dat untouched */
- CHECK(!lane_on());                                               /* D10: off until a hint */
+ CHECK(!lane_on());                                               /* off until a hint */
  ub_test_ctl_lock();CHECK(display_intent()&&!bd.hint_autoload[0]&&!bd.sync_memory.active);ub_test_ctl_unlock();   /* b5 as stock left it */
  CHECK(wait_until(committed,3000));starts=fe.starts;
  srv_mode(S_ANSWER);                                              /* the hint arrives late */
@@ -276,20 +280,71 @@ static void lt28_flock(void){
  flock(lf,LOCK_UN);close(lf);
  session_end();stop();
 }
+#define UB_CASE_TEST "hint_test"
+#include "tests/ub_test_case.h"
+#define failures bus_test_failures   /* ub_test_case.h counts a case's checks in `failures` */
+/* X1 and X2 over the calls the cases before made (the first case when none ran) */
+static void x_bus_owner(void){
+ if(x1_calls<=100)h1_in_time();
+ CASE("X1");CHECK(x1_calls>100&&!x1_bad);
+ CASE("X2");CHECK(!bus_defects);
+ start();CHECK(wait_until(link_ready,3000));ub_test_ctl_bus_poke();CHECK(bus_defects==1);bus_defects=0;stop();
+}
+static unsigned size_reports;
+static struct ub_sub_pref received;
+int capture_report(const char *service,uint32_t role,uint32_t server,uint16_t op,const void *body,uint16_t n){
+ assert(!strcmp(service,UB_BUS_SVC_ENGAGE)&&role==UB_BUS_ROLE_BDPLAY&&server==UB_BUS_ROLE_ENGAGE);
+ assert(!x1_held&&op==UB_SYS_SUB_PREF_REPORT&&!ub_pref_get(&received,role,body,n));
+ size_reports++;return 0;
+}
+/* Synchronous controller fixture before either thread starts. */
+static void classic_inputs(void){
+ struct ub_api a={0};a.clock=&clock_v;a.loaded=&loaded_v;
+ struct ub_bdplay_hint h=hint_of(0,0,0);
+ struct ub_style_topic t={.position=-11,.font_percent=100};
+ int32_t whole[]={0,1,-29,1,3},pos[]={2,0,3,0,0},out[5];
+ unsigned char raw[8]={23,(unsigned char)-9,0,0,0,1,6,7},after[8];
+ ub_test_bind(&a);ub_test_reset();fe_use();play_reset();
+ int fd=open(play_path,O_WRONLY);assert(fd>=0&&write(fd,raw,8)==8);close(fd);
+ assert(!ub_playdat_start(-8,1,2,1,-1));play_read(after);
+ assert(!memcmp(after,(unsigned char[]){23,247,1,2,1,1,6,7},8));
+ ctl_adopt(1);open_inputs(0);settings_resolve(out,whole);
+ assert(out[2]==8&&!(bd.settings.mask&4));
+ open_inputs(&h);assert(bd.settings.rec[2]==5);
+ bd.eng=&fake_engine;
+ attr_apply(0,whole);assert(fe.attrs[2]==5&&fe.attrs[3]==1&&!(bd.settings.mask&4));
+ style_hand(&t,0,0);assert(fe.attrs[2]==11&&(bd.settings.mask&4));
+ attr_apply(0,pos);open_inputs(&h);style_hand(&t,0,0);attr_apply(0,whole);
+ assert(bd.settings.rec[2]==3&&fe.attrs[2]==3);
+ bd.eng=0;ctl_adopt(2);assert(bd.settings.rec[2]==11);
+ attr_apply(0,pos);bd.style.pos_seen=0;style_hand(&t,0,0);assert(bd.settings.rec[2]==3);
+ t.position=0;style_hand(&t,0,0);assert(!bd.settings.rec[2]);
+ ub_test_reset();
+}
+static void size_choice(void){
+ struct ub_api a={0};a.clock=&clock_v;a.loaded=&loaded_v;
+ ub_test_bind(&a);ub_test_reset();x1_skip=&test_ctl_mu;size_reports=0;
+ int32_t whole[]={0,1,4,1,0},size[]={3,0,0,2,0};
+ ub_test_ctl_lock();(void)ub_hook_set_attr(whole);(void)ub_hook_set_attr(size);ub_test_ctl_unlock();
+ assert(size_reports==1&&received.value[0]==2&&received.rev[0]==2);
+ size[3]=3;(void)ub_hook_set_attr(size);
+ hk.slot[0]=(struct ub_hook_post){.seq=4,.play_gen=1,.kind=UB_POST_ATTR,.rec={3,0,0,1,0}};
+ bd.gen=2;hook_drain();assert(size_reports==1);
+ ub_test_reset();
+}
 int main(void){
  picker_world();
  char dir[]="/tmp/ub820-hint-XXXXXX";
  CHECK(mkdtemp(dir)!=0);
  snprintf(play_path,sizeof play_path,"%s/play",dir);snprintf(lock_path,sizeof lock_path,"%s/lock",dir);
  bus_test_setup();
+ UB_CASE(0,classic_inputs);UB_CASE(0,size_choice);
  {pthread_t st;CHECK(!pthread_create(&st,0,srv_main,0));
-  h1_in_time();h1_late();h1_abandoned();h3_off();h4();lt28_flock();
-  /* X1: every bus call the controller made, none with a lock held */
-  CASE("X1");CHECK(x1_calls>100&&!x1_bad);
-  /* X2: no bus call came from another thread (hooks, the io thread, the presenter's) ... */
-  CASE("X2");CHECK(!bus_defects);
-  /* ... and the owner check is live: a call from the test thread is caught */
-  start();CHECK(wait_until(link_ready,3000));ub_test_ctl_bus_poke();CHECK(bus_defects==1);bus_defects=0;stop();
+  UB_CASE(0,h1_in_time);UB_CASE(0,h1_late);UB_CASE(0,h1_abandoned);UB_CASE(0,h3_off);UB_CASE(0,h4);UB_CASE(0,lt28_flock);
+  /* X1: every bus call the controller made, none with a lock held; X2: no bus call came from another thread (hooks,
+   * the io thread, the presenter's), and the owner check is live: a call from the test thread is caught */
+  UB_CASE(0,x_bus_owner);
+  if(ub_case_finish())bus_test_failures++;
   pthread_mutex_lock(&sm);S.stop=1;pthread_mutex_unlock(&sm);pthread_join(st,0);}
  unlink(play_path);unlink(lock_path);rmdir(dir);
  return bus_test_end("hint_test","H1 in time, late and abandoned, H3 off, H4 pending, stale and reconnect, LT28 flock, the heartbeat's link, X1 no bus call under a lock, X2 one owner thread");

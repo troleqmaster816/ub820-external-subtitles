@@ -1,0 +1,22 @@
+{
+  "format": 2,
+  "id": "external_audio",
+  "order": 21,
+  "helper": [
+    "features/audio/module.c",
+    "features/audio/decoder/decoder.c",
+    "features/audio/format/frame.c",
+    "features/audio/clip/geometry.c",
+    "features/audio/format/lpcm.c",
+    "features/audio/format/qual.c"
+  ],
+  "payloads": [
+    {
+      "name": "libavd",
+      "sources": [
+        "hosts/bdv/audio_filter.c"
+      ],
+      "manifest": "hosts/bdv/audio_filter_hooks.json"
+    }
+  ]
+}

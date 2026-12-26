@@ -1,15 +1,10 @@
 /* Helper side of the subtitle memory. Included by module.c after engage_core.h and style.h.
  *
- * - The player's own subtitle settings live in play_dat (8 bytes, RAM):
- *   0 position, 1 luminance, 2 size, 3 sync, 4 character code, 5 on.
- *   Position and size chosen in the player's menus are saved globally to
- *   sub/ub820_menu.cfg. The sync offset is per film, in ms, and only from a
- *   commit of bdplay's controller (a STORE_COMMIT_SUBMEM, or a row edit's
- *   STORE_STAGE_SUBMEM), never from play_dat; the character code is no longer kept.
+ * Sync and visibility come from the controller's disc facts.
+ * Native BD position, luminance and Size have separate CONFIG keys.
  * - The last folder where a file was chosen is kept in
  *   sub/ub820_subtitles.cfg and handed to the next playback's browser.
- * Nothing here waits on the player: play_dat is read without its lock, and
- * the file is the store's SUBMEM domain (module.c). */
+ * Nothing here waits on the player. The file is the store's SUBMEM domain (module.c). */
 #ifndef UB_SUBTITLE_MEMORY_H
 #define UB_SUBTITLE_MEMORY_H
 #include "features/subtitles/model/sync_offset.h"
@@ -21,67 +16,7 @@
 #define UB_SUB_MEMORY_NAME "ub820_subtitles.cfg"
 #define UB_SUB_MEMORY_MAX 200u
 #define UB_SUB_MEMORY_LINE 320u
-#define PREF_STABLE_SAMPLES 3u
 #define SAVE_DEBOUNCE_MS 5000ull   /* the SUBMEM domain's debounce of learned facts */
-
-/* ---- play_dat observation (no I/O) ----------------------------------------
- * Armed only after this playback's own start write (base = the bytes it
- * stored) or, when the engine already ran without it, from the first stable
- * reading. A stock reset is never taken for a choice:
- *   - byte5 0: dispsrv eject/mode resets (all bytes 0) or subtitles off;
- *   - byte0 and byte1 both 0 at once while byte0 was a far value or byte1
- *     was set: apl_bdv's discEjectAck clears exactly these two.
- * Other changes count per field once they stay the same for
- * PREF_STABLE_SAMPLES stable readings with the engine loaded. */
-enum { PREF_POSITION=0, PREF_SIZE=2, PREF_SYNC=3, PREF_CODE=4 };
-struct prefs_obs {
- int armed,have_prev;
- unsigned char base[8],prev[8];
- unsigned char cand[5];unsigned count[5];
-};
-static void prefs_disarm(struct prefs_obs *o){memset(o,0,sizeof *o);}
-static void prefs_arm(struct prefs_obs *o,const unsigned char bytes[8]){
- memset(o,0,sizeof *o);o->armed=1;memcpy(o->base,bytes,8);memcpy(o->prev,bytes,8);o->have_prev=1;
-}
-static void prefs_forget_candidates(struct prefs_obs *o){memset(o->count,0,sizeof o->count);}
-static int prefs_stock_reset(const struct prefs_obs *o,const unsigned char s[8]){
- int previous=(signed char)o->prev[0];
- if(!s[5])return 1;
- return o->have_prev&&!s[0]&&!s[1]&&o->prev[0]&&(previous>1||previous<-1||o->prev[1]);
-}
-static int prefs_value_ok(unsigned field,unsigned char raw){
- signed char v=(signed char)raw;
- switch(field){
- case PREF_POSITION:return v>=-32&&v<=32;
- case PREF_SIZE:return raw<=2;
- case PREF_SYNC:return v>=-30&&v<=30;
- case PREF_CODE:return raw<=1;
- }
- return 0;
-}
-/* One stable reading. Returns a mask (1<<field) of fields that changed for
- * good; their new values are in o->base. */
-static unsigned prefs_sample(struct prefs_obs *o,const unsigned char s[8],int loaded){
- static const unsigned fields[]={PREF_POSITION,PREF_SIZE,PREF_SYNC,PREF_CODE};
- unsigned changed=0;
- if(!o->armed)return 0;
- if(!loaded||prefs_stock_reset(o,s)){
-  if(loaded)memcpy(o->base,s,8); /* a reset is the new reference, never a choice */
-  prefs_forget_candidates(o);memcpy(o->prev,s,8);o->have_prev=1;return 0;
- }
- o->base[1]=s[1];o->base[5]=s[5];o->base[6]=s[6];o->base[7]=s[7];
- for(unsigned k=0;k<sizeof fields/sizeof *fields;k++){
-  unsigned f=fields[k];
-  if(s[f]==o->base[f]){o->count[f]=0;continue;}
-  if(o->count[f]&&o->cand[f]==s[f])o->count[f]++;else{o->cand[f]=s[f];o->count[f]=1;}
-  if(o->count[f]>=PREF_STABLE_SAMPLES){
-   o->count[f]=0;o->base[f]=s[f];
-   if(prefs_value_ok(f,s[f]))changed|=1u<<f;
-  }
- }
- memcpy(o->prev,s,8);o->have_prev=1;
- return changed;
-}
 
 /* ---- sub/ub820_subtitles.cfg (no I/O) -------------------------------------
  *   last_dir=/mnt/usb/...

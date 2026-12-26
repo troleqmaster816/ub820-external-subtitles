@@ -26,7 +26,12 @@ static const struct ub_option misc_options[] = {{"auto_on_armed", 0, 1, &armed, 
 static struct ub_module region_m = {"region", "", 1, region_options, 0, 0, 0, 0, 0, 0, 0, 0};
 static struct ub_module remote_m = {"remote", "", 1, remote_options, 0, 0, 0, 0, 0, 0, 0, 0};
 static struct ub_module misc_m = {"misc", "", 1, misc_options, 0, 0, 0, 0, 0, 0, 0, 0};
-struct ub_module *const ub_modules[] = {&region_m, &remote_m, &misc_m, 0};
+static int native_p=-128,native_l=-128;
+static const struct ub_option native_opts[] = {
+ {"disc_position",-32,32,&native_p,0,0},{"disc_luminance",-12,0,&native_l,0,0},{0}
+};
+static struct ub_module sub_m={.id="external_subtitles",.enabled=1,.options=native_opts};
+struct ub_module *const ub_modules[] = {&region_m, &remote_m, &misc_m, &sub_m, 0};
 static char logged[4096];
 void ub_log(const char *module, int level, const char *format, ...) {
  va_list ap; size_t n = strlen(logged); (void)module; (void)level;
@@ -94,12 +99,41 @@ static void m9_load(int which) {
  fx.idle = 0;
 }
 
+#define UB_CASE_TEST "config_domain_test"
+static int failures;
+#include "tests/ub_test_case.h"
+static void native_restart(void){
+ const char *base="[external_subtitles]\nposition=-4\ndisc_luminance=1\n";
+ uint32_t n;
+ file("ub820_menu.cfg",base);load();
+ assert(native_p==-128&&native_l==-128);
+ ub_config_stage(native_opts,-17,UB_STORE_NOW,0);
+ ub_config_stage(native_opts+1,-9,UB_STORE_NOW,0);
+ uint32_t mark=freeze();
+ assert(!compose(mark,base,UB_STORE_SRC_TARGET,&n)&&strstr(out,"\nposition=-4\n"));
+ settle(mark,UB_STORE_SAVED,0,1);
+ file("ub820_menu.cfg",out);native_p=native_l=-128;load();
+ assert(native_p==-17&&native_l==-9);
+ ub_config_stage(native_opts,0,UB_STORE_NOW,0);
+ mark=freeze();
+ assert(!compose(mark,"[external_subtitles]\ndisc_luminance=-5\n",UB_STORE_SRC_TARGET,&n));
+ settle(mark,UB_STORE_SAVED,0,2);
+ file("ub820_menu.cfg",out);native_p=native_l=-128;load();
+ assert(native_p==0&&native_l==-5);
+ file("ub820_menu.cfg",0);
+}
 int main(void) {
  unsigned cases = 0;
  uint32_t n, m1, m2;
  struct ub_config_settled s;
  snprintf(dir, sizeof dir, "/tmp/ub820-config-domain-XXXXXX"); assert(mkdtemp(dir));
  setenv("UB_TEST_CONFIG_DIR", dir, 1);
+ UB_CASE(0,native_restart);
+ if(getenv("UB820_TEST_CASE")&&*getenv("UB820_TEST_CASE")){
+  rmdir(dir);if(ub_case_finish())return 1;
+  puts("config_domain_test passed (native_restart)");return 0;
+ }
+ fx_reset();logged[0]=0;
  /* C1: the start-up files: modules.cfg, then the menu choices (which win) */
  file("modules.cfg", "[region]\nbd_region=C\n[remote]\nnetflix_key=netflix\n");
  file("ub820_menu.cfg", "# Written by the UB820 Helper menu\n\n[region]\nbd_region=A\n[other]\nkeep=1\n");
@@ -172,7 +206,7 @@ int main(void) {
  /* STORE_GET: the value in effect, as the file spells it */
  {const struct ub_store_domain *d = ub_config_test_domain(); uint8_t v[32]; int k = d->lookup(d->user, (const uint8_t *)"region.bd_region", 16, 1, v, sizeof v);
   assert(k == 1 && v[0] == 'A'); assert(d->lookup(d->user, (const uint8_t *)"region.nope", 11, 1, v, sizeof v) < 0);} cases++;
- /* O11: a stage inside a store event is a defect (6.5 M6) and is logged */
+ /* O11: a stage inside a store event is a defect and is logged */
  fx.in_store_event = 1; ub_config_stage(&region_options[0], UB_SYS_BD_B, UB_STORE_NOW, 11); fx.in_store_event = 0;
  assert(strstr(logged, "defect: a choice staged inside a store event")); cases++;
  /* C1: an unreadable (over the limits) menu file: MENU_KNOWN 0, nothing of it applied */
@@ -196,7 +230,7 @@ int main(void) {
  m9_load(3);
  assert(region == UB_SYS_BD_STOCK && netflix == UB_SYS_NETFLIX_STOCK && !ub_menu_known_at_start() && !(fx.flags & UB_SYS_F_MENU_KNOWN));
  assert(strstr(logged, "ub820_menu.cfg was read from another USB attachment")); cases++;
- /* minor: compose never writes a file the next start would ignore: a base at the parser's
+ /* compose never writes a file the next start would ignore: a base at the parser's
   * line limit that would grow by the batch's new key is not rewritten (W_COMPOSE) */
  {static char base[UB_CONFIG_LINES * 8 + 16]; size_t k = 0;
   k += (size_t)snprintf(base + k, sizeof base - k, "[misc]\nbrightness=10\n");
@@ -233,7 +267,7 @@ int main(void) {
   /* an invalid assignment after the valid one: replaced too, the file reads back */
   assert(compose(m1, "[misc]\nauto_on_armed=1\nauto_on_armed=bogus\n", UB_STORE_SRC_TARGET, &n) == 0 && !strcmp(out, "[misc]\nauto_on_armed=1\nauto_on_armed=1\n"));}
  settle(m1, UB_STORE_SAVED, 0, 9); cases++;
- /* B1 (F.3): a compare-and-set stage is written only where the stick's own value is the expected one;
+ /* A compare-and-set stage is written only where the stick's own value is the expected one;
   * elsewhere the stick keeps its value and the change settles NOT_SAVED, never SAVED */
  ub_config_stage_cas(&misc_options[0], 1, 0, UB_STORE_NOW, 60); m1 = freeze();
  assert(compose(m1, "[misc]\nbrightness=5\n", UB_STORE_SRC_TARGET, &n) == 0 && strstr(out, "auto_on_armed=1\n"));   /* absent: 0 */
@@ -243,22 +277,22 @@ int main(void) {
  ub_config_stage_cas(&misc_options[0], 0, 1, UB_STORE_NOW, 61); m1 = freeze();   /* the clear of this run's token */
  assert(compose(m1, "[misc]\nauto_on_armed=1\n", UB_STORE_SRC_TARGET, &n) == 0 && !strcmp(out, "[misc]\nauto_on_armed=0\n"));
  settle(m1, UB_STORE_SAVED, 0, 11); s = st(&misc_options[0]); assert(s.chg == 61 && s.saved == UB_STORE_SAVED); cases++;
- /* F.5: a file with a NUL is never rewritten (the writer could not keep the rest of its line); an
+ /* A file with a NUL is never rewritten (the writer could not keep the rest of its line); an
   * edited line keeps its inline comment */
  ub_config_stage(&misc_options[0], 1, UB_STORE_NOW, 62); m1 = freeze();
  {static const char nul[] = "[misc]\nauto_on_armed=0\n# a\0b\n[other]\nkeep=1\n";   /* the key before the NUL, the user's lines after it */
   const struct ub_store_domain *d = ub_config_test_domain();
   assert(d->compose(d->user, m1, (const uint8_t *)nul, sizeof nul - 1, UB_STORE_SRC_TARGET, (uint8_t *)out, UB_CONFIG_FILE_MAX, &n) < 0);}
  assert(compose(m1, "[misc]\nauto_on_armed=0   # set by me\n", UB_STORE_SRC_TARGET, &n) == 0 && !strcmp(out, "[misc]\nauto_on_armed=1 # set by me\n"));
- /* F.6: a comment with a lone CR is one line to the reader (lines end at LF): kept whole, CR and all;
+ /* A comment with a lone CR is one line to the reader (lines end at LF): kept whole, CR and all;
   * a CRLF line keeps its CR */
  assert(compose(m1, "[misc]\nauto_on_armed=0 # first\rsecond\n[other]\nkeep=1\n", UB_STORE_SRC_TARGET, &n) == 0 &&
         !strcmp(out, "[misc]\nauto_on_armed=1 # first\rsecond\n[other]\nkeep=1\n"));
  assert(compose(m1, "[misc]\r\nauto_on_armed=0 # note\r\n", UB_STORE_SRC_TARGET, &n) == 0 && !strcmp(out, "[misc]\r\nauto_on_armed=1 # note\r\n"));
  settle(m1, UB_STORE_SAVED, 0, 12); cases++;
- /* the CPU arm withdrawn with no write (M6). B's modules.cfg holds a breaker written by
+ /* the CPU arm withdrawn with no write. B's modules.cfg holds a breaker written by
   * hand, B's menu file no key: the arm (compare-and-set on 0) writes the token there and settles
-  * UNKNOWN, so the ledger puts it back to pend (M4); ub_config_unstage drops it. The next flush (another
+  * UNKNOWN, so the ledger puts it back to pend; ub_config_unstage drops it. The next flush (another
   * key) keeps B's token, and B's two files read again keep the breaker (a clear staged instead would
   * have written auto_on_armed=0 into the menu file, which is read last and wins) */
  {static char menu_b[256];
@@ -275,7 +309,7 @@ int main(void) {
   settle(m1, UB_STORE_SAVED, 0, 13);
   file("ub820_menu.cfg", out); armed = 0; load(); assert(armed == 1);
   file("ub820_menu.cfg", 0);}
- /* M6 on a change already frozen again: its settlement still reports it once, but a failed one does
+ /* Withdrawal of a change already frozen again: its settlement still reports it once, but a failed one does
   * not put it back, so no later flush writes it; a new stage afterwards is an ordinary change */
  ub_config_stage_cas(&misc_options[0], 1, 0, UB_STORE_NOW, 65); m1 = freeze();
  ub_config_unstage(&misc_options[0]);
@@ -283,7 +317,7 @@ int main(void) {
  s = st(&misc_options[0]); assert(s.chg == 65 && s.saved == UB_STORE_NOT_SAVED && !ub_ledger_dirty(&ledger, 2));
  ub_config_stage(&misc_options[0], 1, UB_STORE_NOW, 66); m1 = freeze(); assert(ub_ledger_in_batch(&ledger, 2));
  settle(m1, UB_STORE_NOT_SAVED, UB_STORE_W_IO, 0); assert(ub_ledger_dirty(&ledger, 2)); cases++;
- /* F.7: a batch with nothing to write (the arm withdrawn while the store had no stick, so the store's
+ /* A batch with nothing to write (the arm withdrawn while the store had no stick, so the store's
   * flush finds no unit; or every compare-and-set missed) leaves the stick as it is: an empty target
   * gets no header and is not replaced (its .old would be dropped), any other base comes back byte for byte */
  m1 = freeze(); settle(m1, UB_STORE_SAVED, 0, 14);                                   /* the requeued 66 written */

@@ -1,0 +1,12 @@
+{"mutants":[
+ {"name": "borrow_pending", "job": "settings_plan_test", "cases": ["per_part"], "what": "borrow pending", "edits": [{"file": "platform/delivery/plan_build.c", "old": "b->unit[i].params[k].value", "new": "b->pending[k].value"}]},
+ {"name": "omit_pending", "job": "settings_plan_test", "cases": ["per_part"], "what": "omit pending", "edits": [{"file": "platform/delivery/premain.c", "old": "v,builder.pending,builder.pending_count,module", "new": "v,0,0,module"}]},
+ {"name": "leak_skipped_part", "job": "settings_plan_test", "cases": ["per_part"], "what": "leak skipped part", "edits": [{"file": "platform/delivery/premain.c", "old": "builder.launch_request=0;builder.pending_count=0;\n }", "new": "builder.launch_request=0;\n }"}, {"file": "platform/delivery/premain.c", "old": "builder.launch_request=0;builder.pending_count=0;\n  include=", "new": "builder.launch_request=0;\n  include="}]},
+ {"name": "ignore_ctk_pin", "job": "settings_plan_test", "cases": ["per_part"], "what": "ignore ctk pin", "edits": [{"file": "platform/ui/module.c", "old": "ui.pinned&&ui.dark", "new": "ui.dark"}]},
+ {"name": "refuse_last_parameter", "job": "settings_plan_test", "cases": ["limits"], "what": "refuse last parameter", "edits": [{"file": "platform/delivery/plan_build.c", "old": "b->pending_count>=UB_PLAN_MAX_PARAMS", "new": "b->pending_count+1>=UB_PLAN_MAX_PARAMS"}]},
+ {"name": "accept_bad_param_name", "job": "settings_plan_test", "cases": ["limits"], "what": "accept bad param name", "edits": [{"file": "platform/delivery/plan_build.c", "old": "!name_ok(symbol)||", "new": ""}]},
+ {"name": "ignore_missing_settings_plan", "job": "settings_plan_test", "cases": ["retry"], "what": "ignore missing settings plan", "edits": [{"file": "platform/ui/module.c", "old": "||!(programs&UB_PREMAIN_SETTING)", "new": ""}]},
+ {"name": "wrong_dark_option", "job": "settings_scroll_test", "cases": ["dark_row"], "what": "wrong dark option", "edits": [{"file": "hosts/setting/settings.c", "old": "listing==LIST_DARK?UB_SYS_O_DARK_MENUS:", "new": "listing==LIST_DARK?UB_SYS_O_UOP:"}]},
+ {"name": "apply_off_start", "job": "settings_scroll_test", "cases": ["dark_row"], "what": "apply off start", "edits": [{"file": "hosts/setting/settings.c", "old": "if(ub_dark_menus==1){", "new": "if(ub_dark_menus==0){"}]},
+ {"name": "forget_dark_value", "job": "premain_loader_test", "cases": ["dark_param"], "what": "forget dark value", "edits": [{"file": "tests/fixtures/plan_tool.c", "old": "ub_plan_param(&b,\"ub_dark_menus\",1)", "new": "ub_plan_param(&b,\"ub_dark_menus\",0)"}]}
+]}

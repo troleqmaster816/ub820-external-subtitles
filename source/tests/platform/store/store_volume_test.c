@@ -9,12 +9,23 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL store_volume_test:%d: %s\n", __LINE__, #c); failures++; } } while (0)
 #define VOL_SECTORS 70000u          /* > 65525 clusters at one sector per cluster, plus FATs */
 
+static struct ub_vol_scratch S;     /* the tests' one volume scratch (one operation at a time) */
 static struct ub_vol_found locate(struct img *m) {
  struct ub_vol_dev d = img_dev(m);
  struct ub_vol_found f;
- uint8_t buf[512];
- CHECK(ub_vol_locate(&d, &f, buf) == 0);
+ CHECK(ub_vol_locate(&d, &f, &S) == 0);
  return f;
+}
+/* The pinned identity of a located volume (the tool's ID_VOLUME fields). */
+static struct ub_ufs_media pin_of(const struct ub_vol_found *r) {
+ struct ub_ufs_media m;
+ memset(&m, 0, sizeof m);
+ m.version = 3; m.flags = r->fs ? UB_UFS_ID_VOLUME : 0; m.fs = r->fs; m.vol_lba = r->lba; m.vbr_digest = r->vbr_digest;
+ return m;
+}
+static int vol_open(struct ub_vol *v, const struct ub_vol_dev *d, const struct ub_vol_found *r) {
+ struct ub_ufs_media m = pin_of(r);
+ return ub_vol_open_pinned(v, d, &m, &S);
 }
 static void one_volume_layouts(void) {
  struct img m;
@@ -59,9 +70,8 @@ static void not_verifiable(void) {
  /* sector 0 unreadable: an I/O error, not "none" */
  {
   struct ub_vol_dev d;
-  uint8_t buf[512];
   img_init(&m, 40000); m.fail_lba_set = 1; m.fail_lba = 0; d = img_dev(&m);
-  CHECK(ub_vol_locate(&d, &r, buf) == -1); img_free(&m);
+  CHECK(ub_vol_locate(&d, &r, &S) == -1); img_free(&m);
  }
 }
 static void walk_and_read(void) {
@@ -80,7 +90,7 @@ static void walk_and_read(void) {
  fat_file(&f, sub, "ENGINE     ", 0, big, sizeof big, 1);                     /* 8.3 only, fragmented */
  fat_file(&f, sub, "UB820_~2CFG", "ub820_subtitles.cfg", big, 1300, 1);
  r = locate(&m); d = img_dev(&m);
- CHECK(ub_vol_open(&v, &d, &r) == 0);
+ CHECK(vol_open(&v, &d, &r) == 0);
  CHECK(ub_vol_lookup_path(&v, "sub/ub820_menu.cfg", &e) == 0 && e.size == 9 && !e.dir);
  CHECK(v.fs->read(&v, &e, out, sizeof out, &got) == 0 && got == 9 && !memcmp(out, "[ui]\nx=1\n", 9));
  CHECK(ub_vol_lookup_path(&v, "SUB/UB820_MENU.CFG", &e) == 0);                 /* case folded */
@@ -119,7 +129,7 @@ static void malformed_entries(void) {
  sub = fat_mkdir(&f, f.root, "SUB        ", "sub");
  fat_file(&f, sub, "UB820_~2CFG", "ub820_subtitles.cfg", (const uint8_t *)"s=1\n", 4, 0);   /* 2 long-name parts */
  r = locate(&m); d = img_dev(&m);
- CHECK(ub_vol_open(&v, &d, &r) == 0);
+ CHECK(vol_open(&v, &d, &r) == 0);
  CHECK(ub_vol_lookup_path(&v, "sub/ub820_subtitles.cfg", &e) == 0);
  s = img_sec(&m, fat_clba(&f, sub));                       /* ".", "..", part 2 (0x42), part 1 (0x01), short */
  CHECK(s[2 * 32] == 0x42 && s[3 * 32] == 0x01);
@@ -149,19 +159,19 @@ static void incomplete_structures(void) {
  img_init(&m, VOL_SECTORS + 4096); img_mbr(&m, 0, 0x0C, 2048, VOL_SECTORS); img_mbr(&m, 1, 0x0C, 1024, 500);
  fat_mkfs(&f, &m, 2048, VOL_SECTORS, 1, "HELPER     ");
  m.fail_lba_set = 1; m.fail_lba = 1024;
- { struct ub_vol_dev d = img_dev(&m); uint8_t buf[512]; CHECK(ub_vol_locate(&d, &r, buf) == -1 && r.fs == UB_UFS_FS_NONE && r.io_error); }   /* a device error, not "no volume" */
+ { struct ub_vol_dev d = img_dev(&m); CHECK(ub_vol_locate(&d, &r, &S) == -1 && r.fs == UB_UFS_FS_NONE && r.io_error); }   /* a device error, not "no volume" */
  img_free(&m);
  /* GPT entries unreadable */
  {
   uint64_t starts[1] = {4096};
   img_init(&m, VOL_SECTORS + 8192); img_gpt(&m, 1, starts, 0); fat_mkfs(&f, &m, 4096, VOL_SECTORS, 1, "HELPER     ");
   m.fail_lba_set = 1; m.fail_lba = 2;
-  { struct ub_vol_dev d = img_dev(&m); uint8_t buf[512]; CHECK(ub_vol_locate(&d, &r, buf) == -1 && r.fs == UB_UFS_FS_NONE && r.io_error); }
+  { struct ub_vol_dev d = img_dev(&m); CHECK(ub_vol_locate(&d, &r, &S) == -1 && r.fs == UB_UFS_FS_NONE && r.io_error); }
   img_free(&m);
  }
- /* the boot sector claims more sectors than its partition holds */
+ /* the boot sector claims more sectors than its partition holds: refused, so uniqueness is unknown */
  img_init(&m, VOL_SECTORS + 4096); img_mbr(&m, 0, 0x0C, 2048, VOL_SECTORS - 100); fat_mkfs(&f, &m, 2048, VOL_SECTORS, 1, "HELPER     ");
- r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates); img_free(&m);
+ r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates && r.incomplete); img_free(&m);
  /* a real FAT16 boot sector (root entries, 16-bit FAT size) is not FAT32 */
  {
   uint8_t *bs;
@@ -190,7 +200,6 @@ static void r8_volume(void) {
  struct ub_vol v;
  struct ub_vol_entry e;
  struct ub_vol_dev d;
- uint8_t buf[512];
  /* a zero-length MBR partition holds no volume (not "up to the disk's end") */
  img_init(&m, VOL_SECTORS + 4096); img_mbr(&m, 0, 0x0C, 2048, 0); fat_mkfs(&f, &m, 2048, VOL_SECTORS, 1, "HELPER     ");
  r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates); img_free(&m);
@@ -207,10 +216,10 @@ static void r8_volume(void) {
   memset(&c, 0, sizeof c); c.m = &m; c.tamper = 1;
   memcpy(c.alt, img_sec(&m, 2), 512); put64(c.alt + 32, 8192 + VOL_SECTORS);
   d.read = counting_read; d.ctx = &c; d.sectors = m.sectors;
-  CHECK(ub_vol_locate(&d, &r, buf) == 0 && r.fs == UB_UFS_FS_FAT32 && r.lba == 4096);
+  CHECK(ub_vol_locate(&d, &r, &S) == 0 && r.fs == UB_UFS_FS_FAT32 && r.lba == 4096);
   img_free(&m);
  }
- /* a directory chain of 300 clusters looping back: caught early (Brent), not after 65536 entries */
+ /* a directory chain of 300 clusters looping back: caught at the first repeated cluster, not after 65536 entries */
  {
   struct counting c;
   uint32_t sub, prev, first10 = 0;
@@ -226,7 +235,7 @@ static void r8_volume(void) {
   memset(&c, 0, sizeof c); c.m = &m;
   d.read = counting_read; d.ctx = &c; d.sectors = m.sectors;
   r = locate(&m);
-  CHECK(ub_vol_open(&v, &d, &r) == 0);
+  CHECK(vol_open(&v, &d, &r) == 0);
   c.reads = 0;
   CHECK(ub_vol_lookup_path(&v, "sub/nothere", &e) == -1 && c.reads < 2000);
   img_free(&m);
@@ -238,7 +247,7 @@ static void r8_volume(void) {
   fat_file(&f, f.root, "ENGAGE     ", "engage", eng, 3, 0);
   fat_entry(&f, f.root, "SUB2       ", 0, 0x10, 0, 0);
   r = locate(&m); d = img_dev(&m);
-  CHECK(ub_vol_open(&v, &d, &r) == 0);
+  CHECK(vol_open(&v, &d, &r) == 0);
   CHECK(ub_vol_lookup_path(&v, "sub2/engage", &e) == -1);
   CHECK(ub_vol_lookup_path(&v, "engage", &e) == 0);
   img_free(&m);
@@ -283,7 +292,7 @@ static void r3_volume(void) {
   fat_file(&f, f.root, "LOOPED  BIN", 0, big, sizeof big, 0);   /* 6 clusters c..c+5 */
   fat_set(&f, c + 3, c + 2);                                   /* D -> C */
   r = locate(&m); d = img_dev(&m);
-  CHECK(ub_vol_open(&v, &d, &r) == 0 && ub_vol_lookup_path(&v, "looped.bin", &e) == 0);
+  CHECK(vol_open(&v, &d, &r) == 0 && ub_vol_lookup_path(&v, "looped.bin", &e) == 0);
   CHECK(v.fs->read(&v, &e, out, sizeof out, &got) == -1);     /* the whole file */
   CHECK(v.fs->read(&v, &e, out, 2100, &got) == -1);           /* a prefix reaching C the second time */
   CHECK(v.fs->read(&v, &e, out, 2048, &got) == 0 && got == 2048 && !memcmp(out, big, 2048));   /* A, B, C, D */
@@ -291,13 +300,14 @@ static void r3_volume(void) {
  img_free(&m);
 }
 
-/* ---- D6: mirrored FATs, the per-cluster end-of-chain rule, walks, the per-walk cache ---- */
+/* ---- mirrored FATs, the per-cluster end-of-chain rule, walks, the per-walk cache ---- */
 static void open_vol(struct img *m, struct ub_vol *v, struct ub_vol_dev *d) {
  struct ub_vol_found r = locate(m);
  *d = img_dev(m);
- CHECK(ub_vol_open(v, d, &r) == 0);
+ CHECK(vol_open(v, d, &r) == 0);
 }
-/* V1: two FATs need mirroring on (ExtFlags bit 7 clear); one FAT needs ExtFlags bits 0-3 zero */
+/* V1: two FATs need mirroring on (ExtFlags bit 7 clear); one FAT needs ExtFlags bits 0-3 zero; either
+ * broken is FAT32 recognised but refused: incomplete */
 static void v1_mirroring(void) {
  struct img m;
  struct fat f;
@@ -305,7 +315,7 @@ static void v1_mirroring(void) {
  img_init(&m, VOL_SECTORS + 4096); img_mbr(&m, 0, 0x0C, 2048, VOL_SECTORS); fat_mkfs(&f, &m, 2048, VOL_SECTORS, 1, "HELPER     ");
  r = locate(&m); CHECK(r.fs == UB_UFS_FS_FAT32);
  put16(img_sec(&m, 2048) + 40, 0x0080);                          /* 2 FATs, mirroring off (FAT1 active) */
- r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates);
+ r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates && r.incomplete);
  put16(img_sec(&m, 2048) + 40, 0x0001);                          /* 2 FATs, mirroring on: bits 0-3 do not matter */
  r = locate(&m); CHECK(r.fs == UB_UFS_FS_FAT32);
  img_free(&m);
@@ -318,7 +328,7 @@ static void v1_mirroring(void) {
   CHECK(v.nfat == 1 && ub_vol_lookup_path(&v, "one.txt", &e) == 0 && v.fs->read(&v, &e, out, sizeof out, &got) == 0 && got == 4);
  }
  put16(img_sec(&m, 2048) + 40, 0x0001);                          /* one FAT that is not FAT 0 */
- r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates);
+ r = locate(&m); CHECK(r.fs == UB_UFS_FS_NONE && !r.candidates && r.incomplete);
  img_free(&m);
 }
 /* V2: reads. Every consumed cluster's FAT entry from both copies; N = clusters the size needs; the i-th
@@ -466,13 +476,13 @@ static void v3_walks(void) {
    for (int k = 0; k < 16; k++) { memcpy(x + k * 32, "FILLER  TXT", 11); x[k * 32 + 11] = 0x20; }
   }
   open_vol(&m, &v, &d);
-  dir.first = d0; dir.size = 0; dir.dir = 1;
+  memset(&dir, 0, sizeof dir); dir.first = d0; dir.dir = 1; dir.vdl_ok = 1;
   memset(&sn, 0, sizeof sn);
   CHECK(v.fs->walk(&v, &dir, note, &sn) == 0 && sn.n == 65536);
   { uint32_t cl = fat_alloc(&f); fat_set(&f, prev, cl); img_sec(&m, fat_clba(&f, cl))[0] = 'X'; }
   memset(&sn, 0, sizeof sn);
   CHECK(v.fs->walk(&v, &dir, note, &sn) == -1 && v.err == UB_VOL_E_CAP);
-  CHECK(v.fs->lookup(&v, &dir, "nothere", 7, &e) == -1 && v.err == UB_VOL_E_CAP);
+  { struct ub_vol_key k = {"nothere", 7, 0, 0}; CHECK(v.fs->lookup(&v, &dir, &k, &e) == -1 && v.err == UB_VOL_E_CAP); }
   img_free(&m);
  }
 }

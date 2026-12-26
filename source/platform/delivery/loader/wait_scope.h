@@ -1,4 +1,4 @@
-/* Audited indefinite public API waits only. Caller PCs name the instruction
+/* Only the listed indefinite public API waits. Caller PCs name the instruction
  * after BL/BLX, with the Thumb bit removed. No ioctl/request replay. */
 #ifndef UB_NATIVE_WAIT_SCOPE_H
 #define UB_NATIVE_WAIT_SCOPE_H

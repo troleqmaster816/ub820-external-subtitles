@@ -14,7 +14,8 @@
  *       64 lowercase hex and an even-length hex build id, labels unique, every row's set has a digest and
  *       every digest a row
  *   S10 ub_storage_set_running on this host (none of the player's files): 0, computed once, one log line;
- *       with the test root and table: the matched set and its row in the log line
+ *       with the test root and table: the matched set and its row in the log line; both lines (a set, set
+ *       0) name the kernel build id the player showed
  *   S11 a read error after a prefix whose hash a row holds: the file is unread, set 0 (no partial hash)
  *   S12 the label is for logs only: relabelled rows match the same way
  *   X   with argv "<v182> <v185>" (store_jobs.py, the gate job storage_set_extracts): the 7 files of each
@@ -236,6 +237,12 @@ static void s10_running(void) {
  ub_storage_set_test_root = ROOT; ub_storage_set_test_rows = rows; ub_storage_set_test_count = 3;
  ub_storage_set_test_reset();
  CHECK(ub_storage_set_running() == 5 && log_lines == before + 2 && strstr(last_log, "storage set 5:") && strstr(last_log, "the B row"));
+ CHECK(strstr(last_log, "; kernel build id 061991168d2a8dbe") != 0);   /* the kernel the player showed, 16 hex */
+ world(7, ids[0]);                                       /* files of no row (all 7 differ), A's kernel */
+ ub_storage_set_test_reset();
+ CHECK(ub_storage_set_running() == 0 && log_lines == before + 3 && strstr(last_log, "storage set 0 (none known)"));
+ /* the kernel first: the list of differing files (up to 7 full hashes) may outgrow the line */
+ CHECK(strstr(last_log, "storage set 0 (none known): raw stick reads and writes stay off; kernel build id 9c250dfe2071f91a; differs from the A row:") != 0);
  ub_storage_set_test_root = 0; ub_storage_set_test_rows = 0; ub_storage_set_test_count = 0;
  ub_storage_set_test_reset();
 }

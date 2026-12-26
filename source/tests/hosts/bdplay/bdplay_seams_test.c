@@ -5,7 +5,7 @@
  * that find no stick, and no engine runs (the engines' platforms are unbound, as in the host tests).
  *
  * Cases: S1 startup: the first hook's initialize() binds TEXT's post to the controller (a
- * post, not a callback into the controller): TEXT's post reaches the controller's eventfd. S2 the two clock readers across a generation change (B2):
+ * post, not a callback into the controller): TEXT's post reaches the controller's eventfd. S2 the two clock readers across a generation change:
  * the engines' read follows the current playback, the presenter's read names its own. S3 the Open hook through
  * the life record and the controller's decision: no engine takes the file, 3, the loaded byte left as
  * stock has it. S4 the Draw hook: the engine published by the controller and the clock's mailbox. S5 Set_Attr and
@@ -14,8 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "hosts/bdplay/bdplay.h"
-#include "hosts/bdplay/sub_state.h"
+#include "features/subtitles/host/sub_host.h"
+#include "features/subtitles/host/sub_state.h"
 #include "features/subtitles/model/set_attr_record.h"
 
 #define CHECK(c) do { if (!(c)) { printf("bdplay_seams_test FAILED: %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -23,6 +23,7 @@
 /* the firmware's libufs folder calls (io.c): no stick */
 int UFS_OpenDir(const char *p, uint32_t *h) { (void)p; (void)h; return -1; }
 int UFS_ReadDir(uint32_t h, void *e, void **r) { (void)h; (void)e; (void)r; return -1; }
+int UFS_Stat(const char *p, void *o) { (void)p; (void)o; return -1; }
 int UFS_CloseDir(uint32_t h) { (void)h; return 0; }
 int UFS_GetMediaInfo(const char *p, void *o) { (void)p; (void)o; return -1; }
 
@@ -61,7 +62,7 @@ int main(void) {
  ub_engines_test_post();
  CHECK(ub_ctl_test_posts() == g + 1u);
 
- /* S3: the natural Open: no engine for the file, 3, the loaded byte as stock has it at an Open (0, F4); a new
+ /* S3: the natural Open: no engine for the file, 3, the loaded byte as stock has it at an Open (0); a new
   * playback generation, ACTIVE without a subtitle */
  g = ub_life_play_gen();
  fw_loaded = 0;

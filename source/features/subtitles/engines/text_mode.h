@@ -1,10 +1,10 @@
-/* TEXT mode of the apl_meda_bdplay payload: SRT cues rendered by
+/* TEXT mode in apl_meda_bdplay and apl_meda_dvdv. Text cues are rendered by
  * libubsubtext (Classic = the native look bit for bit; other styles per ABI
  * 1.1), scheduled by text_sched.h (prepared ahead, shown at display time on
- * the shared media clock), shown by the one presenter (hosts/bdplay/present/)
+ * the shared media clock), shown by the one presenter (features/subtitles/present/)
  * through TEXT's source operations (text_source.h).
  *
- * Modes (handoff from the helper, modules.cfg text_renderer):
+ * Modes in the handoff from Helper:
  *   SHADOW  retired (a handoff naming it is invalid);
  *   OWN     the firmware's ESL engine is never opened (Helper's hooks answer for
  *           it) and the presenter shows the cues on DAVEX layer 0; a failure
@@ -56,39 +56,44 @@
 #include "lib/subtext/include/ub_subtext.h"
 #include "lib/subtext/include/ub_subtext_looks.h"
 #include "lib/subtext/include/ub_subtext_sniff.h"   /* UB_ST_FORMAT_*: what the file was read as */
+#include "features/subtitles/engines/text_limits.h"   /* UB_TEXT_MAX_FILE, the engine limits the font checker shares */
 
 /* The player's ROM fonts the looks name (ub_subtext_looks.h); a test points
  * UB_TEXT_FONT_DIR at a copy. */
 #ifndef UB_TEXT_FONT_DIR
 #define UB_TEXT_FONT_DIR "/usr/local/fonts"
 #endif
+/* The user's fonts that passed engage's checker (UB_ST_USER_FONT_RAM_DIR/<16 hex>); a test points it at a copy. */
+#ifndef UB_TEXT_UFONT_DIR
+#define UB_TEXT_UFONT_DIR UB_ST_USER_FONT_RAM_DIR
+#endif
+enum { UB_TEXT_UF_FILM = 0, UB_TEXT_UF_PREVIEW, UB_TEXT_UF_WANTS };   /* who wants a user font: the film's look, the room's preview */
 #define UB_TEXT_PATH_MAX 256u
 #define UB_TEXT_LATE_MS 50            /* shown this long after due: late (more than a 24p frame) */
 #define UB_TEXT_SUMMARY_MS 60000u
 #define UB_TEXT_PREMAP_MS 1500        /* = UB_PGS_PREMAP_MS */
 /* The window stays mapped this long with nothing shown: a catch-up after a
- * seek into an unmapped window paid the map (a 60 Hz soak on the player: commit
+ * seek into an unmapped window paid the map (with Helper at 60 Hz, commit
  * p50 124 ms after a 3 s gap, 33 ms mapped); a film's gaps are rarely longer. */
 #define UB_TEXT_UNMAP_IDLE_MS 30000
 /* A clear this close before the next cue is not sent on its own: the next
  * cue's commit clears it (two commits in a row queued behind each other at
- * the server: 71 of 315 cue changes in a soak came within 50 ms). The old
+ * the server: 71 of 315 cue changes observed with Helper came within 50 ms). The old
  * cue shows at most this much longer: two frames of the fastest output the
  * player has (60 Hz), so never more than two frames at any output rate, and
  * no read of the shared vsync grid (not under the ownership guard; an inherited
  * 24p lock after a rate change). A deliberate two-frame
  * gap at 24p (83 ms) stays. */
 #define UB_TEXT_MERGE_US (2 * 1000000 / 60)
-#define UB_TEXT_MAX_FILE (4u << 20)
 #define UB_TEXT_NO_SLOT (-1000)
 #define UB_TEXT_EPOCH_GONE (-1001)
-#define UB_TEXT_LIB_TRIES 2           /* a failing library is tried in two sessions, then never again (design 2.4) */
+#define UB_TEXT_LIB_TRIES 2           /* stop trying to load the library after two failures in this process */
 
 /* Beyond pgs_mode.h's platform (UFS, the host's snapshots): the loader, struct ub_text_platform (engines.h). */
 static const struct ub_text_platform *ub_text_pf;
 
-/* TEXT's log: channel "text" of the one RAM log, its legacy formatter kept byte for byte (at most 447 bytes
- * with the newline), as ub_pgs_log. */
+/* Keep the format of the shared RAM log's "text" channel stable for log readers.
+ * Each line takes at most 447 bytes including the newline. */
 static void ub_text_log(const char *fmt, ...) {
  char line[448];
  int n;
@@ -138,7 +143,7 @@ enum {
  *   HANDOFF  no valid handoff record from the helper
  *   FILE     the file cannot be read through UFS
  *   SIZE     the file is over 4 MiB
- *   PARSE    the parser refused the file (encoding not supported, no cues...)
+ *   PARSE    the parser refused the file (e.g. unsupported encoding)
  *   STYLE    not even Classic could be resolved (a look's own error is shown as
  *            Classic inside TEXT, never a failure)
  *   WINDOW   the DAVEX window or buffer could not be opened
@@ -146,7 +151,7 @@ enum {
  * The core reads them as UB_ENGINE_FAIL_* (sub_sync.h, ub_text_engine_now). */
 enum { UB_TEXT_FAIL_NONE = 0, UB_TEXT_FAIL_LIBRARY, UB_TEXT_FAIL_HANDOFF, UB_TEXT_FAIL_FILE, UB_TEXT_FAIL_SIZE,
        UB_TEXT_FAIL_PARSE, UB_TEXT_FAIL_STYLE, UB_TEXT_FAIL_WINDOW,
-       UB_TEXT_FAIL_MEMORY };   /* appended: no memory for the file or its parse (was FILE / PARSE) */
+       UB_TEXT_FAIL_MEMORY };   /* no memory for the file or its parse */
 /* The presenter-side counters of TEXT (the source's, text_source.h), published under the control lock
  * after each landed commit and at the source's release, for the summary. */
 struct ub_text_stats {
@@ -207,6 +212,13 @@ static struct {
  int green_committed;        /* that edit was committed: the next saved look carries it */
  int green_scope;            /* the scope the edit shows in (fixed at its first preview) */
  struct ub_text_stats stats;      /* the TEXT source's counters, as it last published them (text_source.h) */
+ /* the user's fonts (ub_text_ufonts_sync, the producer; the environment pass): the family the film's look and the
+  * room's preview want ("" none; uf_want_req: the room request the preview's came from), the ids of wanted ones that
+  * were not there at the last sync ("" none), and the arrivals the environment pass saw */
+ char uf_want[UB_TEXT_UF_WANTS][UB_FONT_FAMILY_BYTES];
+ uint32_t uf_want_req;
+ char uf_missing[UB_TEXT_UF_WANTS][UB_FONT_ID_HEX + 1];
+ uint32_t uf_arrivals;
 } ub_text_ctl = {.lock = PTHREAD_MUTEX_INITIALIZER, .out_profile = -1, .bright = -1};
 /* The newest STYLE pair the controller handed (ub_text_style): one engage generation's
  * look document and Classic's size, keyed by (engage epoch, generation), behind a lock of its own (a leaf, never
@@ -246,7 +258,6 @@ static void ub_text_clk_locked(void) {
   ub_text_ctl.epoch++; ub_text_ctl.clk_jumped = 1;
  }
  ub_text_ctl.clk_gen = c->gen; ub_text_ctl.clk_play = c->play_gen;
- UB_CLOCK_REC(UB_CREC_EVAL_TEXT, c, sizeof *c, ub_pgs_ms());
 }
 static int ub_text_clk_valid_locked(void) { return (ub_text_ctl.clock.flags & UB_CLK_VALID) != 0; }
 /* Subtitle time = media time + D (sub_sync.h, as PGS and the ring). */
@@ -316,8 +327,8 @@ static int ub_text_start_d(const char *path, int mode, unsigned level, int32_t s
  return 0;
 }
 /* The whole-second form: D = 1000 * sync_s until D has an owner, then the
- * owner's D is kept. Unused: nothing calls it; it stays harmless until it
- * is removed. */
+ * owner's D is kept. This entry point accepts seconds, while the
+ * controller supplies milliseconds to ub_text_start_d. */
 __attribute__((unused)) static int ub_text_start(const char *path, int mode, unsigned level, int sync_s, const int32_t *attrs) {
  int32_t a[5];
  if (attrs) { memcpy(a, attrs, sizeof a); a[4] = sync_s; attrs = a; }   /* the record keeps its own seconds */
@@ -693,6 +704,187 @@ static int ub_text_fonts_arrived(void) {
   if (!(tried >> i & 1u) && !(asked >> i & 1u) && ub_text_bundled_present(i, path, sizeof path)) { asked |= 1u << i; any = 1; }
  return any;
 }
+/* The user's fonts (features/subtitles/model/font_index.h): engage's user-font owner puts each font its checker passed
+ * at UB_TEXT_UFONT_DIR/<16 lower-case hex> (renamed into place complete, never written again: the bytes of an id never
+ * change); a look names it as the family user:<those digits>. The engine's thread (the producer, the engine's only
+ * caller) registers the ones a look wants, borrowed from a read-only mapping (the checked bytes, kept out of the
+ * engine heap), and releases the ones no look wants:
+ *   wanted   at most two families, the film's look (while a TEXT session lives) and the room's preview (while its
+ *            request lives), each read from its parsed look in the scope of its profile (ub_text_style_from);
+ *   sync     before a look is resolved or a preview laid out, and at every producer step after the slots' memory was
+ *            freed: releases first (a font a layout still uses answers EBUSY and stays for a later sync), then registers
+ *            what is wanted, at most UB_UF_TEXT_MAX at once; a family not there is tried again after an arrival, one
+ *            the engine had no memory or slot for after a release;
+ *   failed   a file engage's owner would not have put there (not a regular file of ours, writable by others, empty or
+ *            over UB_UF_FILE_MAX) or bytes the engine refused: skipped while its ID is in the failure ring;
+ *   arrival  the environment pass opens the path of a wanted font that was not there (at most two a second) and asks
+ *            the producer's sync when it is.
+ * A registered font stays while it is wanted, also after its file was unlinked (the mapping keeps its bytes). Every
+ * registration or release moves ub_text_ufonts_gen (the preview's key) and wakes the presenter. A registration of the
+ * film's family outside the film's own resolve is a new epoch: a cue drawn without it is laid out again from the
+ * present (a restyle would not do: layout_restyle keeps the glyphs of a layout whose style did not change). */
+#define UB_TEXT_UF_REGS UB_UF_TEXT_MAX   /* user fonts registered at once (font_index.h: the engine's slots allow it) */
+#define UB_TEXT_UF_FAILED 32u   /* ids remembered as failed (a ring: eviction allows a retry) */
+static struct {
+ struct { char family[UB_FONT_FAMILY_BYTES]; uint32_t font; const void *map; uint32_t bytes; } reg[UB_TEXT_UF_REGS];   /* font 0: free */
+ char failed[UB_TEXT_UF_FAILED][UB_FONT_ID_HEX + 1];
+ uint32_t nfailed;
+ /* per want: the family not there (tried again after an arrival), the one waiting for memory, a slot or room among
+  * the registered (tried again after a release), and the arrivals and releases they saw */
+ char missing[UB_TEXT_UF_WANTS][UB_FONT_FAMILY_BYTES], waiting[UB_TEXT_UF_WANTS][UB_FONT_FAMILY_BYTES];
+ uint32_t missing_at[UB_TEXT_UF_WANTS], waiting_at[UB_TEXT_UF_WANTS];
+ uint32_t releases;              /* user fonts released so far */
+ uint32_t maps;                  /* mappings alive (the log, tests) */
+} ub_text_uf;                    /* the producer's */
+static uint32_t ub_text_ufonts_gen;   /* +1 at every registration or release (atomic): the room preview's key */
+static int ub_text_uf_preview_live(uint32_t req);
+#define UB_TEXT_UF_PATH (sizeof UB_TEXT_UFONT_DIR + UB_FONT_ID_HEX + 1u)
+/* a family (at most cap - 1 bytes kept) into dst; the path of id in the RAM directory */
+static void ub_text_uf_copy(char *dst, size_t cap, const char *src) { size_t n = strnlen(src, cap - 1u); memcpy(dst, src, n); dst[n] = 0; }
+static void ub_text_uf_path(char out[UB_TEXT_UF_PATH], const char *id) {
+ memcpy(out, UB_TEXT_UFONT_DIR, sizeof UB_TEXT_UFONT_DIR - 1u); out[sizeof UB_TEXT_UFONT_DIR - 1u] = '/';
+ memcpy(out + sizeof UB_TEXT_UFONT_DIR, id, UB_FONT_ID_HEX); out[UB_TEXT_UF_PATH - 1u] = 0;
+}
+static void ub_text_uf_want(int who, const char *family, uint32_t req) {
+ pthread_mutex_lock(&ub_text_ctl.lock);
+ ub_text_uf_copy(ub_text_ctl.uf_want[who], sizeof ub_text_ctl.uf_want[who], family);
+ if (who == UB_TEXT_UF_PREVIEW) ub_text_ctl.uf_want_req = req;
+ pthread_mutex_unlock(&ub_text_ctl.lock);
+}
+static int ub_text_uf_failed(const char *id) {
+ for (unsigned i = 0; i < UB_TEXT_UF_FAILED; i++) if (!strcmp(ub_text_uf.failed[i], id)) return 1;
+ return 0;
+}
+/* One wanted family into the engine. 1 registered; 0 not there (ENOENT); -1 failed for good (marked); -2 no memory or
+ * no font slot (tried again after a release). */
+static int ub_text_uf_add(unsigned slot, const char *family, const char *id) {
+ struct ub_st_font_opts fo;
+ char path[UB_TEXT_UF_PATH];
+ unsigned mode, uid;
+ int64_t size;
+ uint32_t font = 0;
+ void *m;
+ int fd, rc;
+ ub_text_uf_path(path, id);
+ /* never a FIFO waited on, never a link followed */
+ if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) < 0) {
+  if (errno == ENOENT) return 0;
+  rc = -errno;
+  goto failed;
+ }
+ if (ub_text_fileinfo(fd, &mode, &uid, &size) || !S_ISREG(mode) || uid != (unsigned)geteuid() || (mode & 022) || size < 1 || size > (int64_t)UB_UF_FILE_MAX) {
+  close(fd);
+  rc = UB_ST_EINVAL;
+  goto failed;
+ }
+ m = mmap(0, (size_t)size, PROT_READ, MAP_PRIVATE, fd, 0);
+ close(fd);
+ if (m == MAP_FAILED) { ub_text_log("font %s not registered now: no memory to map it", family); return -2; }
+ ub_text_uf.maps++;
+ memset(&fo, 0, sizeof fo);
+ fo.size = sizeof fo; fo.backend = UB_ST_BACKEND_FT213; fo.flags = UB_ST_FONT_BORROW; fo.family = family;
+ if ((rc = ub_text_lib.api->font_add_memory(ub_text_lib.e, m, (uint32_t)size, &fo, &font))) {
+  munmap(m, (size_t)size); ub_text_uf.maps--;
+  if (rc == UB_ST_ENOMEM || rc == UB_ST_ELIMIT) { ub_text_log("font %s not registered now (%d): tried again after a release", family, rc); return -2; }
+  goto failed;
+ }
+ ub_text_uf_copy(ub_text_uf.reg[slot].family, sizeof ub_text_uf.reg[slot].family, family);
+ ub_text_uf.reg[slot].font = font; ub_text_uf.reg[slot].map = m; ub_text_uf.reg[slot].bytes = (uint32_t)size;
+ ub_text_log("font %s registered (%u bytes)", family, (unsigned)size);
+ return 1;
+failed:
+ ub_text_uf_copy(ub_text_uf.failed[ub_text_uf.nfailed], sizeof ub_text_uf.failed[0], id);
+ ub_text_uf.nfailed = (ub_text_uf.nfailed + 1u) % UB_TEXT_UF_FAILED;
+ ub_text_log("font %s not usable (%d): drawn in another font", family, rc);
+ return -1;
+}
+/* The sync (producer thread; see above). film: called from the film's own resolve (its layouts come after it). */
+static void ub_text_ufonts_sync(int film) {
+ char want[UB_TEXT_UF_WANTS][UB_FONT_FAMILY_BYTES], missing[UB_TEXT_UF_WANTS][UB_FONT_ID_HEX + 1];
+ uint32_t arrivals, req;
+ unsigned i, k;
+ int moved = 0, replan = 0, live;
+ if (!ub_text_lib.api || !ub_text_lib.e) return;
+ pthread_mutex_lock(&ub_text_ctl.lock);
+ memcpy(want, ub_text_ctl.uf_want, sizeof want);
+ if (!ub_text_ctl.want) want[UB_TEXT_UF_FILM][0] = 0;   /* no TEXT session: the film wants nothing */
+ req = ub_text_ctl.uf_want_req; arrivals = ub_text_ctl.uf_arrivals;
+ pthread_mutex_unlock(&ub_text_ctl.lock);
+ live = ub_text_uf_preview_live(req);                    /* its own lock, never nested with the control lock */
+ if (!live) want[UB_TEXT_UF_PREVIEW][0] = 0;
+ /* release first: a registered font no look wants (EBUSY: a layout still uses it, a later sync) */
+ for (i = 0; i < UB_TEXT_UF_REGS; i++) {
+  int rc;
+  if (!ub_text_uf.reg[i].font || !strcmp(ub_text_uf.reg[i].family, want[0]) || !strcmp(ub_text_uf.reg[i].family, want[1])) continue;
+  if ((rc = ub_text_lib.api->font_remove(ub_text_lib.e, ub_text_uf.reg[i].font)) == UB_ST_EBUSY) continue;
+  munmap((void *)ub_text_uf.reg[i].map, ub_text_uf.reg[i].bytes); ub_text_uf.maps--;
+  ub_text_log("font %s released%s", ub_text_uf.reg[i].family, rc ? " (the engine did not know it)" : "");
+  memset(&ub_text_uf.reg[i], 0, sizeof ub_text_uf.reg[i]);
+  ub_text_uf.releases++; moved = 1;
+ }
+ /* then register what is wanted */
+ for (k = 0; k < UB_TEXT_UF_WANTS; k++) {
+  char id[UB_FONT_ID_HEX + 1];
+  unsigned slot = UB_TEXT_UF_REGS;
+  int have = 0, rc;
+  missing[k][0] = 0;
+  if (!ub_font_family_get(want[k], id) || (k && !strcmp(want[k], want[0]))) continue;
+  for (i = 0; i < UB_TEXT_UF_REGS; i++) {
+   if (ub_text_uf.reg[i].font && !strcmp(ub_text_uf.reg[i].family, want[k])) have = 1;
+   else if (!ub_text_uf.reg[i].font && slot == UB_TEXT_UF_REGS) slot = i;
+  }
+  if (have || ub_text_uf_failed(id)) continue;
+  if (!strcmp(ub_text_uf.missing[k], want[k]) && ub_text_uf.missing_at[k] == arrivals) { memcpy(missing[k], id, sizeof id); continue; }
+  if (!strcmp(ub_text_uf.waiting[k], want[k]) && ub_text_uf.waiting_at[k] == ub_text_uf.releases) continue;
+  ub_text_uf.missing[k][0] = ub_text_uf.waiting[k][0] = 0;
+  if (slot == UB_TEXT_UF_REGS) {               /* every place taken by fonts a layout still uses: the next release */
+   ub_text_log("font %s not registered now: %u user fonts in use; drawn in another font", want[k], UB_TEXT_UF_REGS);
+   rc = -2;
+  } else rc = ub_text_uf_add(slot, want[k], id);
+  if (!rc) {
+   ub_text_uf_copy(ub_text_uf.missing[k], sizeof ub_text_uf.missing[k], want[k]); ub_text_uf.missing_at[k] = arrivals;
+   memcpy(missing[k], id, sizeof id);
+  } else if (rc == -2) {
+   ub_text_uf_copy(ub_text_uf.waiting[k], sizeof ub_text_uf.waiting[k], want[k]); ub_text_uf.waiting_at[k] = ub_text_uf.releases;
+  } else if (rc == 1) {
+   moved = 1;
+   if (!film && (!k || !strcmp(want[k], want[UB_TEXT_UF_FILM]))) replan = 1;   /* the film's cues were drawn without it */
+  }
+ }
+ pthread_mutex_lock(&ub_text_ctl.lock);
+ memcpy(ub_text_ctl.uf_missing, missing, sizeof missing);
+ if (replan) ub_text_ctl.epoch++;
+ pthread_mutex_unlock(&ub_text_ctl.lock);
+ if (moved) { __atomic_add_fetch(&ub_text_ufonts_gen, 1u, __ATOMIC_ACQ_REL); ub_text_wake_presenter(); }
+ if (replan) { ub_text_log("replan: the film's user font registered"); ub_text_kick(); }
+}
+/* Environment pass (controller thread): a wanted user font that was not there and is now; 1 when one arrived (the
+ * producer then registers it at its next sync). At most UB_TEXT_UF_WANTS opens, only while one is missing. */
+static int ub_text_ufonts_arrived(void) {
+ char missing[UB_TEXT_UF_WANTS][UB_FONT_ID_HEX + 1], path[UB_TEXT_UF_PATH];
+ int any = 0;
+ pthread_mutex_lock(&ub_text_ctl.lock);
+ memcpy(missing, ub_text_ctl.uf_missing, sizeof missing);
+ pthread_mutex_unlock(&ub_text_ctl.lock);
+ for (unsigned k = 0; k < UB_TEXT_UF_WANTS && !any; k++) {
+  int fd;
+  if (!missing[k][0]) continue;
+  ub_text_uf_path(path, missing[k]);
+  if ((fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)) >= 0) { close(fd); any = 1; }
+ }
+ if (any) {
+  pthread_mutex_lock(&ub_text_ctl.lock);
+  ub_text_ctl.uf_arrivals++;
+  memset(ub_text_ctl.uf_missing, 0, sizeof ub_text_ctl.uf_missing);   /* the producer's next sync says again what is missing */
+  pthread_mutex_unlock(&ub_text_ctl.lock);
+ }
+ return any;
+}
+/* A new engine (the load) holds no user font: what an earlier one held is forgotten (tests reload the engine). */
+static void ub_text_ufonts_forget(void) {
+ for (unsigned i = 0; i < UB_TEXT_UF_REGS; i++) if (ub_text_uf.reg[i].font) { munmap((void *)ub_text_uf.reg[i].map, ub_text_uf.reg[i].bytes); ub_text_uf.maps--; }
+ memset(ub_text_uf.reg, 0, sizeof ub_text_uf.reg);
+}
 /* The ROM's CJK fallback font (UB_ST_ROM_FALLBACK_FILE) mapped read-only once per
  * process: the bundled FreeType reads it in place (font_add_memory keeps the caller's
  * bytes), so its 2.4 MB never enter the engine heap; pages come from the ROM file as
@@ -737,10 +929,7 @@ static int ub_text_load_try(const struct ub_text_handoff *ho, char *why, size_t 
  }
  memset(&host, 0, sizeof host);
  host.size = sizeof host; host.log = ub_text_host_log; host.now_us = ub_text_host_now; host.resolve = ub_text_host_resolve;
- memset(&lim, 0, sizeof lim);
- /* 24 MiB: the looks' boxes and shadows on 1080p, the shown cue plus three ahead and a
-  * preview (a cap, not a reservation: the heap grows as used) */
- lim.size = sizeof lim; lim.max_file_bytes = UB_TEXT_MAX_FILE; lim.heap_bytes = 24u << 20;
+ ub_text_limits(&lim);   /* the font checker's limits too (text_limits.h): a user font it passed fits here */
  if ((rc = ub_text_lib.api->engine_create(&host, &lim, &ub_text_lib.e))) { snprintf(why, cap, "engine_create %d", rc); ub_text_lib.api = 0; return -1; }
  {
   /* Classic: rom:F015T on the player's FreeType 2.3.11 (fw2311, bit for bit as native);
@@ -793,6 +982,7 @@ static int ub_text_load_try(const struct ub_text_handoff *ho, char *why, size_t 
               fi.backend_version >> 16, (fi.backend_version >> 8) & 255u, fi.backend_version & 255u);
  }
  __atomic_store_n(&ub_text_fonts_tried, 0, __ATOMIC_RELEASE); __atomic_store_n(&ub_text_fonts_have, 0, __ATOMIC_RELEASE);
+ ub_text_ufonts_forget();
  (void)ub_text_fonts_add();     /* the ones the helper has copied by now; later ones on arrival */
  memcpy(ub_text_lib.sha256, ho->sha256, sizeof ub_text_lib.sha256);
  __atomic_store_n(&ub_text_lib.loaded, 1, __ATOMIC_RELEASE);
@@ -848,7 +1038,7 @@ static void ub_text_free_slot_memory(void) {          /* FREE slots: their layou
   }
 }
 /* The glyphs most cues use, warmed in the producer's idle time at load and
- * after a restyle (a 60 Hz soak on the player: catch-ups after a seek prepared cold):
+ * after a restyle (with Helper at 60 Hz, seek catch-ups needed cold glyphs):
  * Latin, the Polish letters, digits and punctuation, plain and italic. */
 static const char ub_text_charset_srt[] =
  "1\n00:00:00,000 --> 00:00:01,000\n"
@@ -971,14 +1161,21 @@ static void ub_text_look_adopt(void) {
 /* UB_PROFILE_* (sub_present.h) -> UB_ST_PROFILE_* / the scope GREEN edits */
 static uint32_t ub_text_st_profile(int out) { return out == UB_PROFILE_HDR ? UB_ST_PROFILE_HDR : out == UB_PROFILE_DV ? UB_ST_PROFILE_DV : UB_ST_PROFILE_SDR; }
 static uint32_t ub_text_green_scope(int out) { return out == UB_PROFILE_HDR ? UB_ST_SCOPE_HDR : out == UB_PROFILE_DV ? UB_ST_SCOPE_DV : UB_ST_SCOPE_BASE; }
+/* The scope a profile's values come from (BASE inherited by the library when the profile's own section is silent). */
+static uint32_t ub_text_profile_scope(uint32_t profile) {
+ return profile == UB_ST_PROFILE_HDR ? UB_ST_SCOPE_HDR : profile == UB_ST_PROFILE_DV ? UB_ST_SCOPE_DV : UB_ST_SCOPE_SDR;
+}
 /* A style from the look text with the player's attributes, for a profile; a
  * GREEN edit in progress (bright >= 0) sets text.brightness in the scope GREEN
- * saves to (style_brightness.h), so the edit shows as it will be saved. */
+ * saves to (style_brightness.h), so the edit shows as it will be saved. who: the film's look or the room's preview
+ * (req: its request); the user font the look names for that profile is that one's wanted family, synced before the
+ * style is resolved (the layouts made from it then find it). */
 static int ub_text_style_from(const char *look, uint32_t n, uint32_t profile, int green_scope, int bright, const struct ub_st_native_attrs *na,
-                              struct ub_st_style **out) {
+                              int who, uint32_t req, struct ub_st_style **out) {
  const struct ub_subtext_api *A = ub_text_lib.api;
  struct ub_st_style_doc *d = 0;
  struct ub_st_diag diag;
+ char family[64], id[UB_FONT_ID_HEX + 1];
  int rc;
  memset(&diag, 0, sizeof diag); diag.size = sizeof diag;
  if (n || bright >= 0) {
@@ -993,6 +1190,10 @@ static int ub_text_style_from(const char *look, uint32_t n, uint32_t profile, in
    (void)A->style_set(d, (uint32_t)green_scope, "text.brightness", v);
   }
  }
+ family[0] = 0;
+ if (!d || A->style_get(d, ub_text_profile_scope(profile), "font.family", family, sizeof family, 0) || !ub_font_family_get(family, id)) family[0] = 0;
+ ub_text_uf_want(who, family, req);
+ ub_text_ufonts_sync(who == UB_TEXT_UF_FILM);
  rc = A->style_resolve(ub_text_lib.e, d, profile, na, out);
  if (d) A->style_doc_free(d);
  return rc;
@@ -1007,7 +1208,7 @@ static int ub_text_resolve(const int32_t attrs[5], int level) {
  pthread_mutex_unlock(&ub_text_ctl.lock);
  ub_text_native_attrs(&na, attrs, level);
  ub_text_p.profile = ub_text_st_profile(out);
- if ((rc = ub_text_style_from(ub_text_p.look, ub_text_p.look_n, ub_text_p.profile, bright >= 0 ? scope : (int)ub_text_green_scope(out), bright, &na, &s))) return rc;
+ if ((rc = ub_text_style_from(ub_text_p.look, ub_text_p.look_n, ub_text_p.profile, bright >= 0 ? scope : (int)ub_text_green_scope(out), bright, &na, UB_TEXT_UF_FILM, 0, &s))) return rc;
  if (ub_text_p.style) ub_text_lib.api->style_free(ub_text_p.style);
  ub_text_p.style = s;
  ub_text_p.warm_more = 1;
@@ -1226,7 +1427,7 @@ static int ub_text_parse(const char *path, int32_t charcode, uint32_t enc_req, u
                path, rep.skipped, rep.bad_timing, rep.limit_hits, rep.replaced);
   else if (rep.bad_timing)
    ub_text_log("timing-shaped lines read as text in %s: %u", path, rep.bad_timing);
-  /* ABI 1.7 (R-ORPH-T): text blocks in no cue without a timing-shaped line (a note, "1." numbers, a part marker):
+  /* ABI 1.7: text blocks in no cue without a timing-shaped line (a note, "1." numbers, a part marker):
      dropped, no cue lost, so never a loss shown; an older library leaves the field 0 */
   if (rep.orphan)
    ub_text_log("text in no cue in %s: %u blocks dropped (no timing line, no cue lost)", path, rep.orphan);
@@ -1404,9 +1605,9 @@ static int ub_text_prepare_link(int64_t t, int64_t planned, uint32_t epoch, uint
  pthread_mutex_unlock(&ub_text_ctl.lock);
  if (!valid) {
   ub_ts_set(s, UB_TS_FREE);
-  /* another epoch meanwhile: not late, just obsolete; the caller stops and
-   * plans again from the new one (the 60 Hz run counted six of these as
-   * drops, prepared one after another against a stale snapshot) */
+  /* An epoch change makes this work obsolete. Counting it as late would
+   * let the caller prepare more frames from a stale snapshot. Stop and
+   * plan again from the new epoch. */
   if (epoch != cur_epoch) return UB_TEXT_EPOCH_GONE;
   /* finished after its link ended: dropped */
   if (s->n) { __atomic_add_fetch(&ub_text_dropped_late, 1, __ATOMIC_RELAXED); ub_text_log("dropped %lld..%lld: prepared %u us, too late", (long long)link.start, (long long)link.end, s->prep_us); }
@@ -1573,7 +1774,9 @@ static int ub_text_produce(void) {
  pthread_mutex_unlock(&ub_text_ctl.lock);
  now_us = (int64_t)ub_text_us();
  if (ub_text_lib.api) ub_text_free_slot_memory();
- if (!want) { if (ub_text_p.active) ub_text_session_free(); ub_text_p.gen = gen; return -1; }
+ if (!want && ub_text_p.active) ub_text_session_free();
+ ub_text_ufonts_sync(0);   /* right after the slots' layouts went: a user font no look wants goes now, also with no session */
+ if (!want) { ub_text_p.gen = gen; return -1; }
  if (ub_text_p.gen == gen && ub_text_p.failed && ub_text_p.fail_code == UB_TEXT_FAIL_PARSE &&
      (attrs[1] != ub_text_p.charcode || ch_ticket)) {
   /* a file that did not parse, and now another reading (a chosen encoding, a charcode):
@@ -1759,7 +1962,7 @@ static int ub_text_green_commit(void) {
 #define UB_TEXT_ENV_MS 1000u
 /* One pass of the environment step, once a second on the controller (controller.c's worker; tests call it
  * directly): the HDMI output's profile as the host's observer last read it (MOC HdrInfo on the observer's own
- * thread, hosts/bdplay/output_observer.h: never here), a bundled font that arrived, and the room's view of this
+ * thread, features/subtitles/present/output_observer.h: never here), a bundled or wanted user font that arrived, and the room's view of this
  * engine (out: the controller publishes it as ROOM_ENGINE when it changed): the output's profile, what the film
  * shows, whether TEXT draws the room's previews, the STYLE pair it installed. The saved look comes from the
  * controller (ub_text_style), not from here. */
@@ -1775,6 +1978,8 @@ static void ub_text_env_step(struct ub_text_room_facts *out) {
  pthread_mutex_lock(&ub_pgs_ctl.lock);
  pgs = ub_pgs_ctl.want;
  pthread_mutex_unlock(&ub_pgs_ctl.lock);
+ /* a wanted user font arrived: the producer's next sync registers it (and replans the film when it is the film's) */
+ if (ub_text_ufonts_arrived()) ub_precision_wake_signal(&ub_text_wake_prod);
  pthread_mutex_lock(&ub_text_ctl.lock);
  /* a restyle only when the profile the style is resolved for changes (ub_text_resolve: unknown is drawn as SDR) */
  if (o != ub_text_ctl.out_profile) {
@@ -1822,9 +2027,10 @@ static const char *const ub_text_plates[UB_PV_PLATES] = {"film", "night", "snow"
  * repeated in this process, so neither a reused session number nor a restarted room's seq can name an older
  * picture), and for the film's own cue the film's epoch (a seek makes it another picture). owner and seq: the
  * bdplay.sock session and its preview seq, carried for ROOM_SHOWN, not part of the identity. */
-struct ub_pv_key { uint32_t req, epoch, fonts, owner, seq; };   /* fonts: the bundled ones registered */
+/* fonts: the bundled ones registered; ufonts: the user fonts' generation (ub_text_ufonts_gen) */
+struct ub_pv_key { uint32_t req, epoch, fonts, ufonts, owner, seq; };
 static int ub_pv_same(const struct ub_pv_key *a, const struct ub_pv_key *b) {
- return a->req == b->req && a->epoch == b->epoch && a->fonts == b->fonts;
+ return a->req == b->req && a->epoch == b->epoch && a->fonts == b->fonts && a->ufonts == b->ufonts;
 }
 /* Three buffers, each FREE, WRITING (the producer's), READY or READING (the
  * presenter's), changed only under the lock: the producer writes only a slot
@@ -1921,7 +2127,18 @@ static void ub_text_preview_render(int64_t now_sub) {
  if (fp >= 90 && fp <= 150) na.font_percent = fp;
  if (pos >= -32 && pos <= 32) na.position = pos;
  memset(&box, 0, sizeof box);
- if ((rc = ub_text_style_from(text, n, profile, UB_ST_SCOPE_BASE, -1, &na, &s))) { ub_text_log("preview %u: style %d", key.seq, rc); goto publish; }
+ rc = ub_text_style_from(text, n, profile, UB_ST_SCOPE_BASE, -1, &na, UB_TEXT_UF_PREVIEW, key.req, &s);
+ {   /* the sync before this layout may have moved the user fonts: the picture is made with them, so it answers the key
+      * that names them (else the presenter would ask for the same picture again) */
+  uint32_t g = __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE);
+  if (g != key.ufonts) {
+   pthread_mutex_lock(&ub_text_pv.lock);
+   if (ub_text_pv.have && ub_pv_same(&key, &ub_text_pv.want)) ub_text_pv.want.ufonts = g;
+   pthread_mutex_unlock(&ub_text_pv.lock);
+   key.ufonts = g;
+  }
+ }
+ if (rc) { ub_text_log("preview %u: style %d", key.seq, rc); goto publish; }
  rc = UB_ST_EINVAL;
  if (film && ub_text_p.subs && now_sub >= 0) {   /* "film": the film's own cue now, else two lines */
   struct ub_st_frame_key fk;
@@ -2046,6 +2263,15 @@ static void ub_text_room_take(const struct ub_text_room_req *r) {
  }
  pthread_mutex_unlock(&ub_text_room_in.lock);
  ub_text_wake_presenter();
+ if (!r) ub_precision_wake_signal(&ub_text_wake_prod);   /* the producer's sync releases the preview's user font */
+}
+/* The room request req is live (the producer's sync: the preview's user font is wanted only while its request lives). */
+static int ub_text_uf_preview_live(uint32_t req) {
+ int live;
+ pthread_mutex_lock(&ub_text_room_in.lock);
+ live = ub_text_room_in.live && ub_text_room_in.req == req;
+ pthread_mutex_unlock(&ub_text_room_in.lock);
+ return live;
 }
 /* The last picture drawn, for the controller's ROOM_SHOWN: its count moves with every one */
 static void ub_text_room_shown(struct ub_text_room_shown *out) {
@@ -2067,6 +2293,7 @@ static int ub_text_preview_poll(uint64_t now_ms, uint32_t epoch) {
  pthread_mutex_unlock(&ub_text_room_in.lock);
  key.epoch = sample == UB_SUB_ROOM_SAMPLE_FILM ? epoch : 0;    /* the film's cue: another picture after a seek */
  key.fonts = __atomic_load_n(&ub_text_fonts_have, __ATOMIC_ACQUIRE);   /* a font that arrived: drawn again */
+ key.ufonts = __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE);   /* a user font registered or released: drawn again */
  pthread_mutex_lock(&ub_text_pv.lock);
  if (!ub_text_pv.have || !ub_pv_same(&key, &ub_text_pv.want)) {
   ub_text_pv.have = 1; ub_text_pv.want = key;
@@ -2193,7 +2420,7 @@ static int64_t ub_text_merge_to(uint32_t epoch, int w, int64_t from, int64_t t) 
  nx = ub_ts_pick(&ub_text_q, epoch, b2);
  return nx >= 0 && ub_text_q.slot[nx].n && (b2 - from) * 1000 <= UB_TEXT_MERGE_US * 90 ? b2 : -1;
 }
-/* A .srt the TEXT source can read: it opens through libufs. */
+/* Check that the TEXT source can open the subtitle file through libufs. */
 static int ub_text_probe(const char *path) {
  struct ub_pgs_file f;
  uint8_t head[4];

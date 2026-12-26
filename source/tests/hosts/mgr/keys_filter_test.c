@@ -12,6 +12,10 @@ static int kf_now_ms(uint64_t *ms) { if (kf_clock_fail) return -1; *ms = kf_now;
 #include "hosts/mgr/keys.c"
 #include "tests/platform/log/log_demux.h"
 
+#include <assert.h>
+#define UB_CASE_TEST "keys_filter_test"
+#include "tests/ub_test_case.h"
+
 static int stock_calls, stock_last_key;
 static int *stock_last_ctx;
 static int stock_filter(int *ctx) { stock_calls++; stock_last_ctx = ctx; stock_last_key = ctx ? ctx[CTX_KEY] : -1; return 0; }
@@ -46,12 +50,45 @@ static void dispsrv_up(void) {
  self_pid = d.lease->cl0.writer_pid; self_birth32 = d.lease->cl0.writer_birth;
 }
 
+static void digit_filter(void) {
+ struct ub_key_event e;
+ const uint32_t both = UB_KEY_ALT_DIGITS | UB_KEY_EXTSUB_ENABLED;
+ int ctx[0x100 / 4] = {0};
+ for (int k = 0x18; k <= 0x19; k++) {
+  publish(0, 0, UB_KEY_NETFLIX_HELPER | UB_KEY_INTERNET_SUBS | UB_KEY_EXTSUB_ENABLED);
+  assert(!key(k, 1) && stock_last_key == k && none_left());
+  publish(0, 0, both | UB_KEY_NETFLIX_OFF);
+  assert(!key(k, 0) && none_left());  /* stock kept its hold */
+  ctx[CTX_KEY] = k; ctx[CTX_EVENT] = 1;
+  assert(ub_hook_key_filter(ctx) == 1 && ctx[CTX_KEY] == k);
+  assert(got(&e) == 1 && e.key == (uint32_t)k && e.flags == (UB_KEY_F_PRESS | UB_KEY_F_OPENER));
+  assert(keys.hold.key == e.key && keys.hold.row == UB_KR_ROW_ALT_DIGIT);
+  publish(0, 0, 0);
+  assert(key(k, 0) && key(k, 0) && none_left());
+ }
+ publish(0, 0, UB_KEY_ALT_DIGITS);
+ assert(key(0x18, 1) && got(&e) == 1 && e.key == 0x18 && e.flags == (UB_KEY_F_PRESS | UB_KEY_F_OPENER));
+ assert(!key(0x19, 1) && !key(0x17, 1) && none_left());
+ assert(key(0x18, 0) && none_left());
+ ctx[CTX_KEY] = 0x18; ctx[CTX_PASS_ALL] = 2;
+ assert(!ub_hook_key_filter(ctx) && stock_last_key == 0x18 && none_left());
+ assert(keys.hold.row == UB_KR_ROW_BYPASS);  /* bypass also suppresses the CL0 read */
+ kf_clock_fail = 1;
+ assert(!key(0x18, 1) && stock_last_key == 0x18);
+ kf_clock_fail = 0;
+ publish(UB_KEY_MODAL, 18, both);
+ close(d.sock_fd); d.sock_fd = -1; unlink(UB_KEY_SOCK);
+ assert(key(0x19, 1) && keys.cl1.target_lease_gen == 18 && keys.cl1.abort_count);
+ assert(key(0x19, 0));
+}
+
 int main(void) {
  struct ub_key_event e; struct ub_key_cl1 c1; struct ub_key_abort_seen seen = {0, 0, 0};
  bus_test_setup();
  ub_original_key_filter = stock_filter;
  unlink(UB_LOG_FILE);
 
+ if (!ub_case_begin("standard_routes", 0)) goto digits;
  CASE("KS3 no ctx: the stock filter decides; errno preserved");
  errno = 1234; stock_calls = 0;
  CHECK(ub_hook_key_filter(0) == 0 && stock_calls == 1 && stock_last_ctx == 0 && errno == 1234);
@@ -141,6 +178,16 @@ int main(void) {
    CHECK(ub_hook_key_filter(ctx) == 0 && stock_calls == 1); }
 
  ub_key_channel_close(&d);
+ ub_case_end(0, bus_test_failures);
+digits:
+ if (ub_case_begin("digit_filter", 0)) {
+  int before = bus_test_failures;
+  dispsrv_up();
+  digit_filter();
+  ub_case_end(before, bus_test_failures);
+  ub_key_channel_close(&d);
+ }
+ if (ub_case_finish()) return 1;
  ub_key_channel_close(&keys.ch);
  CHECK(ub_test_log_identities(UB_LOG_FILE, "mgr", "remote_keys") == 1);   /* its identity line, once */
  return bus_test_end("keys_filter_test", "KS1-KS4, KH4d, routing rows over keys.sock, CL1 abort before its wake-up");

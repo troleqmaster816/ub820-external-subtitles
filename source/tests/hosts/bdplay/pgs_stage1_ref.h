@@ -747,7 +747,7 @@ static void sr_pgs_clock(uint64_t ticks, uint64_t stamp, int precise) {
 /* ------------------------------------------------- firmware output rate */
 /* MOC_HDMIOUT_FrameRate (key 0x9b): 1 50 Hz, 2 60 Hz (59.94 or 60), 3 23.976 Hz, 4 24.000 Hz (apl_dispsrv's own
  * log of it, switch at 0x19bdb2). Read by the host's output-profile observer on its own thread
- * (hosts/bdplay/output_observer.h), never here; PGS reads its snapshot through the platform. Only a prior:
+ * (features/subtitles/present/output_observer.h), never here; PGS reads its snapshot through the platform. Only a prior:
  * completions must still fit it. */
 #define SR_PGS_MOC_FRESH_MS 3000u
 #define SR_PGS_NO_MOC_FILE "/tmp/ub820_pgs_nomoc"   /* present at the observer's start: FrameRate never read */

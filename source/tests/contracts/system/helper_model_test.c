@@ -1,15 +1,16 @@
-/* The UI model of the step-4 contract (platform/ui/helper_model.c): contract tests U1-U3, U9, G1,
- * G2. DONE before and after the snapshot that carries my chg, a newer change by
+/* Check how the UI model (platform/ui/helper_model.c) tracks changes.
+ * Cover DONE before and after the snapshot that carries my chg, a newer change by
  * the other UI, a terminal effect without a save, a NOT_SAVED that a later flush turns into SAVED,
  * a new engage and a link loss, the banners, and "Saved" only for a SAVED settlement.
  * Run by tests/run_tests.py: host unit helper_model_test (sanitizers), static for ARM under qemu
  * (job system_headers). */
 #include "platform/ui/helper_model.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails;
-#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; if(getenv("UB820_TEST_FAILFAST"))exit(1); } } while (0)
 
 static struct ub_sys_snapshot snap;
 static uint8_t body[UB_SYS_TOPIC_MAX];
@@ -27,7 +28,8 @@ static void feed(struct helper_model *m) {
  CHECK(n && helper_model_system(m, body, n) == 0);
 }
 static void state(struct helper_model *m, uint8_t media, uint8_t gate, uint8_t slot) {
- struct ub_store_state_hdr h = {1, 2, media >= UB_STORE_M_READABLE ? 7u : 0u, media, gate, slot, 0, 0, 0, 0, 0};
+ struct ub_store_state_hdr h = {1, 2, media >= UB_STORE_M_READABLE ? 7u : 0u, media, gate, slot, 0, 0, 0, 0, 0, {0}};
+ if (media == UB_STORE_M_VERIFIED) h.volume = (struct ub_ufs_media){.version=3,.flags=2,.fs=1,.disk_sectors=1000,.vbr_digest=3};
  uint8_t b[UB_STORE_STATE_HDR];
  ub_store_state_hdr_put(b, &h);
  CHECK(helper_model_store_state(m, b, sizeof b) == 0);
@@ -37,7 +39,7 @@ static unsigned row(const struct helper_model *m, uint16_t id, struct hm_row *r)
  return r->status;
 }
 
-/* U2: both orders of DONE and the snapshot with my chg give the same rows */
+/* both orders of DONE and the snapshot with my chg give the same rows */
 static void orders(void) {
  for (int done_first = 0; done_first < 2; done_first++) {
   struct helper_model m; struct hm_row r;
@@ -49,7 +51,7 @@ static void orders(void) {
   if (done_first) { helper_model_answer(&m, 41, HM_A_DONE, 3); CHECK(row(&m, UB_SYS_O_NETFLIX_KEY, &r) == HM_T_APPLYING); }
   snap.opt[0].value = snap.opt[0].requested = UB_SYS_NETFLIX_HELPER; snap.opt[0].chg = snap.opt[0].effect_chg = 3; feed(&m);
   if (!done_first) helper_model_answer(&m, 41, HM_A_DONE, 3);
-  CHECK(row(&m, UB_SYS_O_NETFLIX_KEY, &r) == HM_T_SAVING && r.mine && r.value == UB_SYS_NETFLIX_HELPER);   /* U9 */
+  CHECK(row(&m, UB_SYS_O_NETFLIX_KEY, &r) == HM_T_SAVING && r.mine && r.value == UB_SYS_NETFLIX_HELPER);   /* applied, save pending */
   snap.opt[0].saved_chg = 3; snap.opt[0].saved = UB_STORE_NOT_SAVED; snap.opt[0].reason = UB_STORE_W_NO_MEDIA; feed(&m);
   CHECK(row(&m, UB_SYS_O_NETFLIX_KEY, &r) == HM_T_NOT_SAVED && r.detail && !strcmp(r.detail, hm_reason_text(UB_STORE_W_NO_MEDIA)));
   /* a later flush saves the same chg: upgraded */
@@ -93,7 +95,7 @@ static void effect(void) {
  CHECK(row(&m, UB_SYS_O_AUTO_OFF, &r) == HM_T_REFUSED_UNAVAILABLE);
 }
 
-/* U3: a new engage (epoch) and a link loss drop my changes; the rows keep the last snapshot greyed */
+/* a new engage (epoch) and a link loss drop my changes; the rows keep the last snapshot greyed */
 static void restart(void) {
  struct helper_model m; struct hm_row r;
  helper_model_init(&m); helper_model_link(&m, 1);
@@ -109,7 +111,7 @@ static void restart(void) {
  helper_model_sent(&m, UB_SYS_O_NETFLIX_KEY, 0, 6); helper_model_answer(&m, 6, HM_A_DONE, 2);
  base(11); snap.opt[0].chg = snap.opt[0].effect_chg = 2; feed(&m);
  CHECK(row(&m, UB_SYS_O_NETFLIX_KEY, &r) == HM_T_SAVING && !r.mine);
- /* U1: a malformed body leaves the model unchanged; an id this snapshot lacks is inert */
+ /* a malformed body leaves the model unchanged; an id this snapshot lacks is inert */
  CHECK(helper_model_system(&m, body, 3) == -1);
  CHECK(row(&m, UB_SYS_O_CPU_OPTIMIZE, &r) == HM_T_WAITING && !r.known);
  CHECK(helper_model_row(&m, UB_SYS_O_LAST + 1, &r) == -1 && helper_model_row(&m, 0, &r) == -1);
@@ -167,7 +169,7 @@ static void fresh(void) {
  }
 }
 
-/* G2: the banners from STORE STATE, on any firmware */
+/* the banners from STORE STATE, on any firmware */
 static void banners(void) {
  struct helper_model m;
  helper_model_init(&m); helper_model_link(&m, 1);
@@ -183,7 +185,7 @@ static void banners(void) {
  { uint8_t b[3] = {0}; CHECK(helper_model_store_state(&m, b, 3) == -1 && helper_model_banner(&m) == HM_T_NONE); }
 }
 
-/* G1: across every saved, reason and effect, "Saved" only where the settlement for my chg is SAVED */
+/* across every saved, reason and effect, "Saved" only where the settlement for my chg is SAVED */
 static void g1(void) {
  static const uint8_t saved[] = {UB_STORE_SAVED, UB_STORE_NOT_SAVED, UB_STORE_UNKNOWN, UB_STORE_APPLIED_ONLY, UB_SYS_SAVED_NONE};
  for (unsigned s = 0; s < sizeof saved; s++)
@@ -205,8 +207,21 @@ static void g1(void) {
  CHECK(!strcmp(hm_text(HM_T_SAVED), "Saved") && strcmp(hm_text(HM_T_APPLIED_ONLY), "Saved") && hm_text(HM_T_COUNT)[0] == 0);
 }
 
+static void store_banner(void) {
+ struct helper_model m;
+ helper_model_init(&m); helper_model_link(&m,1); base(9); feed(&m);
+ state(&m, UB_STORE_M_VERIFIED, 1, UB_STORE_S_IDLE);
+ m.store.write_hold=UB_HOLD_IO;
+ CHECK(helper_model_banner(&m)==HM_T_BANNER_IO && !helper_model_log_save_offered(&m));
+ m.store.write_hold=UB_HOLD_INTERRUPTED;
+ CHECK(helper_model_banner(&m)==HM_T_BANNER_INTERRUPTED);
+}
+#define UB_CASE_TEST "helper_model_test"
+#define failures fails
+#include "tests/ub_test_case.h"
 int main(void) {
- orders(); superseded(); effect(); restart(); fresh(); actions(); banners(); g1();
+UB_CASE(0, orders); UB_CASE(0, superseded); UB_CASE(0, effect); UB_CASE(0, restart); UB_CASE(0, fresh); UB_CASE(0, actions); UB_CASE(0, banners); UB_CASE(0, g1); UB_CASE(0, store_banner);
+ fails += ub_case_finish();
  printf("helper_model_test %s\n", fails ? "FAILED" : "passed: both orders, superseded, effects, restart, actions, banners, Saved only when SAVED");
  return fails != 0;
 }

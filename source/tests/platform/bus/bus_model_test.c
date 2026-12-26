@@ -6,8 +6,8 @@
  *             and one reconciliation lookup per number;
  *   M-9..M-11 the two choke points: one retire path (evidence first), one close path (a deadline
  *             reads before it closes), and deadline() showing work an owner left undone;
- *   S-n, C-n  server and client transitions kept from the earlier model (DRAINING's successor
- *             is wr_dead; nested readiness is gone with the callbacks);
+ *   S-n, C-n  server and client transitions, including queued input after a failed
+ *             write, deadlines, reconnects and replacement server processes;
  *   T-n       engage ctl's page and cursor rules; B-n the blob lane's failure paths; I-n the
  *             identity parser.
  * The endpoints are driven by hand (dispatch, tick, next) wherever an interleaving matters; a

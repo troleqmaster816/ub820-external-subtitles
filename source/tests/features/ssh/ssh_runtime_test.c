@@ -93,10 +93,10 @@ static size_t read_bytes(const char *path,unsigned char *data,size_t cap){
  int fd=open(path,O_RDONLY);ssize_t n=fd>=0?read(fd,data,cap):-1;if(fd>=0)close(fd);return n>0?(size_t)n:0;
 }
 static int holds(const char *path,const unsigned char *key){
- unsigned char b[HOSTKEY_BYTES+8];return read_bytes(path,b,sizeof b)==HOSTKEY_BYTES&&!memcmp(b,key,HOSTKEY_BYTES);
+ unsigned char b[UB_HOSTKEY_BYTES+8];return read_bytes(path,b,sizeof b)==UB_HOSTKEY_BYTES&&!memcmp(b,key,UB_HOSTKEY_BYTES);
 }
 /* A Dropbear ed25519 key file made from a seed pattern. */
-static void make_key(unsigned char k[HOSTKEY_BYTES],unsigned seed){
+static void make_key(unsigned char k[UB_HOSTKEY_BYTES],unsigned seed){
  static const unsigned char head[19]={0,0,0,11,'s','s','h','-','e','d','2','5','5','1','9',0,0,0,64};
  memcpy(k,head,sizeof head);
  for(unsigned i=0;i<32;i++)k[19+i]=(unsigned char)(seed*37+i*11+1);
@@ -109,28 +109,28 @@ static void test_hostkey_check(void){
   {"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60","d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"},
   {"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb","3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"},
   {"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7","fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"}};
- unsigned char seed[32],want[32],got[32],k[HOSTKEY_BYTES+1],pub[32];char fp[HOSTKEY_FP];
+ unsigned char seed[32],want[32],got[32],k[UB_HOSTKEY_BYTES+1],pub[32];char fp[UB_HOSTKEY_FP];
  for(unsigned i=0;i<3;i++){hex(seed,vectors[i][0]);hex(want,vectors[i][1]);ub_ed25519_public(seed,got);CHECK(!memcmp(got,want,32));}
  /* Python: base64(sha256(blob of test 1's public key)), padding removed. */
- hex(want,vectors[0][1]);hostkey_fingerprint(want,fp);
- CHECK(!strcmp(fp,"SHA256:bbXpuKG6zhzdmnxq256TlqzFBzRl2f6OOg722cYNbU8"));CHECK(strlen(fp)==HOSTKEY_FP-1);
- make_key(k,3);CHECK(!hostkey_check(k,HOSTKEY_BYTES,pub));CHECK(!memcmp(pub,k+51,32));
- CHECK(hostkey_check(k,HOSTKEY_BYTES-1,pub));CHECK(hostkey_check(k,HOSTKEY_BYTES+1,pub));CHECK(hostkey_check(k,0,pub));
- k[4]='S';CHECK(hostkey_check(k,HOSTKEY_BYTES,pub));k[4]='s';
- k[18]=65;CHECK(hostkey_check(k,HOSTKEY_BYTES,pub));k[18]=64;
- k[19]^=1;CHECK(hostkey_check(k,HOSTKEY_BYTES,pub));k[19]^=1;   /* private half */
- k[82]^=0x80;CHECK(hostkey_check(k,HOSTKEY_BYTES,pub));k[82]^=0x80; /* public half */
- CHECK(!hostkey_check(k,HOSTKEY_BYTES,pub));
+ hex(want,vectors[0][1]);ub_hostkey_fingerprint(want,fp);
+ CHECK(!strcmp(fp,"SHA256:bbXpuKG6zhzdmnxq256TlqzFBzRl2f6OOg722cYNbU8"));CHECK(strlen(fp)==UB_HOSTKEY_FP-1);
+ make_key(k,3);CHECK(!ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));CHECK(!memcmp(pub,k+51,32));
+ CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES-1,pub));CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES+1,pub));CHECK(ub_hostkey_check(k,0,pub));
+ k[4]='S';CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));k[4]='s';
+ k[18]=65;CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));k[18]=64;
+ k[19]^=1;CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));k[19]^=1;   /* private half */
+ k[82]^=0x80;CHECK(ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));k[82]^=0x80; /* public half */
+ CHECK(!ub_hostkey_check(k,UB_HOSTKEY_BYTES,pub));
 }
 #ifdef UB_TEST_DROPBEARKEY
 /* The real ARM dropbearkey (qemu-arm): its keys pass the check, its own
  * fingerprint matches ours. */
 static void test_real_dropbearkey(void){
- unsigned char k[HOSTKEY_BYTES+8],pub[32];char line[512],fp[HOSTKEY_FP];int found=0;FILE *p;size_t n;
+ unsigned char k[UB_HOSTKEY_BYTES+8],pub[32];char line[512],fp[UB_HOSTKEY_FP];int found=0;FILE *p;size_t n;
  unlink(DIR "/real-key");
  CHECK(!system("qemu-arm '" UB_TEST_DROPBEARKEY "' -t ed25519 -f '" DIR "/real-key' >/dev/null 2>&1"));
- n=read_bytes(DIR "/real-key",k,sizeof k);CHECK(n==HOSTKEY_BYTES);CHECK(!hostkey_check(k,n,pub));
- hostkey_fingerprint(pub,fp);
+ n=read_bytes(DIR "/real-key",k,sizeof k);CHECK(n==UB_HOSTKEY_BYTES);CHECK(!ub_hostkey_check(k,n,pub));
+ ub_hostkey_fingerprint(pub,fp);
  p=popen("qemu-arm '" UB_TEST_DROPBEARKEY "' -y -f '" DIR "/real-key' 2>&1","r");CHECK(p!=0);
  while(p&&fgets(line,sizeof line,p))if(!strncmp(line,"Fingerprint: ",13)){line[strcspn(line,"\r\n")]=0;CHECK(!strcmp(line+13,fp));found=1;}
  if(p)CHECK(!pclose(p));

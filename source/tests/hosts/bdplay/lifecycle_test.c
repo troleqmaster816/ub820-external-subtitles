@@ -1,15 +1,15 @@
 /* The playback lifecycle of apl_meda_bdplay with Helper: the life record
  * under life_lock, the hooks O0-O3, E1-E3, C1-C3 over a fake stock (the Open thread F3 and its creator's mark
- * F4, SessionEnd's wait and its nested Close F1), the controller's K5 settling and its one claim of the natural
- * Open's job, the hooks' posts (6.3). One deterministic test per transition (L1-L15): the controller runs inline
+ * F4, SessionEnd's wait and its nested Close F1), the controller's settlement and its one claim of the natural
+ * Open's job, the hooks' posts. One deterministic test per transition (L1-L15): the controller runs inline
  * (a post runs its pass on the posting thread when it is free) or, where a hook must wait for a decision a held
  * probe delays, on a thread of the test's own. Every case runs twice, the whole list in a shuffled order (LT25:
  * ub_test_reset leaves nothing behind; each case joins its threads first). Host (ASan, UBSan), ThreadSanitizer
  * (lifecycle_tsan_test) and qemu-arm (lifecycle_arm). Nothing runs on the player.
  *
- * Elsewhere: LT15, LT16 subtitle_model_test (readiness, the return with the intent, the retry and recovery on the
- * new controller); LT17-LT19 subtitle_model_test and pgs_test (6a); LT21 is 6d's; LT20 (X1) and LT28's bdplay half
- * are hint_test (6e1), LT28's engage half initial_on_test; LT22-LT24 come with the bus server (6e2). */
+ * Related tests cover readiness and recovery (subtitle_model_test), PGS content (subtitle_pgs_test),
+ * probe ordering during a listing (io_test) and both sides of the startup hint exchange
+ * (hint_test for the controller and initial_on_test for engage). */
 #define _GNU_SOURCE
 #define UB_HOST_TEST 1
 static char play_path[160],lock_path[160];
@@ -183,7 +183,7 @@ static void lt1(void) {
  v = view(); CHECK(v.state == UB_LIFE_ACTIVE && v.gen == 1 && v.open_gen == 1 && v.open_phase == UB_OPEN_DECIDED && !v.ended_gen);
  CHECK(loaded_v == 1 && eng_now() == &fake_engine && bd.cand.phase && bd.cand.origin == CAND_NATURAL && bd.gen == 1 && fe.probes == 1 && ub_life_play_gen() == 1 && ub_life_live());
 }
-/* LT1b (6.3): the stock post-Open path calls Set_DisplayMode on the Open thread right after the hook
+/* LT1b: the stock post-Open path calls Set_DisplayMode on the Open thread right after the hook
  * returned 0: it is answered 0 (an engine), with the controller on its own thread */
 static void *open_then_display(void *p) {
  struct open_call *o = p;
@@ -221,7 +221,7 @@ static void lt_clock_session(void) {
  pthread_mutex_lock(&ub_pgs_ctl.lock); ub_pgs_ctl.gen = 0; ub_pgs_ctl.clock_valid = 0; pthread_mutex_unlock(&ub_pgs_ctl.lock);
 }
 /* LT2 (L3): a file no engine takes: rc 3, ACTIVE(1) with nothing loaded; a later SELECT opens a file and sets
- * loaded under ACTIVE(1) (4.4) */
+ * loaded under ACTIVE(1) */
 static void lt2(void) {
  struct ub_life_view v;
  setup(); fe.probe_rc = -2;
@@ -252,7 +252,7 @@ static void lt3(void) {
  fe.on_probe = 0; list_files("/mnt/usb/sub/A.srt", 0);   /* the playback goes on: a SELECT works in it */
  CHECK(request_raw(UB_SUB_SELECT, "/mnt/usb/sub/A.srt") == UB_OK && loaded_v == 1);
 }
-/* LT3b (L4, 4.4, K5): the probe's result comes after the hook's deadline but before the hook looked again (O3):
+/* LT3b (L4): the probe's result comes after the hook's deadline but before the hook looked again (O3):
  * dropped by the deadline itself, nothing started; the job, still CLAIMED, is not claimed or probed again on the controller's later passes;
  * the hook then abandons it */
 static struct gate g_o3 = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0};
@@ -272,8 +272,8 @@ static void lt3b(void) {
  ctl_thread_stop();
  v = view(); CHECK(v.state == UB_LIFE_ACTIVE && v.open_phase == UB_OPEN_ABANDONED && fe.probes == 1 && !eng_now());
 }
-/* LT4 (L5): an Open while ACTIVE with a SELECT loading: the SELECT settles (STALE in the legacy mailbox; ABORTED on
- * the bus at 6e), its engine stops, a new generation decides */
+/* LT4 (L5): an Open while ACTIVE with a SELECT loading: the SELECT ends ABORTED on the bus.
+ * Its engine stops and a new generation takes over. */
 static void lt4(void) {
  uint32_t sel; const struct ub_sub_receipt *rc; int stops;
  setup(); CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0);
@@ -417,6 +417,21 @@ static void lt11(void) {
  running_v = 1; CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && view().gen == 2 && view().state == UB_LIFE_ACTIVE);
  ub_pres_test_started(0); ub_pres_setup(0);
 }
+/* LT11d: apl_meda_dvdv's exit ending (its Terminate fence calls the record's SessionEnd(0) with no stock original)
+ * while the presenter never confirms the END (held before its window release): bounded by the one budget, IDLE, no
+ * original called; exit is not a join of the presenter thread */
+static int lt11d_originals;
+static int lt11d_original(int n) { (void)n; lt11d_originals++; return 0; }
+static void lt11d(void) {
+ uint64_t t0, took;
+ setup(); CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0); running_v = 0;
+ lt11_rt.now_ms = now_ms; ub_pres_setup(&lt11_rt); ub_pres_test_started(1);
+ lt11d_originals = 0; ub_original_session_end = lt11d_original;
+ t0 = now_ms(); CHECK(ub_life_session_end(0, 0) == 0); took = now_ms() - t0;
+ CHECK(took >= UB_LIFE_QUIESCE_WAIT_MS - 10 && took < UB_LIFE_QUIESCE_WAIT_MS + 1000);
+ CHECK(view().state == UB_LIFE_IDLE && !lt11d_originals);
+ ub_pres_test_started(0); ub_pres_setup(0);
+}
 /* LT12 (O0, C4): the creator's mark comes 5 ms or 2 s after the hook starts: the hook returns only after it */
 static volatile uint32_t lt12_entered;
 static void lt12_seam(int where) { if (!where) __atomic_store_n(&lt12_entered, 1, __ATOMIC_RELEASE); }
@@ -432,7 +447,7 @@ static void lt12_one(unsigned delay_ms) {
  bind_stock(0);
 }
 static void lt12(void) { lt12_one(5); lt12_one(2000); }
-/* LT13 (4.4): SELECT's loaded write races E1 (SessionEnd inside the engine's start): loaded stays 0, the start
+/* LT13: SELECT's loaded write races E1 (SessionEnd inside the engine's start): loaded stays 0, the start
  * stops; a candidate failing in ENDING does not clear loaded (stock samples it) */
 static int lt13_once;
 static void lt13_start(const char *p) { (void)p; if (!lt13_once++) CHECK(ub_hook_session_end(0) == 0); }
@@ -469,7 +484,7 @@ static void lt13b(void) {
  CHECK(!pthread_join(r, 0) && open_join(&o) == 0);
  CHECK(fs_close_calls == 1 && fs_close_rc == 0 && !loaded_v && view().state == UB_LIFE_IDLE);
 }
-/* LT14 (6.3): the two display slots and the one Set_Attr sequence. A firmware switch moves the display only; the
+/* LT14: the two display slots and the one Set_Attr sequence. A firmware switch moves the display only; the
  * popup's toggle on its own thread sets the intent (and a switch on another thread meanwhile stays a firmware
  * one); Set_Attr records queued together are applied in their order; a record of an ended playback is dropped */
 static int popup_on;
@@ -490,17 +505,17 @@ static void lt14(void) {
  gate_release(&g_toggle); CHECK(!pthread_join(t, 0));
  CHECK(display_intent() == 0 && ub_test_display_facts == v0 + 1 && !fe_shown());
  ub_original_srt_toggle = 0;
- /* Set_Attr: a WHOLE queued before a Position keeps the Position; one queued after it is merged as today */
+ /* Set_Attr: a BD WHOLE carries native height, so neither order overrides live Position */
  {int32_t whole[5] = {0, 1, 8, 1, 0}, pos[5] = {2, 0, 3, 0, 0}, pos2[5] = {2, 0, 5, 0, 0}, whole2[5] = {0, 1, 9, 1, 0}, late[5] = {2, 0, 7, 0, 0};
   ub_test_ctl_lock(); CHECK(!ub_hook_set_attr(whole) && !ub_hook_set_attr(pos)); ub_test_ctl_unlock();
   CHECK(bd.settings.rec[2] == 3 && bd.settings.rec[1] == 1);
   ub_test_ctl_lock(); CHECK(!ub_hook_set_attr(pos2) && !ub_hook_set_attr(whole2)); ub_test_ctl_unlock();
-  CHECK(bd.settings.rec[2] == 9);
+  CHECK(bd.settings.rec[2] == 5);
   running_v = 0;
   ub_test_ctl_lock(); CHECK(!ub_hook_set_attr(late)); CHECK(ub_hook_session_end(0) == 0); ub_test_ctl_unlock();
-  CHECK(bd.settings.rec[2] == 9 && bd.gen_done);}       /* the ended playback's record dropped */
+  CHECK(bd.settings.rec[2] == 5 && bd.gen_done);}       /* the ended playback's record dropped */
 }
-/* LT14c (6.3): a Set_Attr record of a playback that ended after the controller's look at the life
+/* LT14c: a Set_Attr record of a playback that ended after the controller's look at the life
  * record, before its drain: dropped (D and play_dat untouched) */
 static void lt14c(void) {
  int32_t row[5] = {4, 0, 0, 0, 3};
@@ -538,7 +553,7 @@ static void lt_t4(void) {
  ub_log_test_stall = 0;
 }
 /* LT26 (L14): E1 and E3 both between two of the controller's passes: on its next wake (IDLE, the same gen) it
- * settles what it held: a candidate being read (STALE, its engine stopped); a preview of D (reverted) */
+ * settles what it held: a candidate being read (ABORTED, its engine stopped); a preview of D (reverted) */
 static int lt26_live(uint32_t op, uint32_t edit, uint32_t value) {
  struct ub_sub_req r;
  memset(&r, 0, sizeof r); r.seq = ++seqn; r.epoch = bd.state.epoch; r.op = op;
@@ -567,7 +582,7 @@ static void lt26(void) {
  CHECK(bd.gen_done && !bd.brightness.phase && sync_now() == 0 && !eng_now());
 }
 /* LT27 (L15, K5): a SELECT while OPENING is BUSY; the job is claimed and probed once over many passes; the hook's
- * deadline is absolute from admission across the sub.srt fallback */
+ * deadline is absolute from admission across both attempts to probe the remembered file */
 static void *open_from(void *p) { struct open_call *o = p; return open_main(o); }
 static void slow_probe(const char *p) { (void)p; __atomic_store_n(&probe_entered, 1, __ATOMIC_RELEASE); ms_sleep(200); }
 static void lt27(void) {
@@ -621,13 +636,13 @@ static void lt_log1(void) {
  r1 = seen_at(" life: #4 Open gen 1 refused (ENDING)"); c = seen_at(" life: #5 Close nested gen 1"); o = seen_at(" life: #6 SessionEnd original returned in ");
  x = seen_at(" life: #7 SessionEnd exit in ");
  CHECK(a > id && d > a && e > d && r1 > e && c > r1 && o > c && x > o);
- CHECK(strstr(seen_lines[d].line, " ms (decided)") && strstr(seen_lines[x].line, " ms (END confirmed, facts admitted)"));   /* 5.4: nothing for engage held */
+ CHECK(strstr(seen_lines[d].line, " ms (decided)") && strstr(seen_lines[x].line, " ms (END confirmed, facts admitted)"));   /* nothing for engage held */
  CHECK(seen_lines[a].state == UB_LIFE_OPENING && seen_lines[e].state == UB_LIFE_ENDING && seen_lines[x].state == UB_LIFE_ENDING);
  CHECK(seen_count(" life: #") == 7 && seen_count(" SessionEnd exit") == 1 && seen_count(" Open gen") == 3 && seen_ev_in_order());
  /* the enter line before the presenter was told the playback ended, the exit after its END */
  CHECK(seen_lines[e].end_seq == seen_lines[a].end_seq && seen_lines[x].end_seq != seen_lines[e].end_seq);
 }
-/* LOG2 (7.3): the heartbeat, one "life: alive" line per UB_CTL_ALIVE_MS while a playback is live, the first one a
+/* LOG2: the heartbeat, one "life: alive" line per UB_CTL_ALIVE_MS while a playback is live, the first one a
  * period after it became live, none while IDLE; written with no lock held */
 static uint64_t alive_clock;
 static uint64_t alive_fake_now(void) { return alive_clock; }
@@ -643,7 +658,7 @@ static void lt_log2(void) {
  at = seen_at(" life: alive gen 1 ACTIVE, engine fake complete, present ");
  CHECK(at >= 0 && !seen_lines[at].locked);
  alive_clock += UB_CTL_ALIVE_MS; ub_test_ctl_turn(); CHECK(seen_count(" life: alive") == 2);
- CHECK(strstr(seen_lines[at].line, ", link engage none, log lost 0"));   /* no engage.sock client in this harness (6e1) */
+ CHECK(strstr(seen_lines[at].line, ", link engage none, log lost 0"));   /* no engage.sock client in this harness */
  running_v = 0; CHECK(ub_hook_session_end(0) == 0 && view().state == UB_LIFE_IDLE);
  alive_clock += 10 * UB_CTL_ALIVE_MS; ub_test_ctl_turn(); CHECK(seen_count(" life: alive") == 2);   /* IDLE: none */
  /* a second playback: its own period from its first live turn, its own generation */
@@ -770,7 +785,7 @@ static void g7d(void) {
 
 static const struct { const char *name; void (*fn)(void); } cases[] = {
  {"LT1", lt1}, {"LT1b", lt1b}, {"clock-session", lt_clock_session}, {"LT2", lt2}, {"LT3", lt3}, {"LT3b", lt3b}, {"LT4", lt4}, {"LT5", lt5}, {"LT6", lt6}, {"LT7", lt7}, {"LT8", lt8}, {"LT9", lt9},
- {"LT10", lt10}, {"LT11", lt11}, {"LT12", lt12}, {"LT13", lt13}, {"LT13b", lt13b}, {"LT7b", lt7b}, {"LT7c", lt7c}, {"LT14", lt14}, {"LT14b", lt14b}, {"LT14c", lt14c},
+ {"LT10", lt10}, {"LT11", lt11}, {"LT11d", lt11d}, {"LT12", lt12}, {"LT13", lt13}, {"LT13b", lt13b}, {"LT7b", lt7b}, {"LT7c", lt7c}, {"LT14", lt14}, {"LT14b", lt14b}, {"LT14c", lt14c},
  {"LT26", lt26}, {"LT27", lt27}, {"LOG1", lt_log1}, {"LOG2", lt_log2}, {"T4", lt_t4}, {"ADM", lt_adm},
  {"LX1", lx1}, {"LX2", lx2}, {"G7d", g7d},
 };
@@ -787,7 +802,7 @@ int main(int argc, char **argv) {
  for (i = 2 * NCASES - 1; i > 0; i--) { unsigned j = (unsigned)rand() % (i + 1), t = order[i]; order[i] = order[j]; order[j] = t; }
  for (i = 0; i < 2 * NCASES; i++) { current = cases[order[i]].name; if (getenv("LT_TRACE")) fprintf(stderr, "%s\n", current); cases[order[i]].fn(); }
  current = "end"; setup();
- printf("lifecycle_test passed: %u cases twice in a shuffled order (seed %u); LT1-LT14c (LT1b, LT3b, LT7b, LT7c), LT26, LT27, LOG1, LOG2, T4, ADM, LX1 (G7a), LX2, G7d over the fake stock "
+ printf("lifecycle_test passed: %u cases twice in a shuffled order (seed %u); LT1-LT14c (LT1b, LT3b, LT7b, LT7c, LT11d), LT26, LT27, LOG1, LOG2, T4, ADM, LX1 (G7a), LX2, G7d over the fake stock "
         "(F1 SessionEnd's wait and nested Close, F3/F4 the Open thread and its mark)\n", (unsigned)NCASES, seed);
  return 0;
 }

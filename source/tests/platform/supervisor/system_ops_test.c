@@ -1,7 +1,7 @@
 /* engage's SYSTEM owner (platform/supervisor/system.c) with its real code and fake neighbours:
  * the bus call (what the handler answers), the CONFIG stage and its settlements, and two test
- * modules owning options and actions. Tests O1, O2, O7, O8, E1
- * and E4 (a module switched off answers its own ops R_UNAVAILABLE). */
+ * modules owning options and actions. A disabled module must answer its own
+ * options and actions with R_UNAVAILABLE. */
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -113,7 +113,7 @@ int main(void) {
  /* before any module offered its options (start-up read): every option R_UNAVAILABLE */
  assert(set_option(UB_SYS_O_BD_REGION, UB_SYS_BD_A, &c) == A_REFUSE && c.result == UB_SYS_R_UNAVAILABLE && !stage_count); cases++;
  ub_sys_avail(UB_SYS_O_BD_REGION, 1); ub_sys_avail(UB_SYS_O_NETFLIX_KEY, 1); ub_sys_avail(UB_SYS_O_AUTO_OFF, 1);
- /* O1: a RAM option: DONE{chg}, applied and staged with that chg, the module's follow-up, the topic */
+ /* a RAM option: DONE{chg}, applied and staged with that chg, the module's follow-up, the topic */
  assert(set_option(UB_SYS_O_BD_REGION, UB_SYS_BD_A, &c) == A_DONE && (chg = done_chg(&c)) == 1);
  assert(region_value == UB_SYS_BD_A && stage_count == 1 && stages[0].chg == 1 && set_calls == 1 && last_set_chg == 1);
  assert(ub_sys_take_dirty());
@@ -122,7 +122,7 @@ int main(void) {
         rec(&s, UB_SYS_O_BD_REGION)->effect_chg == 1 && rec(&s, UB_SYS_O_BD_REGION)->saved == UB_SYS_SAVED_NONE); cases++;
  /* the same value again still gets a new chg (the user asked; the UI waits for its own) */
  assert(set_option(UB_SYS_O_BD_REGION, UB_SYS_BD_A, &c) == A_DONE && done_chg(&c) == 2 && stage_count == 2); cases++;
- /* O2: refusals change nothing and publish nothing */
+ /* refusals change nothing and publish nothing */
  ub_sys_take_dirty();
  assert(set_option(99, 0, &c) == A_REFUSE && c.result == UB_SYS_R_OPTION);
  assert(set_option(UB_SYS_O_BD_REGION, 6, &c) == A_REFUSE && c.result == UB_SYS_R_VALUE);
@@ -131,7 +131,7 @@ int main(void) {
  {struct ub_sys_set_option bad = {UB_SYS_O_BD_REGION, 1, 0}; uint8_t b[8]; ub_sys_set_option_put(b, &bad);
   assert(call(UB_SYS_SET_OPTION, b, 8, &c) == A_REFUSE && c.result == UB_SYS_R_OPTION);}
  assert(stage_count == 2 && set_calls == 2 && !ub_sys_take_dirty()); cases++;
- /* O8: the module's check: a refusal and BUSY leave no trace; then admitted */
+ /* the module's check: a refusal and BUSY leave no trace; then admitted */
  assert(set_option(UB_SYS_O_BD_REGION, UB_SYS_BD_AUTO, &c) == A_REFUSE && c.result == UB_SYS_R_UNAVAILABLE);
  region_busy = 1; assert(set_option(UB_SYS_O_BD_REGION, UB_SYS_BD_B, &c) == A_BUSY && c.retry == 777); region_busy = 0;
  assert(stage_count == 2 && set_calls == 2 && region_value == UB_SYS_BD_A && !ub_sys_take_dirty()); cases++;
@@ -139,7 +139,7 @@ int main(void) {
  memset(&c, 0, sizeof c); {struct ub_sys_set_option x = {UB_SYS_O_BD_REGION, 0, UB_SYS_BD_C}; static uint8_t b[8]; ub_sys_set_option_put(b, &x);
   c.op.op = UB_SYS_SET_OPTION; c.body = b; c.len = 8; c.busy_on_done = 1; ub_sys_on_request(&c);}
  assert(c.kind == A_BUSY && region_value == UB_SYS_BD_A && stage_count == 2 && ub_sys_option_chg(UB_SYS_O_BD_REGION) == 2); cases++;
- /* E1: an EFFECT option: DONE, PENDING, recorded for the module pass, nothing staged in the handler */
+ /* an EFFECT option: DONE, PENDING, recorded for the module pass, nothing staged in the handler */
  assert(set_option(UB_SYS_O_AUTO_OFF, UB_SYS_OFF, &c) == A_DONE && (chg = done_chg(&c)) == 1);
  assert(want.waiting && want.chg == 1 && want.value == 0 && stage_count == 2 && power_value == 1 && !effect_starts_in_handler);
  snapshot(&s); assert(rec(&s, UB_SYS_O_AUTO_OFF)->effect == UB_SYS_E_PENDING && rec(&s, UB_SYS_O_AUTO_OFF)->requested == 0 && rec(&s, UB_SYS_O_AUTO_OFF)->value == 0); cases++;
@@ -151,7 +151,7 @@ int main(void) {
  ub_sys_effect_value(UB_SYS_O_AUTO_OFF, 1);
  snapshot(&s); assert(rec(&s, UB_SYS_O_AUTO_OFF)->value == 1 && rec(&s, UB_SYS_O_AUTO_OFF)->effect == UB_SYS_E_UNKNOWN &&
                       rec(&s, UB_SYS_O_AUTO_OFF)->effect_chg == 1 && rec(&s, UB_SYS_O_AUTO_OFF)->effect_code == UB_SYS_EC_DEADLINE); cases++;
- /* O3 / O7: a settlement of the key shows as saved_chg, saved, reason (and media_gen only for SAVED) */
+ /* a settlement of the key shows as saved_chg, saved, reason (and media_gen only for SAVED) */
  settled_o = &ra_options[0]; settled.chg = 2; settled.saved = UB_STORE_UNKNOWN; settled.reason = UB_STORE_W_IO; settled.media_gen = 0;
  snapshot(&s); assert(rec(&s, UB_SYS_O_BD_REGION)->saved_chg == 2 && rec(&s, UB_SYS_O_BD_REGION)->saved == UB_STORE_UNKNOWN && !rec(&s, UB_SYS_O_BD_REGION)->media_gen);
  settled.saved = UB_STORE_SAVED; settled.reason = 0; settled.media_gen = 9;
@@ -161,7 +161,7 @@ int main(void) {
   ub_sys_action_put(b, UB_SYS_A_LOG_SAVE); assert(call(UB_SYS_ACTION, b, 4, &c) == A_DONE && done_chg(&c) == 1 && last_act == 1);}
  snapshot(&s); assert(s.hdr.action_count == 1 && s.act[0].id == UB_SYS_A_LOG_SAVE && s.act[0].done_chg == 1 && s.act[0].state == UB_SYS_AS_IDLE &&
                       s.act[0].outcome == UB_SYS_OC_OK && s.act[0].saved == UB_STORE_APPLIED_ONLY && s.act[0].reason == UB_STORE_W_GATE); cases++;
- /* E4: a module switched off answers its options and its actions R_UNAVAILABLE */
+ /* a module switched off answers its options and its actions R_UNAVAILABLE */
  pw.enabled = 0;
  assert(set_option(UB_SYS_O_AUTO_OFF, UB_SYS_ON, &c) == A_REFUSE && c.result == UB_SYS_R_UNAVAILABLE);
  {uint8_t b[4]; ub_sys_action_put(b, UB_SYS_A_LOG_SAVE); assert(call(UB_SYS_ACTION, b, 4, &c) == A_REFUSE && c.result == UB_SYS_R_UNAVAILABLE);}

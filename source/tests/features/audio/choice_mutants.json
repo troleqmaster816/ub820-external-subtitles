@@ -1,0 +1,423 @@
+{
+ "title": "External audio choice, track memory and companion facts",
+ "mutants": [
+  {
+   "name": "cancel_opcode",
+   "what": "Reject cancellation at the SET decoder",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "choice_wire"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "top = UB_AI_CANCEL;",
+     "new": "top = UB_AI_EDIT;"
+    }
+   ]
+  },
+  {
+   "name": "pick_forbids_ignore",
+   "what": "Refuse Ignore before the first pick",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "choice_wire"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "{0},7) || v[9]",
+     "new": "{0},7) || v[9] || v[8]"
+    }
+   ]
+  },
+  {"name": "cancel_loses_binding", "what": "Forget the active choice while the list opens", "job": "audio_owner_test", "cases": ["cancel_external"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "int ours=t->state.actual!=UB_AI_DISC && ", "new": "int ours=0 && "}]},
+  {"name": "cancel_off", "what": "Turn a disc cancellation into Off", "job": "audio_owner_test", "cases": ["cancel_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "  if (m.action == UB_AI_CANCEL) {\n", "new": "  if (m.action == UB_AI_CANCEL) { ub_am_stage(&a->mem,UB_AM_OFF,&t->h,NULL);\n"}]},
+  {
+   "name": "cancel_stale",
+   "what": "Admit a cancellation of the previous revision",
+   "job": "audio_owner_test",
+   "cases": [
+    "cancel_disc"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "|| m.h.rev != t->h.rev) return 0;",
+     "new": "|| (m.action!=UB_AI_CANCEL && m.h.rev != t->h.rev)) return 0;"
+    }
+   ]
+  },
+  {"name": "cancel_other_media", "what": "Accept a choice for the previous stick", "job": "audio_owner_test", "cases": ["cancel_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "int listed=t->choosing && m.h.media==t->h.media && ", "new": "int listed=t->choosing && "}]},
+  {"name": "cancel_without_choice", "what": "Treat a track list as a request to choose", "job": "audio_owner_test", "cases": ["cancel_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "int listed=t->choosing && ", "new": "int listed="}]},
+  {
+   "name": "cancel_rejected",
+   "what": "Report a viewer cancellation as refusal",
+   "job": "flac_test",
+   "cases": [
+    "choice_teardown"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "t->action==UB_AI_CANCEL?AC_CANCELLED:AC_SUPERSEDED",
+     "new": "AC_SUPERSEDED"
+    }
+   ]
+  },
+  {"name": "choice_hangs", "what": "Keep waiting for a choice after supersession", "job": "flac_test", "cases": ["choice_teardown"], "edits": [{"file": "hosts/bdv/audio_loop.c", "old": "  h->choosing=0;\n  if (!c->a.claim)", "new": "  if (!c->a.claim)"}]},
+  {
+   "name": "choice_missing",
+   "what": "Drop the worker choice flag",
+   "job": "flac_test",
+   "cases": [
+    "choice_teardown"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "report.choosing=h->choosing",
+     "new": "report.choosing=0 && h->choosing"
+    }
+   ]
+  },
+  {
+   "name": "token_lost",
+   "what": "Replace an explicit PICK token with zero",
+   "job": "audio_memory_test",
+   "cases": [
+    "token_settings"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->token=m.token; t->pick=",
+     "new": "t->token=0; t->pick="
+    }
+   ]
+  },
+  {
+   "name": "wrong_settings",
+   "what": "Look up a single track instead of the selected token",
+   "job": "audio_memory_test",
+   "cases": [
+    "token_settings"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "audio_restore(a,!t->token);",
+     "new": "audio_restore(a,1);"
+    }
+   ]
+  },
+  {
+   "name": "description_lost",
+   "what": "Drop the stored description on view projection",
+   "job": "audio_memory_test",
+   "cases": [
+    "memory_description"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "if (r[125]&UB_AM_DESC) memcpy(t->view.track",
+     "new": "if (0 && (r[125]&UB_AM_DESC)) memcpy(t->view.track"
+    }
+   ]
+  },
+  {
+   "name": "view_stale",
+   "what": "Cache a different remembered row by pathname",
+   "job": "audio_memory_test",
+   "cases": [
+    "old_view"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "!memcmp(a->view,r,ub_am_bytes(r))",
+     "new": "t->view.length==n && !memcmp(t->view.path,r+UB_AM_ROW,n)"
+    }
+   ]
+  },
+  {
+   "name": "version_one_desc",
+   "what": "Allow version one to claim a description tail",
+   "job": "audmem_test",
+   "cases": [
+    "upgrade"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "version==1?3:7",
+     "new": "version==1?7:7"
+    }
+   ]
+  },
+  {
+   "name": "other_description",
+   "what": "Accept the description of another track",
+   "job": "audmem_test",
+   "cases": [
+    "upgrade"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "memcmp(r+104,list.row[0],8) || ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "bad_description",
+   "what": "Accept NUL inside the remembered title",
+   "job": "audmem_arm",
+   "cases": [
+    "upgrade"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " || !ub_ai_tracks_valid(&list)",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "empty_is_loss",
+   "what": "Report no automatic choice as a read failure",
+   "job": "audio_memory_test",
+   "cases": [
+    "no_recall_stated"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "!row ? UB_AI_OK : UB_AI_NO_RECALL",
+     "new": "!row ? UB_AI_LOST : UB_AI_NO_RECALL"
+    }
+   ]
+  },
+  {
+   "name": "invalid_is_loss",
+   "what": "Report invalid memory as an audio read failure",
+   "job": "audio_memory_test",
+   "cases": [
+    "no_recall_invalid"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "!row ? UB_AI_OK : UB_AI_NO_RECALL",
+     "new": "!row ? UB_AI_OK : UB_AI_LOST"
+    }
+   ]
+  },
+  {
+   "name": "red_stays_recall",
+   "what": "Publish the recall's action before a changed RED becomes a pick",
+   "job": "audio_memory_test",
+   "cases": [
+    "settings_reset"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " t->pick=t->h.rev;\n /* A recall binds",
+     "new": " t->action = a->kind; t->pick=t->h.rev;\n /* A recall binds"
+    },
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " t->action = a->kind;   /* after the recall checks",
+     "new": " (void)0;   /* after the recall checks"
+    }
+   ]
+  },
+  {
+   "name": "reset_ignores_companion",
+   "what": "Count only the audio file, not its companion, as the remembered file",
+   "job": "audio_memory_test",
+   "cases": [
+    "settings_reset"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "if (memcmp(r+32,like+32,72)) { changed=1;",
+     "new": "if (memcmp(r+32,like+32,40)) { changed=1;"
+    }
+   ]
+  },
+  {
+   "name": "pick_no_reset",
+   "what": "Lose the changed file indication on manual pick",
+   "job": "audio_memory_test",
+   "cases": [
+    "settings_reset"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "*reset=changed && !matched;",
+     "new": "*reset=changed && !matched && 0;"
+    }
+   ]
+  },
+  {
+   "name": "sticky_reset",
+   "what": "Preserve the previous reset through Off",
+   "job": "audio_memory_test",
+   "cases": [
+    "settings_reset"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->reset=t->failed.length=t->choosing=t->error_line=0;",
+     "new": "t->failed.length=t->choosing=t->error_line=0;"
+    }
+   ]
+  },
+  {
+   "name": "failed_identity",
+   "what": "Lose the rejected file when a remembered view exists",
+   "job": "audio_memory_test",
+   "cases": [
+    "failed_sync_pick"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->failed=(__typeof__(t->failed))",
+     "new": "if (!a->mem.valid) t->failed=(__typeof__(t->failed))"
+    }
+   ]
+  },
+  {
+   "name": "ignore_dropped",
+   "what": "Drop Ignore before companion parsing",
+   "job": "audio_memory_test",
+   "cases": [
+    "failed_sync_pick"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->pcm=m.pcm; t->edit=m.edit; t->edit.v[9]",
+     "new": "t->pcm=m.pcm; t->edit=m.edit; t->edit.v[8]=0; t->edit.v[9]"
+    }
+   ]
+  },
+  {
+   "name": "failed_truncated",
+   "what": "Allow the failed path to take the final action byte",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "failed_wire"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "n-i<=len || (out && !t->failed.path)",
+     "new": "n-i<len || (out && !t->failed.path)"
+    }
+   ]
+  },
+  {
+   "name": "failed_flags",
+   "what": "Allow invalid reset bit to be encoded as multi",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "failed_wire"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": " || t->reset>1 || t->view.multi>1",
+     "new": " || t->view.multi>1"
+    }
+   ]
+  },
+  {
+   "name": "recall_drops_description",
+   "what": "Lose a recalled single track's description and write the row again",
+   "job": "audio_memory_test",
+   "cases": [
+    "recall_keeps_description"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "const uint8_t *known=a->recalling &&",
+     "new": "const uint8_t *known=0 && a->recalling &&"
+    }
+   ]
+  },
+  {
+   "name": "foreign_description",
+   "what": "Store a held description of another track",
+   "job": "audmem_test",
+   "cases": [
+    "upgrade"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "if (token && known && ub_ai_token(known)==token)",
+     "new": "if (token && known)"
+    }
+   ]
+  },
+  {
+   "name": "choice_without_pick",
+   "what": "Accept a wait for a choice without a pending pick",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "choice_wire"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "(!v || t->state.pending==UB_AI_PICK)) t->choosing=v;",
+     "new": "1) t->choosing=v;"
+    }
+   ]
+  },
+  {"name": "previous_needs_idle", "what": "Forget the previous track while an EDIT is pending", "job": "audio_owner_test", "cases": ["cancel_after_edit"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "   else if (a->kind==UB_AI_EDIT) audio_row(a);\n", "new": ""}]},
+  {"name": "previous_forgotten", "what": "Lose the playing track when a second pick replaces a pending pick", "job": "audio_owner_test", "cases": ["cancel_after_pick", "previous_track"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "   else if (!a->previous) audio_copy(a);\n", "new": "   else if (1) audio_copy(a);\n"}]},
+  {"name": "previous_after_off", "what": "Restore the external track even though Off was pending", "job": "audio_owner_test", "cases": ["cancel_after_off"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "(a->previous || (t->route && !t->state.pending));", "new": "(a->previous || 1);"}]},
+  {
+   "name": "restore_drops_route",
+   "what": "Restore remembered settings without their PCM route",
+   "job": "audio_memory_test",
+   "cases": [
+    "pcm_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " t->pcm=r[119];   /* the route the settings were made on: Level, speed and pitch need PCM */\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "red_change_keeps_route",
+   "what": "Keep the PCM route on a changed file's fresh start",
+   "job": "audio_memory_test",
+   "cases": [
+    "pcm_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " a->topic.edit.v[8]=0; a->topic.pcm=0;",
+     "new": " a->topic.edit.v[8]=0;"
+    }
+   ]
+  }
+ ]
+}

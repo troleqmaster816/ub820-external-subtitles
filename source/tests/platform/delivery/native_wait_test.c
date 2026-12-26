@@ -20,5 +20,5 @@ int main(int argc,char **argv){
  snprintf(stat,sizeof stat,"%s18446744073709551616 0",prefix);assert(!ub_native_wait_birth(stat));
  snprintf(stat,sizeof stat,"%s42garbage 0",prefix);assert(!ub_native_wait_birth(stat));
  (void)argc;(void)argv;(void)path;(void)line;(void)pid;(void)n;(void)put;(void)native_test_library;
- puts("native_wait_test passed: Class A names, process birth parsing (the EVW2 readiness receipt is gone)");return 0;
+ puts("native_wait_test passed: pre-main program names and process birth parsing");return 0;
 }

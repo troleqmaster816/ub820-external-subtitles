@@ -1,6 +1,7 @@
 This directory contains the byte-pinned UB820 CPU-wait kernel component used by
 the optional CPU module. Loading it is inert; optimization starts only after an
-explicit `ON` command. The helper's CPU module and optimization default to off.
+explicit `ON` command. Without configuration both switches default to off.
+The supplied template enables the menu control and leaves optimization off.
 
 The shipped `ub820_cpu_wait_v15.ko` is **101336 bytes**, SHA256
 `13d23505ec9585aa4eacfdfcd592f4708814a4e897c2aa01e7bcad320a36be70`.
@@ -25,11 +26,9 @@ CEC and unrestricted long-term operation are not covered by the completed
 functional checks.
 
 `manifest.json` records the artifact, ABI, interface and exact own-source pins.
-Historical file names, `OFFLINE` comments and embedded version
-`0.0-offline-v15` are retained to preserve the reviewed binary/source identity.
-They describe the original development snapshot; they do not cause a different
-runtime mode. Headers named `fixture` and `observer` contain required immutable
-compatibility guards, not private reports or programs to run.
+The file names, `OFFLINE` comments and embedded version `0.0-offline-v15`
+are part of the pinned component and have no effect on its runtime mode.
+Headers named `fixture` and `observer` contain required compatibility guards.
 
 Verification needs Python 3.9 or later:
 

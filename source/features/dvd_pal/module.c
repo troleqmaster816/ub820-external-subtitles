@@ -27,8 +27,8 @@
  * menus leave it out. Anything missing (another firmware build, native_events
  * off, an unreadable environment, a tripped part) leaves the player stock.
  *
- * A diagnostic build (UB_CTL_MUTATIONS) also takes [dvd_pal] unit=ntsc: it
- * acts as an NTSC-only unit on a PAL-capable one. */
+ * A diagnostic build's diag module may set ub_dvd_pal_force_ntsc: the gate then
+ * acts as on an NTSC-only unit on a PAL-capable one. */
 #define _GNU_SOURCE
 #include "platform/supervisor/ub.h"
 #include "platform/supervisor/system.h"
@@ -47,25 +47,20 @@
 #define MEDM_SHA256 "c092d29f3a16df117ae36d9ac915dd2dad87d1ea1fb9ca29bfcc7bb48d9971a4"
 #define DVDV_SHA256 "8ab24aac32c99775c2452d87cd5864b25f66e092cdebef3411100735df75835e"
 static const char *const play_pal_words[]={UB_SYS_VALUES_DVD_PAL(UB_SYS_VALUE_NAME) 0};
-#ifdef UB_CTL_MUTATIONS
-enum { UNIT_AUTO, UNIT_NTSC };
-static const char *const unit_names[]={"auto","ntsc",0};
-#endif
+/* a diagnostic build's diag module ([diag] dvd_pal_unit=ntsc): act as an NTSC-only unit; 0 otherwise */
+int ub_dvd_pal_force_ntsc;
 
 /* The module's one context (engage's thread only). */
 static struct {
  int play;        /* option play_pal: UB_SYS_OFF / UB_SYS_ON */
- int unit;        /* diagnostic builds: UNIT_NTSC acts as an NTSC-only unit */
  int ntsc_only;   /* the running apl_medm: 1 NTSC-only, 0 plays PAL itself, -1 not known */
  int followup;    /* a change of the row whose plan refresh is still due */
  char env[32768]; /* apl_medm's start environment, read once per instance */
-} pal={UB_SYS_OFF,0,-1,0,{0}};
+} pal={UB_SYS_OFF,-1,0,{0}};
 
 static int medm_ntsc_only(int pid){
  char path[48];int n;
-#ifdef UB_CTL_MUTATIONS
- if(pal.unit==UNIT_NTSC)return 1;
-#endif
+ if(ub_dvd_pal_force_ntsc)return 1;
  snprintf(path,sizeof path,UB_DVD_PAL_ENVIRON,pid);
  n=ub_native_wait_read(path,pal.env,sizeof pal.env);
  return n>0?ub_pal_env_ntsc_only(pal.env,(size_t)n):-1;
@@ -130,9 +125,6 @@ static void pass(struct ub_module *m){(void)m;reconcile();}
 static void row_step(struct ub_part *p,struct ub_target *t){(void)p;(void)t;reconcile();}
 static const struct ub_option options[]={
  {"play_pal",UB_SYS_OFF,UB_SYS_ON,&pal.play,play_pal_words,UB_SYS_O_DVD_PAL},
-#ifdef UB_CTL_MUTATIONS
- {"unit",UNIT_AUTO,UNIT_NTSC,&pal.unit,unit_names,0},
-#endif
  {0,0,0,0,0,0}
 };
 static const struct ub_module_bus bus={0,0,0,0,0,0,0,0,0,pass};

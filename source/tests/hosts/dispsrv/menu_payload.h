@@ -9,7 +9,11 @@
 #define UB_TEST_MENU_PAYLOAD_H
 #include "hosts/dispsrv/hooks.c"
 #include "hosts/dispsrv/options_page.c"
+#ifndef UB_MENU_OWN_AUDIO_PAGE   /* audio_ui_test includes the page itself, with its SET seam */
+#include "hosts/dispsrv/audio_page.c"
+#endif
 #include "hosts/dispsrv/helper_page.c"
+#include "hosts/dispsrv/dark.c"
 #include "features/subtitles/ui/picker.c"
 #include "features/subtitles/ui/sub_link.c"
 #include "features/subtitles/ui/live_edit.c"
@@ -17,4 +21,7 @@
 #include "features/subtitles/ui/timing.c"
 #include "features/subtitles/ui/encoding.c"
 #include "platform/ui/ctk.c"
+#include "platform/ui/vscroll.c"
+#include "platform/ui/theme.c"
+#include "platform/ui/skins.c"
 #endif

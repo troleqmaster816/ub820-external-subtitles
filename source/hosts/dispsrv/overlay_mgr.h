@@ -12,8 +12,8 @@
 
 /* The one re-entrancy rule: the manager runs one thing at a time.
  * Outside IDLE every slot change, refresh, tick and key dispatch is refused, keys.sock is
- * masked, and ub_ov_busy() is 1 for the process's native hooks. No call is accepted outside
- * IDLE (none from inside a callback either). */
+ * masked, and ub_ov_busy() is 1 for the process's native hooks. Callbacks may still read
+ * the current phase and generation. */
 enum ub_ov_phase {
  UB_OV_P_IDLE    = 0,
  UB_OV_P_HOST    = 1,   /* a host callback (ub_ov_host) runs */
@@ -30,7 +30,7 @@ struct ub_ov_host {
  uint32_t (*page_focus)(void *ctx);      /* UB_OV_KIND_PICKER/HELPER: a Helper page has the focus in OPTIONS; 0 none */
  int (*helper_page_shown)(void *ctx);    /* a Helper page is shown in OPTIONS, focused or as the tile's preview */
  int (*engine_live)(void *ctx);          /* a subtitle engine runs (INTERNET opens the picker only then) */
- uint32_t (*button_policy)(void *ctx);   /* UB_KEY_NETFLIX_HELPER | ... (the existing marker files) */
+ uint32_t (*button_policy)(void *ctx);   /* UB_KEY_NETFLIX_HELPER | ... (button policy from SYSTEM) */
  const struct ub_ov_modal *(*modal)(void *ctx, uint32_t kind);   /* the PICKER and HELPER overlays */
  void (*tail_red)(void *ctx);            /* RED in the tail: the viewer's toggle, no window */
  void (*page_key)(void *ctx, uint32_t key);   /* a colour key for the focused page */
@@ -43,7 +43,7 @@ struct ub_ov {
  int open, tried;
  uint32_t next_try_ms;
  /* the slot */
- uint32_t state, kind, gen, tail_until, lease_until, policy;
+ uint32_t state, kind, gen, tail_until, lease_until, policy, notice_until;
  struct ub_ov_modal modal;               /* the current MODAL's callbacks (a copy) */
  uint32_t phase;                         /* enum ub_ov_phase: what runs now (IDLE: nothing) */
  uint32_t key_watch_gen;                 /* keys.sock's watch set: masked while not IDLE */
@@ -62,6 +62,9 @@ void ub_ov_tick(struct ub_ov *ov);
 /* Page focus or the button policy may have changed (the host calls it after its own
  * routing); a no-op while busy. A policy change never extends a lease. */
 void ub_ov_refresh(struct ub_ov *ov);
+/* A notice over the film (overlay.h): only from NONE with stock OPTIONS not shown; its opened() and closed()
+ * run as a modal's, its key() never. Its gen, or 0 refused. */
+uint32_t ub_ov_notice(struct ub_ov *ov, const struct ub_ov_modal *m, uint32_t ms);
 /* The slot's state for the host's own decisions (UB_OV_S_*, kind, gen). */
 uint32_t ub_ov_state(const struct ub_ov *ov, uint32_t *kind, uint32_t *gen);
 /* keys.sock as a loop source (the channel's receiver; masked during transitions). */

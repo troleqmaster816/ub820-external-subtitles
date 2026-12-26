@@ -7,7 +7,9 @@
  *    and every read-back of a staged .new may succeed or fail (or return other bytes); every in-op raw
  *    view (a presence walk, mkdir's lookup, W1b's raw read-back) may fail, or differ from the mount (a
  *    raw-only parking name, a staged file with another byte, the folder missing), so presence views may
- *    disagree. The raw image follows the mount (fake_stick.h). No folder handle exists: the fake has none.
+ *    disagree. Name-only checks vary the success of each observation. An already absent open has
+ *    only its failure result. The raw image follows the mount (fake_stick.h). Folder handles exist for the list op only:
+ *    OpenDir, ReadDir (one decision per call) and CloseDir on the fake stick's user folder.
  *    No call record repeats within an op. A depth-first search over
  *    the scripts enumerates every record sequence each op can emit (up to MAXFAIL failures per op),
  *    per opcode, per mode, with a known volume and after a discovery probe, as the run's first checking
@@ -46,6 +48,7 @@
 #include <unistd.h>
 #include "tests/platform/store/fat32_image.h"
 #include "tests/platform/store/fake_stick.h"
+#include "platform/store/libufs_wrap.h"   /* the fake libufs below is checked against the player's prototypes */
 #include "platform/store/ufs_grammar.h"
 #include "tools/ufs/ufs3_disk.h"
 #include "platform/store/ident.h"
@@ -69,7 +72,7 @@ void ufs3_exit(int code) __attribute__((noreturn));
 void ufs3_exit(int code) { exit_code = code; longjmp(jb, 1); }
 
 /* ---- the decision script and the fake libufs ----------------------------------------------------- */
-static uint8_t script[128];
+static uint8_t script[512];
 static int script_len, pos, points, fails_in_run, init_fail;
 static int decide(void) {
  int f = pos < script_len ? script[pos] : 0;
@@ -89,7 +92,9 @@ int UFS_Open(const char *path, unsigned flags, unsigned mode, unsigned *h) {
  char p[300]; int fd;
  struct stat st;
  (void)mode;
- if (decide() || map(path, p)) return -1;
+ if (map(path,p)) return -1;
+ /* An absent read-only source already returns the same failure. */
+ if ((!flags && stat(p,&st)) || decide()) return -1;
  if (!stat(p, &st) && S_ISDIR(st.st_mode)) return -1;              /* a folder is no file */
  fd = open(p, flags ? (O_WRONLY | O_CREAT | O_TRUNC) : O_RDONLY, 0644);
  if (fd < 0) return -1;
@@ -121,16 +126,40 @@ int UFS_Write(unsigned h, const void *buf, unsigned long long n, unsigned long l
  return 0;
 }
 int UFS_Close(unsigned h) { int f = decide(); close((int)h); return f ? -1 : 0; }
+int UFS_SyncMedia(const char *p) { (void)p; return decide() ? -1 : 0; }
 int UFS_Rename(const char *a, const char *b) {
  char p[300], q[300];
- if (decide() || map(a, p) || map(b, q)) return -1;
+ if (decide() || map(a, p) || map(b, q)) return decide() ? -1 : (int)0xffffd75fu;
  dirty = 1;
  return rename(p, q) ? -1 : 0;
 }
 int UFS_Unlink(const char *a) { char p[300]; if (decide() || map(a, p)) return -1; dirty = 1; return unlink(p) ? -1 : 0; }
-int UFS_MkDir(const char *a, unsigned mode) { char p[300]; if (decide() || map(a, p)) return -1; dirty = 1; return mkdir(p, mode) ? -1 : 0; }
+int UFS_MkDir(const char *a, unsigned mode) { char p[300]; if (decide() || map(a, p)) return decide() ? -1 : (int)0xffffd825u; dirty = 1; return mkdir(p, mode) ? (int)0xffffd825u : 0; }
 int UFS_GetMediaInfo(const char *path, void *out) { (void)path; (void)out; return decide() ? -1 : 0; }
-/* stock F13: no such name 0xffffd886; a failure is any other nonzero code */
+/* the list op's folder handle (one at a time): stock directory entries, "." and ".." included */
+static DIR *list_dir;
+int UFS_OpenDir(const char *path, unsigned *h) {
+ char p[300];
+ if (decide() || map(path, p) || list_dir) return -1;
+ if (!(list_dir = opendir(p))) return (int)0xffffd886u;
+ *h = 7;
+ return 0;
+}
+int UFS_ReadDir(unsigned h, void *rec, void **result) {
+ uint8_t *e = rec; struct dirent *de; struct stat st; size_t len;
+ if (h != 7 || !list_dir) abort();
+ if (decide()) return -1;
+ memset(e, 0, 0x120);
+ if (!(de = readdir(list_dir))) { *result = 0; return 0; }
+ len = strlen(de->d_name);
+ e[8] = (uint8_t)len;
+ e[10] = !fstatat(dirfd(list_dir), de->d_name, &st, 0) && S_ISDIR(st.st_mode) ? 4 : 8;
+ memcpy(e + 11, de->d_name, len);
+ *result = e;
+ return 0;
+}
+int UFS_CloseDir(unsigned h) { int f = decide(); if (h != 7 || !list_dir) abort(); closedir(list_dir); list_dir = 0; return f ? -1 : 0; }
+/* stock UFS_Stat: no such name 0xffffd886; a failure is any other nonzero code */
 int UFS_Stat(const char *path, void *out) {
  char p[300]; struct stat st; uint8_t *o = out;
  if (decide() || map(path, p)) return (int)0xffffd75fu;
@@ -142,11 +171,13 @@ int UFS_Stat(const char *path, void *out) {
 }
 /* Every in-op raw view: it may fail (an I/O error), or differ from the mount; else the image follows
  * the mount. Two decision points. */
-static int raw_view(void) {
+static int raw_view(int name) {
  if (decide()) return 1;
- if (decide()) {
+ /* A name lookup sees neither payload changes nor unrelated parking names.
+  * Its disagreement is a failed observation, the same RAW record as I/O. */
+ if (!name && decide()) {
   struct fs_ovs d;
-  d.n = 0;
+  memset(&d,0,sizeof d);
   fs_ov_add(&d, FS_EXTRA, "sub/ub820_t.tp0", 0);                     /* a parking name only the raw volume shows */
   fs_ov_add(&d, FS_FLIP, "sub/ub820_t.cfg.new", 0);                  /* the staged file differs */
   fs_ov_add(&d, FS_HIDE, "ub820", 0);                                /* the folder is missing */
@@ -169,19 +200,21 @@ static void put(const char *rel, const char *text) {
 }
 static void world_once(void) {
  int raw_ok;
- sh("rm -rf " ROOT " /tmp/.ub820 && mkdir -p " ROOT "/sys/block/sda " ROOT "/dev " MNT "/sub /tmp/.ub820/store/job && chmod 700 /tmp/.ub820 /tmp/.ub820/store /tmp/.ub820/store/job");
+ sh("rm -rf " ROOT " /tmp/.ub820 && mkdir -p " ROOT "/sys/block/sda/queue " ROOT "/dev && echo 512 > " ROOT "/sys/block/sda/queue/logical_block_size && mkdir -p " ROOT "/dev " MNT "/sub /tmp/.ub820/store/job && chmod 700 /tmp/.ub820 /tmp/.ub820/store /tmp/.ub820/store/job");
  if (symlink("../../../0:0:0:0", ROOT "/sys/block/sda/device")) perror("symlink");
  { FILE *s = fopen(ROOT "/sys/block/sda/size", "w"); fprintf(s, "%u\n", VOL_SECTORS + 4096u); fclose(s); }
  put("sub/ub820_menu.cfg", MENU);
  fs_sync(MNT, ROOT "/dev/sda", 0); dirty = 0;
  ufs3_root = ROOT;
+ extern int (*ufs3_hold_hook)(void);
+ ufs3_hold_hook=decide;
  ufs3_vol_open_hook = raw_view;
  ufs3_identity(ROOT, &EXPECT, &raw_ok);
  ub_ident_sysfs(ROOT, &SYSFS);
 }
 /* stick states that change an op's path */
 enum { ENV_PRESENT = 0, ENV_ABSENT, ENV_OLD_ONLY, ENV_ABSENT_OLD, ENV_PRESENT_OLD, ENV_RAM_BLOCKED, ENV_RAM_BLOCKED_OLD,
-       ENV_STICK_LARGE, ENV_SRC_MISSING, ENV_SRC_LARGE, ENV_COUNT };
+       ENV_STICK_LARGE, ENV_LARGE_PAIR, ENV_SRC_MISSING, ENV_SRC_LARGE, ENV_COUNT };
 /* Empties a folder tree (two levels are all the worlds use), without a shell: the reset runs per tool run. */
 static void empty_dir(const char *dir, int remove_self) {
  DIR *d = opendir(dir);
@@ -201,10 +234,14 @@ static void world_reset(int env) {
  put("sub/ub820_menu.cfg", MENU);
  dirty = 1;
  if (env == ENV_PRESENT || env == ENV_PRESENT_OLD || env == ENV_RAM_BLOCKED) { put("sub/ub820_t.cfg", "target\n"); mkdir(MNT "/ub820", 0755); }
+ if (env == ENV_PRESENT || env == ENV_RAM_BLOCKED) { mkdir(MNT "/sub/fonts", 0755); put("sub/fonts/a.ttf", "font\n"); mkdir(MNT "/sub/fonts/d", 0755); }
+ if (env == ENV_ABSENT_OLD || env == ENV_RAM_BLOCKED_OLD) put("sub/ub820_t.cfg.new","stage");
+ if (env == ENV_OLD_ONLY) put("sub/fonts", "a file\n");                      /* list: the folder is a file */
  if (env == ENV_OLD_ONLY || env == ENV_ABSENT_OLD || env == ENV_PRESENT_OLD || env == ENV_RAM_BLOCKED_OLD) put("sub/ub820_t.cfg.old", "older\n");
- if (env == ENV_STICK_LARGE) {                                                /* a stick source over 1 MiB */
+ if (env == ENV_LARGE_PAIR) put("sub/ub820_t.cfg.new","stage");
+ if (env == ENV_STICK_LARGE || env == ENV_LARGE_PAIR) {                                                /* a stick source over 1 MiB */
   char p[300]; int fd;
-  snprintf(p, sizeof p, "%s/sub/ub820_t.cfg", MNT);
+  snprintf(p, sizeof p, "%s/sub/ub820_t.cfg%s", MNT, env==ENV_LARGE_PAIR ? ".old" : "");
   fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0 || ftruncate(fd, UB_UFS_FILE_MAX + 1)) perror("stick large");
   if (fd >= 0) close(fd);
@@ -228,7 +265,7 @@ static void descriptors(void) {
  flock(4, LOCK_EX | LOCK_NB);
  { int dn = open("/dev/null", O_WRONLY); dup2(dn, 2); close(dn); }   /* the tool's stderr lines (P6 tests them) */
 }
-static const char *opname[6] = {"", "probe", "read", "load", "write", "mkdir"};
+static const char *opname[7] = {"", "probe", "read", "load", "write", "mkdir", "list"};
 static void run_tool(char mode, const struct ub_ufs_media *expect, const uint8_t *opc, const uint8_t *stop, int count, struct trace *t) {
  char hex[65], m[2] = {mode, 0}, names[4][8];
  char *argv[24];
@@ -243,6 +280,7 @@ static void run_tool(char mode, const struct ub_ufs_media *expect, const uint8_t
   case UB_UFS_OP_READ: case UB_UFS_OP_LOAD: argv[argc++] = (char *)"/mnt/usb/sub/ub820_t.cfg"; argv[argc++] = i ? (char *)JOB "o1" : (char *)JOB "o0"; break;
   case UB_UFS_OP_WRITE: argv[argc++] = (char *)JOB "src"; argv[argc++] = (char *)"/mnt/usb/sub/ub820_t.cfg"; break;
   case UB_UFS_OP_MKDIR: argv[argc++] = (char *)"/mnt/usb/ub820"; break;
+  case UB_UFS_OP_LIST: argv[argc++] = (char *)"/mnt/usb/sub/fonts"; argv[argc++] = i ? (char *)JOB "o1" : (char *)JOB "o0"; break;
   default: break;
   }
  }
@@ -285,7 +323,7 @@ static void parse(const struct ub_ufs_gram_ctx *gc, const struct rec *r, int n, 
 /* ---- 1. emission: the segments each op can emit ----------------------------------------------------- */
 struct seg { uint8_t opc, n, first_checking, checked_run, cls, cleanup; struct rec r[24]; };
 struct segset { int n, cap; struct seg *s; };
-static struct segset sets[2][2][2][6];          /* [mode v][known][later][opc] */
+static struct segset sets[2][2][2][7];          /* [mode v][known][later][opc] */
 #define NSEG(v, k, l, o) (sets[v][k][l][o].n)
 #define SEG(v, k, l, o, i) (&sets[v][k][l][o].s[i])
 static long tool_runs, emitted_runs;
@@ -303,7 +341,7 @@ static void add_seg(int v, int known, int later, uint8_t opc, const struct trace
   if (s.n >= 24) { printf("segment too long\n"); failures++; return; }
   if (t->r[i].phase == UB_UFS_P_CALL_FAIL)                            /* no call record repeated within an op */
    for (int j = 0; j < s.n; j++) if (s.r[j].phase == UB_UFS_P_CALL_FAIL && s.r[j].call == t->r[i].call) { printf("FAIL a call record repeated\n"); failures++; }
-  if (t->r[i].call == UB_UFS_C_OPENDIR || t->r[i].call == UB_UFS_C_READDIR || t->r[i].call == UB_UFS_C_CLOSEDIR) { printf("FAIL a retired call\n"); failures++; }
+  if (opc != UB_UFS_OP_LIST && (t->r[i].call == UB_UFS_C_OPENDIR || t->r[i].call == UB_UFS_C_READDIR || t->r[i].call == UB_UFS_C_CLOSEDIR)) { printf("FAIL a folder call outside a list\n"); failures++; }
   s.r[s.n] = t->r[i]; s.r[s.n].op = 0; s.n++;
   if (t->r[i].phase == UB_UFS_P_PROBE || t->r[i].phase == UB_UFS_P_CHECK_FAIL) s.checked_run = 1;
   if (t->r[i].phase == UB_UFS_P_END) { s.cls = (uint8_t)t->r[i].rc; s.cleanup = t->r[i].aux != 0; }
@@ -360,17 +398,41 @@ static void new_rows_emitted(void) {
  if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CALL_FAIL, UB_UFS_C_RAW, 0)) { printf("  not emitted: write W1b CF RAW\n"); missing++; }
  if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CALL_FAIL, UB_UFS_C_RAW, 1)) { printf("  not emitted: write W3 CF RAW\n"); missing++; }
  if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CALL_FAIL, UB_UFS_C_STAT, 1)) { printf("  not emitted: write CF STAT\n"); missing++; }
- if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CHECK_FAIL, UB_UFS_C_RAW, 1)) { printf("  not emitted: write KF RAW\n"); missing++; }
+ if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CHECK_FAIL, UB_UFS_C_RAW, 0)) { printf("  not emitted: write KF RAW\n"); missing++; }
  if (!seg_has(1, UB_UFS_OP_WRITE, UB_UFS_P_CHECK_FAIL, UB_UFS_C_STAT, 1)) { printf("  not emitted: write KF STAT\n"); missing++; }
  if (!seg_has(1, UB_UFS_OP_LOAD, UB_UFS_P_FROM_OLD, UB_UFS_C_OPEN_OLD, -1)) { printf("  not emitted: load FROM_OLD\n"); missing++; }
  if (!seg_clean_end(UB_UFS_OP_MKDIR, UB_UFS_FAILED)) { printf("  not emitted: mkdir END 14 without a failure record\n"); missing++; }
  if (!seg_clean_end(UB_UFS_OP_WRITE, UB_UFS_FAILED)) { printf("  not emitted: write END 14 by a view (no failure record)\n"); missing++; }
+ {                                                                  /* every list row (L-K1..L-K5, L-C1..L-C5) */
+  static const uint8_t lp[][2] = {{UB_UFS_P_CHECK_FAIL, UB_UFS_C_OPENDIR}, {UB_UFS_P_CALL_FAIL, UB_UFS_C_OPENDIR},
+   {UB_UFS_P_CALL_FAIL, UB_UFS_C_READDIR}, {UB_UFS_P_CALL_FAIL, UB_UFS_C_CLOSEDIR}, {UB_UFS_P_CHECK_FAIL, UB_UFS_C_CLOSEDIR},
+   {UB_UFS_P_CALL_FAIL, UB_UFS_C_STAT}, {UB_UFS_P_CHECK_FAIL, UB_UFS_C_STAT}};
+  for (unsigned k = 0; k < sizeof lp / sizeof lp[0]; k++)
+   for (int v = 0; v < 2; v++)
+    if (!seg_has(v, UB_UFS_OP_LIST, lp[k][0], lp[k][1], -1)) { printf("  not emitted: mode %c list %d.%d\n", v ? 'v' : 'r', lp[k][0], lp[k][1]); missing++; }
+  if (!seg_clean_end(UB_UFS_OP_LIST, UB_UFS_FAILED)) { printf("  not emitted: list END 14 without a failure record (RAM)\n"); missing++; }
+  if (!seg_clean_end(UB_UFS_OP_LIST, UB_UFS_DONE)) { printf("  not emitted: list DONE\n"); missing++; }
+  {                                                                 /* L-C4 (close after a failed ReadDir), L-K3 after each */
+   int c4 = 0, k3r = 0, k3c = 0, k5o = 0;
+   for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int l = 0; l < 2; l++)
+    for (int i = 0; i < NSEG(a, b, l, UB_UFS_OP_LIST); i++) {
+     const struct seg *q = SEG(a, b, l, UB_UFS_OP_LIST, i);
+     for (int j = 1; j < q->n; j++) {
+      const struct rec *x = &q->r[j - 1], *y = &q->r[j];
+      if (x->phase == UB_UFS_P_CALL_FAIL && x->call == UB_UFS_C_READDIR && y->phase == UB_UFS_P_CALL_FAIL && y->call == UB_UFS_C_CLOSEDIR) c4 = 1;
+      if (x->phase == UB_UFS_P_CALL_FAIL && y->phase == UB_UFS_P_CHECK_FAIL && y->call == UB_UFS_C_CLOSEDIR) { if (x->call == UB_UFS_C_READDIR) k3r = 1; if (x->call == UB_UFS_C_CLOSEDIR) k3c = 1; }
+      if (x->phase == UB_UFS_P_CALL_FAIL && x->call == UB_UFS_C_OPENDIR && y->phase == UB_UFS_P_CHECK_FAIL && y->call == UB_UFS_C_STAT) k5o = 1;
+     }
+    }
+   if (!c4 || !k3r || !k3c || !k5o) { printf("  not emitted: list L-C4 %d, L-K3 after READDIR %d / CLOSEDIR %d, L-K5 after OPENDIR %d\n", c4, k3r, k3c, k5o); missing++; }
+  }
+ }
  CHECK(missing == 0);
 }
 /* Enumerates every decision path of a run (DFS over scripts; MAXFAIL failures at most). */
 static void enumerate(const struct ctx *c, const uint8_t *opc, int count, int env, int later) {
- static uint8_t stack[20000][128];
- static uint8_t stack_len[20000];
+ static uint8_t stack[20000][sizeof script];
+ static uint16_t stack_len[20000];
  int sp = 0;
  uint8_t stop[4] = {0, 0, 0, 0};
  struct trace t;
@@ -394,14 +456,16 @@ static void enumerate(const struct ctx *c, const uint8_t *opc, int count, int en
     if (failures++ < 5) { printf("FAIL emission: mode %c op %s env %d: %d records, exit %d, gap %d\n", c->mode, opname[opc[count - 1]], env, t.n, t.code, g.gap);
      for (int i = 0; i < t.n && i < MAXREC; i++) printf("   %d.%d.%d.%d.%u\n", t.r[i].phase, t.r[i].op, t.r[i].call, t.r[i].rc, t.r[i].aux); }
    } else emitted_runs++;
+   if (failures>=5) exit(1);
   }
   add_seg(c->mode == 'v', c->known, later, opc[count - 1], &t, count - 1);
+  if (script_len<0 || script_len>(int)sizeof script || points>(int)sizeof script) { printf("script overflow %d\n",points); failures++; return; }
   for (int i = script_len; i < points && fails < MAXFAIL; i++) {     /* fail each later decision point once */
-   if (sp >= 20000) { printf("DFS stack full\n"); failures++; return; }
+   if (i >= (int)sizeof script || sp >= 20000) { printf("DFS stack full\n"); failures++; return; }
    memcpy(stack[sp], script, (size_t)script_len);
-   memset(stack[sp] + script_len, 0, (size_t)(i - script_len));
+   for (int j=script_len;j<i;j++) stack[sp][j]=0;
    stack[sp][i] = 1;
-   stack_len[sp] = (uint8_t)(i + 1);
+   stack_len[sp] = i + 1;
    sp++;
   }
  }
@@ -410,12 +474,14 @@ static void emission(void) {
  static const struct ctx ctxs[3] = {{'v', 1}, {'v', 0}, {'r', 1}};
  for (int ci = 0; ci < 3; ci++) {
   const struct ctx *c = &ctxs[ci];
-  for (uint8_t opc = UB_UFS_OP_PROBE; opc <= UB_UFS_OP_MKDIR; opc++) {
+  for (uint8_t opc = UB_UFS_OP_PROBE; opc <= UB_UFS_OP_LIST; opc++) {
    if (c->mode == 'r' && ub_ufs_op_writes(opc)) continue;
    for (int env = 0; env < ENV_COUNT; env++) {
+    if (opc == UB_UFS_OP_LIST && env != ENV_PRESENT && env != ENV_ABSENT && env != ENV_OLD_ONLY && env != ENV_RAM_BLOCKED) continue;
     uint8_t one[1] = {opc}, two[2] = {UB_UFS_OP_PROBE, opc};
     if (opc != UB_UFS_OP_WRITE && env >= ENV_SRC_MISSING) continue;
     if (opc == UB_UFS_OP_PROBE && env) continue;
+    if (env == ENV_LARGE_PAIR && opc != UB_UFS_OP_LOAD) continue;
     if (env == ENV_STICK_LARGE && opc != UB_UFS_OP_READ && opc != UB_UFS_OP_LOAD) continue;
     if (c->known) enumerate(c, one, 1, env, 0);                      /* the run's first op */
     else if (opc == UB_UFS_OP_PROBE) enumerate(c, one, 1, env, 0);   /* discovery: op 0 is the probe */
@@ -556,7 +622,8 @@ static void mutate(const struct comp *c) {
   if (x->phase != UB_UFS_P_VOLUME && x->phase != UB_UFS_P_PROBE && x->phase != UB_UFS_P_STAGED && x->phase != UB_UFS_P_CHECK_FAIL)
    ALT(aux, x->aux + 1u);                                     /* else a value from a free range (digest, count, length, mismatch) */
   if (x->phase == UB_UFS_P_VOLUME) { ALT(rc, (int32_t)(VOL_SECTORS + 4096u)); ALT(aux, 0); }
-  if (x->phase == UB_UFS_P_PROBE) { ALT(aux, 0); ALT(aux, UB_UFS_ANCHOR_MAX + 1u); ALT(rc, x->rc ? 0 : UB_UFS_FS_FAT32); }
+  if (x->phase == UB_UFS_P_PROBE) { ALT(aux, 0); ALT(aux, UB_UFS_ANCHOR_MAX + 1u); ALT(rc, x->rc ? 0 : UB_UFS_FS_FAT32); ALT(rc, 3); }   /* 3: no file system */
+  if (x->phase == UB_UFS_P_CALL_FAIL && x->aux==1) ALT(aux,0);
   if (x->phase == UB_UFS_P_END) { ALT(rc, 77); ALT(aux, 2); }
   if (x->phase == UB_UFS_P_STAGED) ALT(aux, UB_UFS_FILE_MAX + 1u);        /* a length the tool cannot stage */
   if (x->phase == UB_UFS_P_END && x->rc == UB_UFS_CONTINUITY) ALT(rc, UB_UFS_FAILED);   /* 14 after a failed check */
@@ -687,9 +754,9 @@ static void composition(void) {
  for (int pass = 0; pass < 2; pass++)
   for (int ci = 0; ci < 3; ci++)
    for (int count = 1; count <= NMAX; count++) {
-    uint8_t opcs[5] = {UB_UFS_OP_PROBE, UB_UFS_OP_READ, UB_UFS_OP_LOAD, UB_UFS_OP_WRITE, UB_UFS_OP_MKDIR};
+    uint8_t opcs[6] = {UB_UFS_OP_PROBE, UB_UFS_OP_READ, UB_UFS_OP_LOAD, UB_UFS_OP_WRITE, UB_UFS_OP_MKDIR, UB_UFS_OP_LIST};
     int combos = 1;
-    for (int i = 0; i < count; i++) combos *= 10;
+    for (int i = 0; i < count; i++) combos *= 12;
     for (int x = 0; x < combos; x++) {
      struct comp c;
      struct ub_ufs_gram g;
@@ -697,7 +764,7 @@ static void composition(void) {
      int y = x, ok = 1;
      memset(&c, 0, sizeof c);
      c.mode = ctxs[ci].mode; c.known = ctxs[ci].known; c.count = (uint8_t)count;
-     for (int i = 0; i < count; i++) { c.opc[i] = opcs[y % 5]; y /= 5; c.stop[i] = (uint8_t)(y % 2); y /= 2; c.end_at[i] = -1; }
+     for (int i = 0; i < count; i++) { c.opc[i] = opcs[y % 6]; y /= 6; c.stop[i] = (uint8_t)(y % 2); y /= 2; c.end_at[i] = -1; }
      for (int i = 0; i < count; i++) {
       if (c.mode == 'r' && ub_ufs_op_writes(c.opc[i])) ok = 0;
       if (!c.known && c.opc[0] != UB_UFS_OP_PROBE) ok = 0;          /* the tool refuses (argv): op 0 discovers */
@@ -724,7 +791,7 @@ static void gram_dfs(const struct ub_ufs_gram *g, uint8_t op, int depth) {
     struct ub_ufs_gram h = *g;
     if (ph == UB_UFS_P_VOLUME) { if (v > 1) break; r.rc = (int32_t)EXPECT.vol_lba; r.aux = v ? EXPECT.vbr_digest : 0xabcdu; }
     else if (ph == UB_UFS_P_PROBE) { if (v > 1) break; r.rc = v ? UB_UFS_FS_FAT32 : 0; r.aux = v ? 1 : 0; }
-    else if (ph == UB_UFS_P_CALL_FAIL) { if (v) break; r.rc = -1; }
+    else if (ph == UB_UFS_P_CALL_FAIL) { if (v>1) break; r.rc = -1; r.aux=(uint32_t)v; }
     else if (ph == UB_UFS_P_CHECK_FAIL) { if (v) break; r.aux = UB_UFS_MM_VENDOR; }
     else if (ph == UB_UFS_P_STAGED) { if (v) break; r.aux = 8; }
     else if (ph == UB_UFS_P_END) { if (call) break; r.rc = classes[v]; r.aux = 0; }
@@ -737,7 +804,7 @@ static void gram_dfs(const struct ub_ufs_gram *g, uint8_t op, int depth) {
 static void grammar_bound(void) {
  static const struct ctx ctxs[3] = {{'v', 1}, {'v', 0}, {'r', 1}};
  for (int ci = 0; ci < 3; ci++)
-  for (uint8_t opc = UB_UFS_OP_PROBE; opc <= UB_UFS_OP_MKDIR; opc++)
+  for (uint8_t opc = UB_UFS_OP_PROBE; opc <= UB_UFS_OP_LIST; opc++)
    for (int later = 0; later < 2; later++) {
     uint8_t ops[2] = {UB_UFS_OP_PROBE, opc}, stop[2] = {0, 0};
     struct ub_ufs_gram_ctx gc = gctx(&ctxs[ci], later ? ops : ops + 1, stop, later ? 2 : 1);
@@ -765,14 +832,81 @@ static void grammar_bound(void) {
  CHECK(longest_op > 0 && longest_op < (int)UB_UFS_RECORDS_PER_OP);
 }
 
+/* XG1: a verified probe names a file system the tool verifies (FAT32, exFAT), and a known identity's own:
+ * exFAT's probe is taken after a discovery and against an exFAT pin, refused against a FAT32 pin; 3 (no
+ * file system) is refused everywhere; a mode r probe names none. */
+static void xg1_known_fs(void) {
+ static const struct { uint8_t known, pinned; int32_t fs; int taken; } c[] = {
+  {0, 0, UB_UFS_FS_EXFAT, 1}, {0, 0, UB_UFS_FS_FAT32, 1}, {0, 0, 3, 0}, {0, 0, UB_UFS_FS_NONE, 0},
+  {1, UB_UFS_FS_EXFAT, UB_UFS_FS_EXFAT, 1}, {1, UB_UFS_FS_FAT32, UB_UFS_FS_EXFAT, 0}, {1, UB_UFS_FS_EXFAT, UB_UFS_FS_FAT32, 0},
+  {1, 3, 3, 0}};
+ for (unsigned k = 0; k < sizeof c / sizeof c[0]; k++) {
+  struct ub_ufs_gram_ctx gc;
+  struct ub_ufs_gram g;
+  struct ub_ufs_record r[4] = {{0x0badc0deu, 0, 0, UB_UFS_P_BEGIN, 0, 0, UB_UFS_OP_PROBE},
+                               {0x0badc0deu, 1, 0, UB_UFS_P_VOLUME, 0, 2048, 0x1234u},
+                               {0x0badc0deu, 2, 0, UB_UFS_P_PROBE, UB_UFS_C_MEDIAINFO, c[k].fs, 1},
+                               {0x0badc0deu, 3, 0, UB_UFS_P_END, 0, 0, 0}};
+  uint8_t cls[UB_UFS_OPS_MAX], ver = 0;
+  int took = 1;
+  memset(&gc, 0, sizeof gc);
+  gc.mode = UB_UFS_MODE_VERIFIED; gc.count = 1; gc.known = c[k].known; gc.opc[0] = UB_UFS_OP_PROBE;
+  gc.pinned_fs = c[k].pinned; gc.pinned_lba = 2048; gc.pinned_digest = 0x1234u; gc.disk_sectors = 1u << 20;
+  ub_ufs_gram_init(&g, &gc, 0x0badc0deu);
+  for (int i = 0; i < 4 && took; i++) took = !ub_ufs_gram_step(&g, &r[i]);
+  ub_ufs_gram_classify(&g, 1, 0, cls, &ver);
+  if (took != c[k].taken || (took && (!ub_ufs_gram_complete(&g, 1, 0) || cls[0] != UB_UFS_DONE))) {
+   printf("FAIL XG1 known %u pinned %u fs %d: %s\n", c[k].known, c[k].pinned, (int)c[k].fs, took ? "taken" : "refused");
+   failures++;
+  }
+ }
+ {                                                                   /* mode r: the probe names no file system */
+  static const struct ctx cx = {'r', 1};
+  uint8_t one[1] = {UB_UFS_OP_PROBE}, stop[1] = {0};
+  struct ub_ufs_gram_ctx gc = gctx(&cx, one, stop, 1);
+  struct ub_ufs_gram g;
+  struct ub_ufs_record b = {0x0badc0deu, 0, 0, UB_UFS_P_BEGIN, 0, 0, UB_UFS_OP_PROBE},
+                       p = {0x0badc0deu, 1, 0, UB_UFS_P_PROBE, UB_UFS_C_MEDIAINFO, UB_UFS_FS_EXFAT, 0};
+  ub_ufs_gram_init(&g, &gc, 0x0badc0deu);
+  CHECK(!ub_ufs_gram_step(&g, &b) && ub_ufs_gram_step(&g, &p) == -1);
+ }
+ CHECK(ub_ufs_gram_known_fs(UB_UFS_FS_FAT32) && ub_ufs_gram_known_fs(UB_UFS_FS_EXFAT) && !ub_ufs_gram_known_fs(UB_UFS_FS_NONE) &&
+       !ub_ufs_gram_known_fs(3) && !ub_ufs_gram_known_fs(-1));
+}
+
+/* U-G1: a folder call is a gap in every op but a list; the list's own first check is OPENDIR */
+static void folder_calls_list_only(void) {
+ static const struct ctx cx = {'r', 1};
+ for (uint8_t opc = UB_UFS_OP_PROBE; opc <= UB_UFS_OP_LIST; opc++)
+  for (uint8_t call = UB_UFS_C_OPENDIR; call <= UB_UFS_C_CLOSEDIR; call++)
+   for (int kf = 0; kf < 2; kf++) {
+    uint8_t one[1] = {opc}, stop[1] = {0};
+    struct ub_ufs_gram_ctx gc = gctx(&cx, one, stop, 1);
+    struct ub_ufs_gram g;
+    struct ub_ufs_record r[3] = {{0x0badc0deu, 0, 0, UB_UFS_P_BEGIN, 0, 0, opc},
+                                 {0x0badc0deu, 1, 0, UB_UFS_P_PROBE, UB_UFS_GRAM_FIRST_CHECK[opc], 0, 0},
+                                 {0x0badc0deu, 2, 0, kf ? UB_UFS_P_CHECK_FAIL : UB_UFS_P_CALL_FAIL, call, kf ? 0 : -1, kf ? UB_UFS_MM_KERNEL : 0}};
+    int took;
+    ub_ufs_gram_init(&g, &gc, 0x0badc0deu);
+    if (ub_ufs_gram_step(&g, &r[0]) || ub_ufs_gram_step(&g, &r[1])) { printf("FAIL U-G1 prefix refused for %s\n", opname[opc]); failures++; continue; }
+    took = !ub_ufs_gram_step(&g, &r[2]);
+    /* a list admits each failing call after its probe; its check sites: OPENDIR only as its first check, CLOSEDIR */
+    if (took != (opc == UB_UFS_OP_LIST && (!kf || call == UB_UFS_C_CLOSEDIR))) { printf("FAIL U-G1 %s %s %d: %s\n", opname[opc], kf ? "KF" : "CF", call, took ? "taken" : "refused"); failures++; }
+   }
+ CHECK(UB_UFS_GRAM_FIRST_CHECK[UB_UFS_OP_LIST] == UB_UFS_C_OPENDIR);
+}
+
 int main(void) {
+ setvbuf(stdout,NULL,_IOLBF,0);
  signal(SIGPIPE, SIG_IGN);
+ xg1_known_fs();
+ folder_calls_list_only();
  world_once();
  descriptors();
  emission();
  {
   long total = 0;
-  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int l = 0; l < 2; l++) for (int o = 0; o < 6; o++) total += NSEG(a, b, l, o);
+  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int l = 0; l < 2; l++) for (int o = 0; o < 7; o++) total += NSEG(a, b, l, o);
   printf("emission: %ld tool runs (up to %d failures per op), %ld complete; %ld distinct op segments\n", tool_runs, MAXFAIL, emitted_runs, total);
   CHECK(tool_runs == emitted_runs);
   CHECK(NSEG(1, 1, 0, UB_UFS_OP_WRITE) > 20 && NSEG(1, 1, 1, UB_UFS_OP_WRITE) > 20 && NSEG(1, 0, 0, UB_UFS_OP_PROBE) >= 2);
@@ -782,11 +916,11 @@ int main(void) {
    for (int i = 0; i < NSEG(1, 1, 0, UB_UFS_OP_READ); i++) if (SEG(1, 1, 0, UB_UFS_OP_READ, i)->cls == UB_UFS_TOO_LARGE) big = 1;
    CHECK(big);
   }
-  for (int o = 1; o < 6; o++) printf("  mode v, first op, %s: %d segments; later: %d\n", opname[o], NSEG(1, 1, 0, o), NSEG(1, 1, 1, o));
+  for (int o = 1; o < 7; o++) printf("  mode v, first op, %s: %d segments; later: %d\n", opname[o], NSEG(1, 1, 0, o), NSEG(1, 1, 1, o));
   new_rows_emitted();
  }
  if (getenv("GT_DUMP")) {                                            /* GT_DUMP_BEGIN */
-  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int l = 0; l < 2; l++) for (int o = 0; o < 6; o++)
+  for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int l = 0; l < 2; l++) for (int o = 0; o < 7; o++)
    for (int i = 0; i < NSEG(a, b, l, o); i++) { const struct seg *q = SEG(a, b, l, o, i);
     printf("SEG %d%d%d %s:", a, b, l, opname[o]); for (int j = 0; j < q->n; j++) printf(" %d.%d.%d.%u", q->r[j].phase, q->r[j].call, q->r[j].rc, q->r[j].aux); printf("\n"); }
   return 0;
@@ -795,7 +929,7 @@ int main(void) {
  composition();
  printf("composition: %ld valid traces of 1..%d ops; %ld mutants (%ld of them valid traces themselves; %ld tails after a stop)\n", valid_traces, NMAX, mutants, mutant_valid, tail_mutants);
  sh("rm -rf " ROOT);
- printf("store_grammar_test %s (%d failures): the tool's emissions complete under the grammar; every valid trace classified as its records say; no mutant verified, DONE or FAILED-past-intent; presence by Stat and the raw view, every new row emitted, no folder handle, no call repeated\n",
+ printf("store_grammar_test %s (%d failures): the tool's emissions complete under the grammar; every valid trace classified as its records say; no mutant verified, DONE or FAILED-past-intent; presence by Stat and the raw view, every new row emitted, folder calls in a list only (U-G1), XG1 the verified file systems, no call repeated\n",
         failures ? "FAILED" : "passed", failures);
  return failures != 0;
 }

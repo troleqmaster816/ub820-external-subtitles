@@ -43,7 +43,7 @@ void st_classic_window(const struct st_classic_attrs *a, int32_t *x, int32_t *y)
 }
 
 
-/* centring of a line: floor((window - advance) / 2), as native (spec G1) */
+/* centring of a line: floor((window - advance) / 2), as in native layout */
 static int32_t line_x0(int32_t width) {
  return ST_CLASSIC_WINDOW_W - width >= 0 ? (ST_CLASSIC_WINDOW_W - width) / 2 : -((width - ST_CLASSIC_WINDOW_W + 1) / 2);
 }
@@ -206,8 +206,8 @@ void st_classic_frame_release(struct st_heap *h, struct st_classic_frame *f) {
  memset(f, 0, sizeof *f);
 }
 
-/* Drawing, row by row (budget of checkpoint 3: the device spent 4 ms on a cached Large
- * cue, mostly in passes over a region larger than the A53's cache). Native writes, for
+/* Draw row by row for cache locality. With Helper, a cached Large cue took 4 ms,
+ * mostly in passes over a region larger than the A53's cache. Native writes, for
  * each line in turn, the outline of every glyph (its four passes), then the centre of
  * every glyph. A pixel's final value depends only on the order of the writes that touch
  * it, so the same order applied one destination row at a time gives the same pixels:

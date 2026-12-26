@@ -3,7 +3,20 @@
  * a Netflix choice through SYS_SET_OPTION applied and staged, and the firmware identity rules the
  * module relies on. The real SYSTEM owner and CONFIG domain, engage's loop without a store. */
 #include <unistd.h>
+#include <assert.h>
+#include "platform/supervisor/ub.h"
+#define UB_CASE_TEST "remote_test"
+#include "tests/ub_test_case.h"
+/* Supply a supported manager without accessing any player files. */
+static int supported;
+static int identity(const char *path,struct ub_file_sha *f){
+ (void)path;memset(f,0,sizeof *f);return supported?0:-1;
+}
+#define ub_file_identity identity
+#define ub_payload_variant(payload,sha) supported
 #include "features/remote/module.c"
+#undef ub_payload_variant
+#undef ub_file_identity
 #include "platform/bus/bus.h"
 #include "platform/bus/ops.h"
 #include "platform/store/store_wire.h"
@@ -21,17 +34,45 @@ static const struct ub_sys_option_rec *rec(uint16_t id){
  return 0;
 }
 
+static void digit_config(void){
+ const char *line="[remote]\r\nalternative_key_mapping=1";
+ const struct ub_option *opt=ub_option_find("remote","alternative_key_mapping");
+ assert(opt&&!opt->bus&&!*opt->value&&opt->min==0&&opt->max==1);
+ FILE *f=fopen(UB_CONFIG_DIR "/modules.cfg","w");assert(f);
+ fputs("[remote]\nalternative_key_mapping=2\n",f);assert(!fclose(f));
+ supported=1;ub_config_load();start(&ub_module_remote);
+ assert(rec(UB_SYS_O_NETFLIX_KEY)&&!(snap.hdr.flags&UB_SYS_F_ALT_DIGITS));
+ f=fopen(UB_CONFIG_DIR "/modules.cfg","w");assert(f);fputs(line,f);assert(!fclose(f));
+ ub_config_load();start(&ub_module_remote);
+ assert(rec(UB_SYS_O_NETFLIX_KEY)&&(snap.hdr.flags&UB_SYS_F_ALT_DIGITS));
+ f=fopen(UB_CONFIG_DIR "/ub820_menu.cfg","w");assert(f);
+ fputs("[remote]\nalternative_key_mapping=0\n",f);assert(!fclose(f));
+ ub_config_load();start(&ub_module_remote);
+ assert(rec(UB_SYS_O_NETFLIX_KEY)&&!(snap.hdr.flags&UB_SYS_F_ALT_DIGITS));
+ assert(!unlink(UB_CONFIG_DIR "/ub820_menu.cfg"));supported=0;ub_config_load();
+ assert(*opt->value==1);
+ start(&ub_module_remote);
+ assert(!remote.alt_digits&&rec(UB_SYS_O_NETFLIX_KEY)&&!(snap.hdr.flags&UB_SYS_F_ALT_DIGITS));
+}
+
 int main(void){
  const struct ub_sys_option_rec *r;
  ub_sys_init();ub_config_load();
- /* no apl_mgr on the host: no variant of keys.c, the options are not offered and act as stock */
- netflix_key=UB_SYS_NETFLIX_HELPER;start(&ub_module_remote);
- CHECK(!keys_ok&&netflix_key==UB_SYS_NETFLIX_STOCK&&internet_key==UB_SYS_INTERNET_STOCK);
+ UB_CASE(0,digit_config);
+ if(ub_case_finish())return 1;
+ /* The unsupported start cleared the choice and left both dedicated keys at stock. */
+ CHECK(!remote.keys_ok&&remote.netflix==UB_SYS_NETFLIX_STOCK&&remote.internet==UB_SYS_INTERNET_STOCK);
  r=rec(UB_SYS_O_NETFLIX_KEY);CHECK(r&&!r->avail&&r->value==UB_SYS_NETFLIX_STOCK);
- CHECK(!(snap.hdr.flags&UB_SYS_F_REMOTE_KEYS));
+ CHECK(!(snap.hdr.flags&(UB_SYS_F_REMOTE_KEYS|UB_SYS_F_ALT_DIGITS)));
+ /* The refusal names its evidence: the file (absent here: unreadable) and the pins (this fixture's
+  * keys.c has no variants: none) */
+ {char line[512];FILE *f=fopen(UB_LOG_FILE,"r");int found=0;
+  while(f&&fgets(line,sizeof line,f))found+=strstr(line,"remote: apl_mgr is not a supported 1.82 or 1.85 build, or is missing (/usr/dtvrec/bin/apl_mgr unreadable, size unknown; no pinned build); the Netflix and INTERNET button options are off")!=0;
+  if(f)fclose(f);
+  CHECK(found==1);}
  r=rec(UB_SYS_O_INTERNET_KEY);CHECK(r&&!r->avail);
  /* with keys.c's variant: offered, REMOTE_KEYS set */
- keys_ok=1;ub_sys_avail(UB_SYS_O_NETFLIX_KEY,1);ub_sys_avail(UB_SYS_O_INTERNET_KEY,1);ub_sys_flag(UB_SYS_F_REMOTE_KEYS,1);
+ supported=1;start(&ub_module_remote);
  /* a choice as SYS_SET_OPTION applies it (the SYSTEM owner stages it), the module logs what it does */
  ub_config_stage(&options[0],UB_SYS_NETFLIX_HELPER,UB_STORE_NOW,1);set(&options[0],UB_SYS_NETFLIX_HELPER,1);
  r=rec(UB_SYS_O_NETFLIX_KEY);CHECK(r&&r->avail&&r->value==UB_SYS_NETFLIX_HELPER&&(snap.hdr.flags&UB_SYS_F_REMOTE_KEYS));

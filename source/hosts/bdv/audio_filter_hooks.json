@@ -1,0 +1,34 @@
+{
+  "format": "ub820-ui-hooks-v1",
+  "program": "apl_bdv",
+  "firmware": "1.82",
+  "sha256": "0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d",
+  "payload_source": "audio_filter.c",
+  "initialize_by_loader_only": true,
+  "delivery": "premain",
+  "hooks": [
+    {
+      "target": "0x285d38e0",
+      "source_image": "libavcc.so",
+      "source_sha256": {
+        "1.82": "55f2ae5b24a2b6cab3800ace2c2c2b6a94b76dd45994cc34443de90073babe56",
+        "1.85": "ec065d2396117e633df4b1ea7f16247edf88263b7a8fa012f1bbb4abac1026e3"
+      },
+      "replacement": "ub_hook_audio_write",
+      "original_pointer": "ub_original_audio_write",
+      "prototype": "int fn(uint32_t, uint32_t, uint32_t, uint32_t)",
+      "note": "Stock AVCC_Reg_Write, Thumb push.w {r4-r8,lr}. Only libavd primary BD audio enables from the six verified callers."
+    }
+  ],
+  "bindings": [],
+  "variants": [
+    {
+      "firmware": "1.85",
+      "sha256": "07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",
+      "hooks": {
+        "ub_hook_audio_write": "0x285d38e0"
+      },
+      "bindings": {}
+    }
+  ]
+}

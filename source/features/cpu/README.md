@@ -22,11 +22,11 @@ remains resident until the kernel restarts. The helper does not unload it or
 repeat an uncertain activation automatically. An unavailable result is not
 reported as a successful On or Off.
 
-When a saved On is applied automatically at helper start, the helper first
-writes `auto_on_armed=1` to the `[cpu]` section of `sub/ub820_menu.cfg`. It
-clears the marker when a fresh check 30 minutes after the verified On still
-finds it On, or when you choose Off; a clear the stick did not save is tried
-again every minute. If the marker is still set at the next start (for example
+Before automatically applying a saved On, Helper writes a nonzero marker
+called `auto_on_armed` in the `[cpu]` section of `sub/ub820_menu.cfg`.
+Helper asks to clear it after verifying a manual Off or checking that
+optimization is still on after 30 minutes. A failed clear stays pending.
+If the marker is still set at the next start (for example
 after a freeze, or a power cycle within those 30 minutes), the
 optimization is not turned on automatically; the menu says so and **On** can
 still be chosen by hand. If the marker cannot be saved, the automatic On is

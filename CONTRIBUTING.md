@@ -1,69 +1,55 @@
 # Writing a module
 
-Keep local device captures, diagnostic notes and review reports under the
-ignored `analysis/` directory. Publish only maintained project documentation;
-`docs/` also contains the public project website and its images.
+Keep device captures, diagnostic notes and review reports out of the public
+repository. The `docs/` folder holds the public website and its images.
 
-Every feature of the patch is a module in `source/features/<feature>/`. The platform
-(`source/platform/`) does the risky plumbing once for everyone: finding player
-processes, checking their exact firmware hash, installing payloads, noticing
-when a process ends, switching off a part that coincides with a crash, logging
-and reading `sub/modules.cfg`. A module only describes what it changes.
+Each feature has a module in `source/features/<feature>/`. The platform in
+`source/platform/` finds player processes, checks firmware hashes, installs
+payloads, handles process exits and provides configuration, logging and
+storage. A module describes the behaviour it adds.
 
 ## Source layout
 
 ```
 source/
   platform/      mechanisms more than one feature uses, and owners of single resources
-    os/ log/ supervisor/ store/ delivery/ bus/ ui/
-  lib/           libraries with their own API and no hooks (subtext, pgs)
-  hosts/<proc>/  code compiled into one player process: payload entry points, glue,
-                 the process's own state, and its hook manifests (bdplay, bdv,
-                 dispsrv, setting, mgr, medm)
-  features/<f>/  one feature's behaviour: module.json, module.c, its model, its views
-  experimental/  code no default build contains (tests, or UB820_EXPERIMENTS)
-  generated/     files build.py and tools/ write; committed
-  tools/         build-time tools (ufs, events, ssh, ui)
-  tests/         run_tests.py, and the tests grouped like the tree they test
+    os/ log/ supervisor/ store/ delivery/ bus/ ui/ ssh/
+  lib/           libraries with their own API and no hooks (subtext, pgs, sonic)
+  hosts/<proc>/  entry points, native glue, process state and hook manifests
+                 (bdplay, bdv, dvdv, dispsrv, setting, mgr, medm)
+  features/<f>/  one feature's module.json, module.c, model and views
+  third_party/   third-party sources and build recipes
+  generated/     checked-in files produced by the build and tools
+  tools/         build tools and embedded utilities (ufs, events, ssh, sftp, fontcheck, ui)
+  tests/         run_tests.py and tests grouped like the code they exercise
 ```
 
-Where a file goes, in this order:
+Use `hosts/<proc>/` for code specific to a player process. Keep behaviour
+owned by one feature in `features/<feature>/`, even when it runs in two
+processes. For example, Blu-ray and DVD share the subtitle host in
+`features/subtitles/host/` and the presenter in `features/subtitles/present/`.
 
-1. Code compiled into the payload of player process P that is a hook entry point,
-   native glue or the owner of P's state: `hosts/<P>/`, with P's hook manifests.
-2. The behaviour of one feature (model, policy, views, the helper side, the
-   module's registration): `features/<feature>/`.
-3. A mechanism more than one feature uses, or the owner of a single resource:
-   `platform/`.
-4. A self-contained library with its own API and no hooks: `lib/`.
-5. Code outside the default build: `experimental/`.
-6. One feature and one user: it stays with that feature until a second user
-   appears.
+Use `platform/` for a mechanism shared by features or for the owner of a
+single resource. Use `lib/` for a self-contained library with no hooks.
+The public source tree excludes `experimental/` and `decisions/`.
 
-`source/boundaries.py` (configuration `source/boundaries.json`) has two modes.
-The source checks run in `run_tests.py` (job `boundaries`) and in every build:
-includes from `source/`, the layers
-(`lib/X` -> itself and `third_party`; `platform` -> `platform`, `generated`;
-`features/F` -> itself, `platform`, `lib`, `generated`; `hosts/P` -> itself,
-`features`, `platform`, `lib`, `generated`; no feature into another feature,
-no host into another host; the bus core, `platform/bus/` outside `legacy/` and
-`clock/`, reaches only itself, `platform/os` and `generated`), the frozen
-contracts (a header of a frozen phase 2 contract, `boundaries.json` `frozen`,
-is included from outside its contract only by a listed client, added with the
-slice that cuts that client over; every `platform/bus/legacy/` file is
-registered in `bus.legacy` with the slice that replaces it), `#include` of `.c` files only in tests, one
-mechanism per concern (sockets, FIFOs, shared maps and `/tmp/ub820` paths in
-`platform/bus` and `platform/store`, the stick through `platform/store`, X11
-and UCDD only in the bdplay presenter, threads only where an owner is listed),
-generated files only in `generated/`, and no review history in comments. The
-build's own evidence is checked only by `build.py` (`boundaries.py --build`,
-after a full or `--helper` build): the compiler's dependency files of that build
-(every input in `source/` or the toolchain, none in `tests/`, none in
-`experimental/` without experiments), the pinned undefined imports of every
-embedded payload and asset, and no constructors in a payload. Today's exceptions are entries of a
-ratchet, each with its owner and the phase that removes it: a new finding
-fails, and so does an entry that no longer matches (`boundaries.py
---ratchet-down` lowers it).
+[boundaries.py](source/boundaries.py) checks the source tree against
+[boundaries.json](source/boundaries.json). The `boundaries` test runs the
+same source checks.
+
+- Libraries use their own code and third-party dependencies. Features can
+  use platform code and libraries. Hosts can also use features. A feature
+  cannot include another feature, and a host cannot include another host.
+- The bus core has stricter dependencies. Only registered clients can include
+  frozen headers from outside their contract. Only tests can include C files.
+- Reuse the bus, stick store and subtitle presenter. The checks restrict
+  sockets, shared mappings, stick access, X11, UCDD and thread creation.
+- Keep generated files under `generated/` and review history out of code comments.
+
+Both build modes run `boundaries.py --build` after linking. This also checks
+compiler dependencies, pinned imports and the absence of constructors in
+injected payloads. An unlisted violation or an obsolete exception fails the
+check. Use `--ratchet-down` to remove exceptions after fixing their causes.
 
 ## A module
 
@@ -78,31 +64,24 @@ source/hosts/<process>/
 
 `build.py` finds every `module.json` under `platform/` and `features/`. The
 module's `[id]` section in `sub/modules.cfg` switches it on or off and sets
-its options; the id stays when a directory has another name
-(`features/subtitles/` is `external_subtitles`).
+its options. Use the module ID even when the directory has a different name.
+For example, `features/subtitles/` uses `[external_subtitles]`.
 
-`module.json`:
+For a working example, follow the [remote module manifest](source/features/remote/module.json)
+and its [implementation](source/features/remote/module.c). The manifest sets
+`format` to 2, names the module `remote` and registers the `keys` payload.
 
-```json
-{
-  "format": 2,
-  "id": "my_feature",
-  "order": 60,
-  "payloads": []
-}
-```
+Every path in `module.json` is relative to `source/`. The `helper` array lists
+the files linked into `engage`. By default this is just `module.c` next to
+`module.json`. Module IDs must be unique.
 
-Every path in `module.json` is written from `source/`. `"helper"` lists the
-module's files linked into the helper (default: the `module.c` next to
-`module.json`); the module ids must be unique.
-
-`order` decides the order in which modules run each second (lower first). A
-module that has to wait for another one's payload uses `ub_settled()` rather
-than relying on order alone.
+Modules run in ascending `order`, then by ID. If you need to wait for another
+module's payload, use `ub_settled()`. Check the outcome separately, since
+installation can also end in failure.
 
 The same order applies to one-time `start()` callbacks, after configuration
 has loaded and before the first tick installs any payload. SSH uses order 5
-for optional automatic startup; logging uses 10 for its initial persistence.
+for optional automatic startup. Logging uses 10 for its initial save.
 Both full and `--helper` builds regenerate the registry from module metadata.
 
 Every helper build checks the addresses of all embedded ELF images in the
@@ -118,74 +97,52 @@ on-device operations were actually exercised.
 
 ## The interface (`source/platform/supervisor/ub.h`)
 
-A module (`struct ub_module`) has an id, a one-line summary, a default
-`enabled`, optional options and one or more **parts**. A part
-(`struct ub_part`) works on one player process, or on none:
+A module (`struct ub_module`) has an ID, a one-line summary, a default
+`enabled` value and optional settings. Each **part** (`struct ub_part`)
+can target one player process or run without a target.
 
 | Field | Meaning |
 | --- | --- |
 | `name` | label in the log |
-| `process`, `sha256` | target program and its exact 1.82 hash; `NULL` process = runs every second without a target |
+| `process`, `sha256` | Target program and its exact 1.82 hash. A `NULL` process means no target. |
 | `payload` | optional in-process code (see below), installed before `step()` runs |
-| `guarded` | 1 if this part changes the process in a way that could crash it; the circuit breaker may then switch it off |
+| `guarded` | Allows the circuit breaker to disable the part after a process exit. See rule 6 below. |
 | `prepare` | optional, called before each payload install attempt |
-| `step` | called once per second while the process runs **and its hash matched** |
+| `step` | Optional periodic work, once per second. A targeted part needs a running process with a matching hash. |
+| `plan` | Optional function for choosing pre-main payloads and patches. |
 
 `step(part, target)` gets `target->pid` and `target->state[8]`, which is
 zeroed for every new process instance. Call `ub_changed(part)` the first
 time the part changes the process, so the breaker knows who changed it last.
 
-Helpers: `ub_mem_read`/`ub_mem_write` (process memory), `ub_map_base` (where
-a library or file is mapped), `ub_mount_for`, `ub_overlay_pages` (swap whole
-pages of a mapping for a private copy), `ub_hash_file`,
-`ub_stick_read`/`ub_stick_write` (`platform/store/storage.h`: copy a file between the
-USB stick and `/tmp`; the stick is not mounted in Linux, so plain `open()` on
-`/mnt/usb` does not work), and
-`ub_log(id, level, ...)`. `UB_ALWAYS` lines are always kept; `UB_INFO` and
-`UB_DEBUG` follow the `[log] level` setting.
+See [ub.h](source/platform/supervisor/ub.h) for the current structures and
+process helpers (`ub_mem_read`, `ub_mem_write`, `ub_map_base`, `ub_mount_for`).
+[The injector header](source/platform/delivery/injector.h) declares
+`ub_overlay_pages` and `ub_hash_file`. Log with `ub_log(id, level, ...)`.
+Helper always keeps `UB_ALWAYS` lines. The `[log]` level controls `UB_INFO`
+and `UB_DEBUG`.
 
-## Template
+### Reading and saving files
 
-Every project `#include` is written from `source/` (the build has one include
-root, `-I source -I source/generated`); only a file in the includer's own
-directory may be named bare. No `../`.
+Use the [stick store](source/platform/store/store.h) for Helper's USB files.
+For an explicit job in `engage`, follow [the log module](source/features/log/module.c).
+Its `submit()` sets up the job and calls `ub_engage_submit()`, declared in
+[engage_bus.h](source/platform/supervisor/engage_bus.h). A return of zero
+means the store accepted the job. Keep the job ID and let the loop deliver
+the matching `UB_STORE_EV_JOB_DONE` event. Copy any output you need
+during the event handler. The log module's `job_event()` records the result
+and `job_finished()` checks whether the write succeeded.
 
-```c
-/* What the module does, and the firmware facts it relies on
- * (function/address names from the 1.82 analysis). */
-#include "platform/supervisor/ub.h"
-#include "generated/payloads.h"   /* UB_SHA256_<PROGRAM> for programs with payloads */
+### Registering the module
 
-#define ID "my_feature"
-#define TARGET_ADDR 0x00123456u
+Use project includes relative to `source/`. The build passes `-I source`
+and `-I source/generated`. A bare filename is fine for a header in the
+same directory. Do not use `../`.
 
-static int strength=1;
-static const struct ub_option options[]={
- {"strength",0,3,&strength,0},
- {0,0,0,0,0}
-};
-
-/* state[0]: 1 once applied in this process instance */
-static void step(struct ub_part *p,struct ub_target *t){
- uint32_t value;
- if(t->state[0])return;
- if(ub_mem_read(t->pid,TARGET_ADDR,&value,4))return;
- if(value!=EXPECTED_STOCK_VALUE){t->state[0]=1;ub_log(ID,UB_ALWAYS,"unexpected value 0x%x; skipped",value);return;}
- /* ... change it ... */
- ub_changed(p);t->state[0]=1;
- ub_log(ID,UB_INFO,"applied in PID%d",t->pid);
-}
-
-static struct ub_part parts[]={
- {"main","apl_dispsrv",UB_SHA256_APL_DISPSRV,0,1,0,step,{0},0,0},
-};
-struct ub_module ub_module_my_feature={
- ID,"One line that says what the user gets",
- 1,options,0,parts,sizeof parts/sizeof *parts
-};
-```
-
-The exported name must be `ub_module_<id>`.
+The exported name must be `ub_module_<id>`. In the remote example, follow
+`options` and `parts` down to `ub_module_remote`. For new code, use
+designated initializers with the field names from `ub.h`. Terminate the
+option list with `{0}`. An option that no menu sets uses `.bus = 0`.
 
 Before installation, `prepare(part, target)` may set `target->retry` to defer
 without consuming an injection attempt, or `target->failed` to refuse this
@@ -194,12 +151,10 @@ allows an earlier writer to finish and detach before ownership changes.
 
 ## Native-loader assets
 
-An optional `assets` list in `module.json` builds DSOs for the native ELF
-loader, separately from the injected payloads:
-
-```json
-"assets": [{"name": "premain", "sources": ["platform/delivery/loader/premain.c"], "libraries": ["dl"]}]
-```
+The optional `assets` list in `module.json` builds shared libraries for
+the native ELF loader separately from injected payloads. See the `premain`
+entry in the [delivery manifest](source/platform/delivery/module.json)
+and the DVD `x_bridge` entry in the [subtitle manifest](source/features/subtitles/module.json).
 
 The build embeds `ub_asset_<module>_<name>`, its `_size` and `_sha256` in
 `generated/assets.c` and declares them in `assets.h`. It links these DSOs
@@ -230,13 +185,10 @@ since its hooks are live from the first instruction of the process.
 
 ## Payloads (code inside a player process)
 
-A payload is a small position-independent shared object with no
-constructors. List it in `module.json`:
-
-```json
-"payloads": [{"name": "ui", "sources": ["hosts/<program>/ui.c"],
-              "manifest": "hosts/<program>/ui_hooks.json", "defines": []}]
-```
+A payload is a small position-independent shared object without
+constructors. For an example, compare the `keys` entry in the
+[remote manifest](source/features/remote/module.json) with its
+[hook manifest](source/hosts/mgr/keys_hooks.json).
 
 A payload is linked from all its `sources`, each compiled with the payload's
 `defines` (`-D` flags). `build.json` records for every payload, asset, library
@@ -255,17 +207,14 @@ Another firmware whose program changed gets a `variants` entry with its own
 hash and the address of **every** hook (by replacement) and **every** binding
 (by symbol); the build refuses a variant that leaves one out, and builds its
 trampolines from that firmware's executable (`UB820_FIRMWARE_DIR_185` for
-1.85). The payload's code is the same for all variants:
+1.85). The remote hook manifest shows the 1.85 variant for
+`ub_hook_key_filter`. The payload code is shared across variants.
 
-```json
-"variants": [{"firmware": "1.85", "sha256": "…",
-              "hooks": {"ub_hook_key_filter": "0x2e568"}, "bindings": {}}]
-```
-
-At run time the injector takes the variant whose hash is the process's; a
-1.85 program that is byte for byte the 1.82 one (listed in `platform/delivery/injector.c`)
-takes the 1.82 variant. Give a variant only for code you compared with the
-1.82 code instruction by instruction, and say how in its `note`.
+At run time, `ub_payload_variant()` first checks for a matching process
+hash. It can reuse the base variant only when `ub_firmware_injectable()`
+allows that exact hash pair. See [injector.c](source/platform/delivery/injector.c).
+Compare a new variant's code with 1.82 instruction by instruction and
+document the comparison in its `note`.
 
 Several payloads may live in the same process, one per module part.
 
@@ -286,62 +235,108 @@ Several payloads may live in the same process, one per module part.
 6. **Call `ub_changed()` after changes.** Mark long-lived process parts
    `guarded` when appropriate. The current breaker treats any process exit
    as a failure, so do not use it for a process that normally ends per disc.
-7. **Document the firmware facts** in the module's header comment: which
-   function or address, what it does, how you found it.
-
-## Testing
-
-- `python source/tests/run_tests.py` runs the host tests (x86, WSL). Add a
-  test for any parser or decision logic next to the tests of its layer, as the
-  tree it tests is laid out (`tests/features/region/region_test.c` tests
-  `features/region/`); job names stay the file names. `config_test` builds the real module set and checks
-  that the shipped `modules.cfg` parses without warnings, so add your
-  section there.
-- Before a commit or a build for the player: the full `python source/build.py`
-  (needs the firmware files, below) and the full `run_tests.py` (`ALL PASSED`;
-  `--quick` and `--only` are for the inner loop and are no gate). Both build
-  with `-Wall -Wextra -Werror`, and the build runs `boundaries.py --build`.
-- `python source/build.py --helper` is the offline path without firmware
-  files: it rebuilds only engage from the committed `generated/` files. It
-  stops with "bus/flag inputs changed: run a full build" when anything under
-  `platform/bus/`, a body header registered in `platform/bus/ops.h` or an
-  effective flag changed since the full build that wrote
-  `generated/bus_build_id.h` (the bus build id every peer checks); any other
-  engage-only change keeps it working.
-- On the player: test with `[log] level=debug`, read the log in OPTIONS >
-  UB820 Helper > Helper log, and say in your pull request which disc
-  types and menu languages you tried.
+7. **Document the firmware facts** in the module's header comment. Give the
+   firmware version, function and address, what it does and the evidence.
 
 ## Building the helper
 
-The build scripts run on Windows with WSL Ubuntu. Install
-`arm-linux-gnueabihf-gcc`, `gcc` and `qemu-arm` in WSL, and Python with
-`pyelftools`, `capstone` and `keystone-engine` on Windows.
+Run these commands in PowerShell from the repository root. The build uses
+Windows Python and a WSL distribution named `Ubuntu`.
 
-Offline, without firmware files (engage only, from the committed generated
-payloads; not a substitute for the full build before a commit):
+- **Windows** needs Python 3 with `pyelftools`, `capstone` and `keystone-engine`.
+- **WSL** needs Python 3 with tarfile extraction filters, `curl`, `make`, `gcc`,
+  the ARM hard-float cross compiler
+  (`arm-linux-gnueabihf-gcc`), its binutils and libc development files,
+  and `qemu-arm`.
 
-```sh
+**Both builds link FFmpeg.** The [WSL recipe](source/third_party/ffmpeg/build.py)
+downloads `ffmpeg-7.1.6.tar.xz` if it is missing from `~/.cache/ub820-flac/`.
+It checks the archive's SHA-256 even when the compiled libraries are cached.
+For an offline build, have the tools and the verified archive in place first.
+
+### Build without firmware files
+
+```powershell
 python source/build.py --helper
 ```
 
-The result is `source/build/engage`. The script also runs its self-test and
-checks file hashing under QEMU. To rebuild payloads and their hook tables,
-provide the decoded stock firmware paths in PowerShell:
+This rebuilds `engage` using the checked-in payloads in `source/generated/`.
+It refreshes the module registry. If the bus inputs or build flags have
+changed, the build ID check can require a full build. Payload changes also
+need a full build to take effect.
+
+### Full build
+
+Keep the decoded 1.82 and 1.85 firmware trees side by side. They are not
+included in the repository. Preserve their directory structure, including
+`appfs/dtvrec/bin`, `appfs/dtvrec/lib`, `rootfs` and `romfs`. Adjust the
+paths below to match your copies.
 
 ```powershell
+$env:UB820_V182 = 'C:/firmware/v182'
 $env:UB820_FIRMWARE_DIR = 'C:/firmware/v182/appfs/dtvrec/bin'
 $env:UB820_FIRMWARE_DIR_185 = 'C:/firmware/v185/appfs/dtvrec/bin'
 python source/build.py
-python source/tests/run_tests.py
 ```
 
-`UB820_ROOTFS_LIB` can override the directory containing the stock
-`libc-2.20-2014.11.so`; the default is the 1.82 firmware's `rootfs/lib`.
-Firmware files are not included in this repository. Build reports are written
-to `source/build/`.
+The build looks for `libc-2.20-2014.11.so` in the 1.82 tree's `rootfs/lib`.
+If you override that directory with `UB820_ROOTFS_LIB`, keep the same layout.
+The DVD bridge finds `libXdavex`, `libXext` and `libX11` under
+`rootfs/usr_root/X11R6/lib` relative to the firmware root derived from that
+libc path.
+
+Both modes write `source/build/engage`, run its self-test and file hashing
+check under QEMU, and write reports to `source/build/`. Neither mode updates
+the program in `USB-CONTENTS/`.
 
 The optional CPU component is embedded from its checked-in binary. Ordinary
 helper builds do not rebuild the kernel component. Its source, licenses,
 verification and separate rebuild instructions are in
 [`source/features/cpu/kernel/`](source/features/cpu/kernel/README.md).
+
+## Testing
+
+**A public checkout and the firmware extracts alone cannot reproduce a full
+`ALL PASSED` result.** The suite also uses recordings, sample media and test
+fonts. You can build the binary without these test inputs.
+
+Keep the firmware variables above set for tests. In particular, `UB820_V182`
+points to the 1.82 root containing `romfs/local/fonts`, with `v185` beside it.
+These jobs need additional tools and data.
+
+- [Audio tests](source/tests/features/audio/audio_jobs.py) use recorded
+  playlists (`UB820_MPLS_CORPUS`), a playback trace (`UB820_AUDIO_RUN_A`),
+  a recording of an AUDIO button press (`UB820_AUDIO_PAIR`) and media samples
+  (`UB820_AUDIO_CORPUS`, `UB820_PCM_CORPUS`, `UB820_CIN_CORPUS`). The tests ask
+  for each sample by a plain name such as `ac3-5.0.ac3`. An optional
+  `samples.json` in the folder can point a name to another file. Some of these
+  inputs are unavailable in the public tree.
+- [Font checks](source/tests/tools/fontcheck_jobs.py) also need a large CJK
+  font and a variable font. See `UB820_UF_BIG_FONT` and `UB820_UF_VAR_FONT`.
+- [Storage tests](source/tests/platform/store/store_jobs.py) use
+  `mkfs.exfat` and `fsck.exfat` from `exfatprogs`.
+
+In WSL, install `rsync`, `exfatprogs`, `flac`, `mkvmerge`, `ffmpeg`, `ffprobe`, `lame`,
+`twolame`, `opusenc` and `oggenc`, plus NumPy, pyelftools, Unicorn and Capstone
+for WSL Python. The FFmpeg libraries linked into Helper supply no command-line
+tools. A missing tool can cause a job to fail.
+
+```powershell
+python source/tests/run_tests.py --list
+python source/tests/run_tests.py
+```
+
+The first command lists jobs. The second runs the full suite. If all the jobs
+that ran passed but a required check was skipped, the runner reports
+`INCOMPLETE` and exits with code 3. That result describes test coverage.
+It doesn't mean the binary failed to build.
+
+For development, use `--only REGEX` to select jobs or `--quick` for a shorter
+run. Neither qualifies as a full pass. Before a commit or a build for the
+player, the full suite must report `ALL PASSED` and the full build must succeed.
+
+Put parser and decision tests alongside the tests for their layer. For
+example, `source/tests/features/region/region_test.c` tests `source/features/region/`.
+The `config_test` job checks the shipped `modules.cfg` against the real modules.
+Include your module's settings there. If you tested on a player, report
+the disc types and menu languages you tried.

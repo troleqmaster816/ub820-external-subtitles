@@ -1,4 +1,4 @@
-/* OPTIONS > Subtitle Settings (stock page 0xb), with Helper's modules, firmware 1.82 only.
+/* OPTIONS > Subtitle Settings (stock page 0xb), with Helper. Addresses below refer to stock 1.82.
  * Included by hosts/dispsrv/hooks.c, the menu payload's hook entry points (the OPTIONS context
  * offsets and descriptors of hosts/dispsrv/dispsrv_internal.h).
  *
@@ -101,7 +101,7 @@ static unsigned int sp_row_state(unsigned int type,unsigned int stock,int file,i
  switch(type){
  case SP_EXTERNAL:return 3u;
  case SP_CONFIGURATOR:case SP_SYNC:return on?3u:2u;
- case SP_STYLE:case SP_POSITION:case SP_LUMINANCE:return on?2u:stock;
+ case SP_STYLE:case SP_POSITION:case SP_LUMINANCE:return stock&&on?2u:stock;   /* a row stock hides stays hidden (DVD: Style) */
  case SP_SIZE:case SP_CODE:return 0u;
  default:return stock;
  }
@@ -148,6 +148,7 @@ static int sp_ext_rendered=-1;   /* the External value last handed to the page (
 unsigned int ub_hook_row_state(unsigned int type,int page,unsigned int a,unsigned int b){
  unsigned int stock=ub_original_row_state?ub_original_row_state(type,page,a,b):0u;
  void *ctx=ub_get_ctx?ub_get_ctx(0x27):0;
+ if(sr_hidden(type,page))return 0;   /* the Sound Settings tile (sound_row.h) */
  if(page!=(int)SP_PAGE||!ctx)return stock;
  if(type==SP_CODE){unsigned int c=enc_row_state(sp_file(ctx));return c?c:sp_row_state(type,stock,sp_file(ctx),sp_on(ctx));}
  return sp_row_state(type,stock,sp_file(ctx),sp_on(ctx));
@@ -156,6 +157,7 @@ static struct descriptor *sp_rows(void *ctx){return (struct descriptor *)((char 
 unsigned int ub_hook_page_builder(int page){
  unsigned int n=ub_original_page_builder?ub_original_page_builder(page):0u,i;
  void *ctx=ub_get_ctx?ub_get_ctx(0x27):0;
+ if(ctx&&page==(int)SR_OPERATION)return sr_insert(ctx,page,n);   /* the Sound Settings row (sound_row.h) */
  if(page!=(int)SP_PAGE||!ctx)return n;
  sp_labelled=0;   /* a new build: its window gets the label again */
  {struct descriptor *r=sp_rows(ctx);
@@ -228,12 +230,15 @@ static unsigned int sp_focused(void *ctx){
  return r[sel].state==3u||r[sel].state==1u?r[sel].id:0u;
 }
 /* OK on Subtitle Configurator or Synchronization: OPTIONS closes as on OPTION (stock is
- * handed that press), then the room or the timing window opens over the picture. -1: not
- * ours, the stock router goes on. */
+ * handed that press), then the room or the timing window opens over the picture. OK on
+ * External Subtitle while apl_meda_dvdv serves (the link's authenticated role): no stock
+ * popup has a receiver there, so the Helper switches it as RED does and the page stays. -1:
+ * not ours, the stock router goes on. */
 static int sp_key(unsigned int key){
  void *ctx=ub_get_ctx?ub_get_ctx(0x27):0;unsigned int type;uint32_t *slot;int rc;
  if(key!=KEY_OK||!ctx)return -1;
  type=sp_focused(ctx);
+ if(type==SP_EXTERNAL&&sub_link_server_role()==UB_BUS_ROLE_DVDV){toggle_subs();return 0;}
  if(type!=SP_CONFIGURATOR&&type!=SP_SYNC&&type!=SP_CODE)return -1;
  slot=event_key_slot();
  if(!slot||!ub_original_key_router)return 0;   /* the page stays as it is */

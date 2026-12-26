@@ -1,0 +1,19 @@
+{
+ "title": "The log explains a gap; the feed limit follows the film from the first second",
+ "mutants": [
+  {"name": "gap_jump", "what": "a jump is a gap", "job": "audio_test", "cases": ["feed_no_gap"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && t-f->cut >= 1000) f->heard", "new": ") f->heard"}]},
+  {"name": "follow_confirmed", "what": "the limit waits for confirmed normal play", "job": "audio_test", "cases": ["feed_start3"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "follow = item && normal &&", "new": "follow = item && c->progress.confirmed && !c->progress.in_trick &&"}]},
+  {"name": "follow_old_clock", "what": "a clock from before the start raises the limit", "job": "audio_test", "cases": ["feed_quiet"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && s.record != h->old_clock && ", "new": " && "}]},
+  {"name": "follow_cut_clock", "what": "a clock from before a jump raises the limit", "job": "audio_test", "cases": ["feed_quiet"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "v->clock_valid = 0, h->old_clock = v->clock_seq;", "new": "v->clock_valid = 0;"}]},
+  {"name": "follow_before_block", "what": "the limit of the track before is raised", "job": "audio_test", "cases": ["feed_quiet"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && h->facts.copied;", "new": ";"}]},
+  {"name": "follow_fast_play", "what": "fast play raises the limit", "job": "audio_test", "cases": ["feed_quiet"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "normal = s.play && !a->stock->off_speed();", "new": "normal = s.play;"}]},
+  {"name": "follow_pause", "what": "a pause raises the limit", "job": "audio_test", "cases": ["feed_quiet"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "normal = s.play && !a->stock->off_speed();", "new": "normal = !a->stock->off_speed();"}]},
+  {"name": "gap_new_item", "what": "a gap's times are told from the IN of the item it ends in", "job": "audio_test", "cases": ["feed_one_gap"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "f->in = in; f->pts", "new": "f->pts"}, {"file": "hosts/bdv/audio_host.c", "old": " if (!say) return;\n", "new": " if (!say) return;\n o.in = in;\n"}]},
+  {"name": "least_unsaid", "what": "the least reserve is the last one seen", "job": "audio_test", "cases": ["feed_least"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (left < h->tally.least) h->tally.least = left;", "new": " h->tally.least = left;"}]},
+  {"name": "least_at_the_end", "what": "the track's own end counts as a lack", "job": "audio_test", "cases": ["feed_least"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " || (p->res.from != UB_RES_NONE && p->res.to >= p->res.count)) return UB_AUD_NONE;", "new": ") return UB_AUD_NONE;"}]},
+  {"name": "left_without_a_line", "what": "a track that is left has no last line", "job": "audio_test", "cases": ["feed_least"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  if (y->told) tally_line(a,\"end\",y->binding,\"\");\n", "new": ""}]},
+  {"name": "cost_wrong_field", "what": "the wait for the disk is another field", "job": "audio_test", "cases": ["worker_cost"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "i=2;i<42;i++) do if", "new": "i=2;i<22;i++) do if"}]},
+  {"name": "preparation_counted", "what": "a start counts what its preparation took", "job": "audio_test", "cases": ["feed_left"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "   ub_aud_io_cost(a,&before);\n", "new": "   (void)before;\n"}]},
+  {"name": "preparation_read", "what": "a start tells the longest read of its preparation", "job": "audio_test", "cases": ["feed_one_gap"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "   __atomic_store_n(&a->host.read_ms,0,__ATOMIC_RELAXED);\n", "new": ""}]}
+ ]
+}

@@ -209,7 +209,7 @@ int main(int argc, char **argv) {
  cfg.tool = tool; cfg.tool_size = (uint32_t)n;
  CHECK(ub_engage_test_open(&cfg) == 0);
  CHECK(log_count("USB stick store open: storage set 7, raw reads on, writes on") == 1 && log_count("store start: media ") == 1);
- CHECK(log_count("engage.sock served (6 ops, 4 topics)") == 1);
+ CHECK(log_count("engage.sock served (9 ops, 6 topics)") == 1);
  CHECK(ub_engage_store() && ub_engage_write_enabled());
 
  /* C: the start-up read and the CONFIG view through the store */

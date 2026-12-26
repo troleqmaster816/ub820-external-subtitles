@@ -7,12 +7,12 @@
  * interrupted replacement on a verified stick). Its JOB_DONE handler copies the outputs into the
  * SSH RAM directory and records the result; the lifecycle acts on it:
  *   valid        the stick's key becomes /tmp/.ub820_ssh/hostkey (0600);
- *   absent       the RAM key of this power cycle, or a new one, is used and kept on the stick;
- *   damaged      the same, and the stick's file is first kept aside as sub/ssh_hostkey.bad;
+ *   absent       use this power cycle's RAM key or a new one, and request persistence if enabled;
+ *   damaged      as for absence, but save the damaged file as sub/ssh_hostkey.bad before replacing it;
  *   unreadable   (no stick, a read error) the stick is never written, its state being unknown.
- * Whatever the stick holds, SSH starts: the fallback is a RAM-only key that lasts until the power
- * cycle. A new key is made by the dropbearkey child in the module's own RAM directory (never under
- * the store's job/, never inside a store event), reaped by pid within 20 s.
+ * A RAM key can replace an unavailable host key for this power cycle. A missing authentication
+ * input still prevents startup. The dropbearkey child runs in the module's RAM directory,
+ * outside the store job and its event handler, and is reaped by pid within 20 s.
  *
  * The persistence job (only when job 1 found no usable key, and writes are enabled here): one
  * composed job whose run 1 reads sub/ssh_hostkey again on its own attachment and whose run 2
@@ -22,54 +22,15 @@
  * Outcome by op: key written -> saved; .bad failed -> nothing replaced; .bad written and key failed
  * -> the damaged file kept aside, the new key in RAM only. An unknown result is never replayed.
  *
- * hostkey=ram: the stick is not consulted; the RAM key is reused across
+ * hostkey=ram skips the stick's host key. The RAM key is reused across
  * Stop/Start and a power cycle makes a new one. */
 #ifndef UB_SSH_HOSTKEY_H
 #define UB_SSH_HOSTKEY_H
-#include "ed25519_pub.h"
-#include "platform/os/sha256.h"
+#include "platform/ssh/hostkey.h"
 
 #define STICK_HOSTKEY UB_UFS_STICK_PREFIX "sub/ssh_hostkey"
 #define STICK_HOSTKEY_BAD UB_UFS_STICK_PREFIX "sub/ssh_hostkey.bad"
 #define HOSTKEY_COPY DIR "/hostkey.stick" /* RAM copy of the stick file, removed after use */
-/* Dropbear's ed25519 private key file (buf_put_ed25519_priv_key): string
- * "ssh-ed25519", uint32 64, the 32-byte seed, the 32-byte public key. */
-#define HOSTKEY_BYTES 83
-#define HOSTKEY_FP 51 /* "SHA256:" + 43 base64 characters + NUL */
-
-/* NULL when k[0..n) is a Dropbear ed25519 private key whose public half
- * belongs to its private half (pub receives it); otherwise why not. */
-static const char *hostkey_check(const unsigned char *k,size_t n,unsigned char pub[32]){
- static const unsigned char head[19]={0,0,0,11,'s','s','h','-','e','d','2','5','5','1','9',0,0,0,64};
- unsigned char derived[32];
- if(n!=HOSTKEY_BYTES)return "wrong size";
- if(memcmp(k,head,sizeof head))return "not a Dropbear ed25519 key";
- ub_ed25519_public(k+19,derived);
- if(memcmp(derived,k+51,32))return "public half does not match the private key";
- memcpy(pub,k+51,32);
- return 0;
-}
-/* OpenSSH/Dropbear style: SHA256 of the public key blob, unpadded base64. */
-static void hostkey_fingerprint(const unsigned char pub[32],char out[HOSTKEY_FP]){
- static const char b64[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
- unsigned char blob[51]={0,0,0,11,'s','s','h','-','e','d','2','5','5','1','9',0,0,0,32},digest[33];
- struct ub_sha256 s;char hex[65];unsigned i,o=7;
- memcpy(blob+19,pub,32);
- ub_sha256_init(&s);ub_sha256_feed(&s,blob,sizeof blob);ub_sha256_end(&s,hex);
- for(i=0;i<8;i++){
-  digest[4*i]=(unsigned char)(s.h[i]>>24);digest[4*i+1]=(unsigned char)(s.h[i]>>16);
-  digest[4*i+2]=(unsigned char)(s.h[i]>>8);digest[4*i+3]=(unsigned char)s.h[i];
- }
- digest[32]=0;
- memcpy(out,"SHA256:",7);
- /* 11 groups write out[7..50]; the 44th character stands for padding only
-  * and is replaced by the terminator. */
- for(i=0;i<33;i+=3){
-  unsigned v=(unsigned)digest[i]<<16|(unsigned)digest[i+1]<<8|digest[i+2];
-  out[o++]=b64[v>>18&63];out[o++]=b64[v>>12&63];out[o++]=b64[v>>6&63];out[o++]=b64[v&63];
- }
- out[HOSTKEY_FP-1]=0;
-}
 /* 1: a regular file, its first bytes (at most cap) in k; 0: no such file;
  * -1: anything else (a symlink, a FIFO, a read error). Never follows a link
  * and never blocks on a special file. */
@@ -89,10 +50,10 @@ static int hostkey_file(const char *path,unsigned char *k,size_t cap,size_t *n){
  return rc;
 }
 /* 0 and the fingerprint: the file at path is a valid key. */
-static int hostkey_valid(const char *path,char fp[HOSTKEY_FP]){
- unsigned char k[HOSTKEY_BYTES+1],pub[32];size_t n=0;int ok;
- ok=hostkey_file(path,k,sizeof k,&n)>0&&!hostkey_check(k,n,pub);
- if(ok)hostkey_fingerprint(pub,fp);
+static int hostkey_valid(const char *path,char fp[UB_HOSTKEY_FP]){
+ unsigned char k[UB_HOSTKEY_BYTES+1],pub[32];size_t n=0;int ok;
+ ok=hostkey_file(path,k,sizeof k,&n)>0&&!ub_hostkey_check(k,n,pub);
+ if(ok)ub_hostkey_fingerprint(pub,fp);
  wipe_plain(k,sizeof k);
  return ok?0:-1;
 }
@@ -174,7 +135,7 @@ static int keygen_start(char *err,size_t cap){
 }
 /* After job 1: 0 a valid key is at HOSTKEY; 1 the key child runs (KEYGEN); -1 err. */
 static int hostkey_from_read(char *err,size_t cap){
- char fp[HOSTKEY_FP];
+ char fp[UB_HOSTKEY_FP];
  persist_needed=persist_aside=0;persist_problem=0;key_origin[0]=0;
  if(hostkey_store==HOSTKEY_RAM){
   /* keep the RAM identity across Stop/Start; a user-supplied key that is not one this helper can
@@ -194,14 +155,14 @@ static int hostkey_from_read(char *err,size_t cap){
  if(hostkey_store==HOSTKEY_STICK){
   uint8_t c=j1.res.op_class[0][1];
   if(c==UB_UFS_DONE){
-   unsigned char k[HOSTKEY_BYTES+1],pub[32];size_t n=0;
+   unsigned char k[UB_HOSTKEY_BYTES+1],pub[32];size_t n=0;
    if(hostkey_file(HOSTKEY_COPY,k,sizeof k,&n)<=0)snprintf(key_origin,sizeof key_origin,"RAM only until power off: the copy of sub/ssh_hostkey could not be read back; the stick was not changed");
-   else if(!(persist_problem=hostkey_check(k,n,pub))){
+   else if(!(persist_problem=ub_hostkey_check(k,n,pub))){
     /* always republished: the RAM name may hold another key or a link */
     int bad=write_blob(HOSTKEY,k,n,0600);
     wipe_plain(k,sizeof k);unlink(HOSTKEY_COPY);
     if(bad){snprintf(err,cap,"cannot publish the SSH host key");return -1;}
-    hostkey_fingerprint(pub,fp);ub_log(ID,UB_ALWAYS,"host key %s (from sub/ssh_hostkey)",fp);
+    ub_hostkey_fingerprint(pub,fp);ub_log(ID,UB_ALWAYS,"host key %s (from sub/ssh_hostkey)",fp);
     return 0;
    }else{persist_needed=persist_aside=1;}
    wipe_plain(k,sizeof k);
@@ -217,7 +178,7 @@ static int hostkey_from_read(char *err,size_t cap){
 }
 /* KEYGEN: 0 the new key is at HOSTKEY; 1 still running; -1 err. */
 static int keygen_poll(char *err,size_t cap){
- int status;pid_t r;char fp[HOSTKEY_FP];
+ int status;pid_t r;char fp[UB_HOSTKEY_FP];
  if(keygen_pid<=0){snprintf(err,cap,"SSH host key generation failed");return -1;}
  do{r=waitpid(keygen_pid,&status,WNOHANG);}while(r<0&&errno==EINTR);
  if(!r){
@@ -255,16 +216,16 @@ static void persist_event(struct ub_engage_job *job,const struct ub_store_event 
  (void)job;
  if(ev->u.job.job_id!=pj.id)return;
  if(ev->kind==UB_STORE_EV_JOB_BETWEEN){
-  /* run 1 read this attachment's key: the write follows only from this read (store model 6.2) */
+  /* run 1 read this attachment's key: the write follows only from this read */
   uint8_t c=ev->u.job.res.op_class[0][0];
   struct ub_store_op ops[2];unsigned n=0;
   memset(ops,0,sizeof ops);
   if(c==UB_UFS_DONE){
-   unsigned char k[HOSTKEY_BYTES+1],pub[32];size_t got=0;
+   unsigned char k[UB_HOSTKEY_BYTES+1],pub[32];size_t got=0;
    /* only bytes read here and refused by the check are "damaged"; a copy that cannot be read is
     * unreadable (ABORT): a valid key is never set aside as .bad because of a local read error */
    int rf=hostkey_file(pj.cur,k,sizeof k,&got);
-   pj.decision=rf<=0?3:!hostkey_check(k,got,pub)?0:2;
+   pj.decision=rf<=0?3:!ub_hostkey_check(k,got,pub)?0:2;
    wipe_plain(k,sizeof k);
   }else pj.decision=c==UB_UFS_ABSENT?1:3;
   if(pj.decision==0){ub_store_continue(ub_engage_store(),pj.id,UB_STORE_CONT_DONE,0,0);return;}

@@ -1,4 +1,4 @@
-/* A bus client as a GTK loop source (platform/ui/ui_bus.c) against the pull API of the frozen
+/* A bus client as a GTK loop source (platform/ui/ui_bus.c) against the pull API defined in
  * platform/bus/bus.h, with a fake client and the
  * level-triggered GDK model: dispatch then drain, tick then drain, a mutation outside the loop
  * followed by ub_ui_bus_sync (POLLOUT registered at once, committed events handed over), an

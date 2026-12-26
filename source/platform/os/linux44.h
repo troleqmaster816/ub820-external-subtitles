@@ -32,6 +32,7 @@
 #define UB_NR_FCNTL64 221
 #define UB_NR_CLOCK_GETTIME 263
 #define UB_NR_FSTATAT64 327
+#define UB_NR_UTIMENSAT 348
 
 /* struct stat64 of the ARM EABI kernel (arch/arm/include/uapi/asm/stat.h), 104 bytes;
  * times are 32-bit seconds. The same layout on the x86-64 test host (no implicit padding). */
@@ -64,6 +65,8 @@ static inline int ub_k_clock_gettime(int clock,struct ub_ktime32 *t){return (int
 static inline int ub_k_nanosleep(const struct ub_ktime32 *t,struct ub_ktime32 *rest){return (int)syscall(UB_NR_NANOSLEEP,t,rest);}
 static inline long ub_k_getdents64(int fd,void *buf,size_t size){return syscall(UB_NR_GETDENTS64,fd,buf,size);}
 static inline int ub_k_dupfd_cloexec(int fd,int lowest){return (int)syscall(UB_NR_FCNTL64,fd,1030 /* F_DUPFD_CLOEXEC */,lowest);}
+/* futimens: utimensat on the descriptor itself (no path) */
+static inline int ub_k_futimens(int fd,const struct ub_ktime32 t[2]){return (int)syscall(UB_NR_UTIMENSAT,fd,(const char *)0,t,0);}
 #else
 /* x86-64 host tests: the host's own calls, results in the same structures. */
 #include <fcntl.h>
@@ -94,5 +97,6 @@ static inline int ub_k_nanosleep(const struct ub_ktime32 *t,struct ub_ktime32 *r
 }
 static inline long ub_k_getdents64(int fd,void *buf,size_t size){return syscall(SYS_getdents64,fd,buf,size);}
 static inline int ub_k_dupfd_cloexec(int fd,int lowest){return fcntl(fd,F_DUPFD_CLOEXEC,lowest);}
+static inline int ub_k_futimens(int fd,const struct ub_ktime32 t[2]){struct timespec s[2]={{t[0].sec,t[0].nsec},{t[1].sec,t[1].nsec}};return futimens(fd,s);}
 #endif
 #endif

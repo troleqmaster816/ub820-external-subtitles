@@ -1,13 +1,13 @@
 """apl_dispsrv's overlay manager and the GTK loop adapter, run by tests/run_tests.py.
 
-  ui_loop_test          H: platform/ui/ui_loop.c on a level-triggered GDK 1.2 model (tests/hosts/dispsrv/gdk_model.h)
-  ui_bus_test           H: platform/ui/ui_bus.c (a bus client as a loop source, the pull shape) with a fake client
-  overlay_mgr_test      H: hosts/dispsrv/overlay_mgr.c over the real key channel and the real adapter
-  overlay_mgr_arm       Q: the same, static ARM under qemu-arm -cpu cortex-a9
-  menu_payload_sources  S: the menu tests build the payload "menu" (platform/ui/module.json): its own
+  ui_loop_test          host: platform/ui/ui_loop.c on a level-triggered GDK 1.2 model (tests/hosts/dispsrv/gdk_model.h)
+  ui_bus_test           host: platform/ui/ui_bus.c (a bus client as a loop source, the pull shape) with a fake client
+  overlay_mgr_test      host: hosts/dispsrv/overlay_mgr.c over the real key channel and the real adapter
+  overlay_mgr_arm       qemu: the same, static ARM under qemu-arm -cpu cortex-a9
+  menu_payload_sources  build: the menu tests build the payload "menu" (platform/ui/module.json): its own
                         sources through tests/hosts/dispsrv/menu_payload.h, then run_tests.py's UI_SLOT,
                         together the payload's list in its order
-  menu_links_standalone S: each payload file that uses a Helper core link, compiled on its own as the
+  menu_links_standalone build: each payload file that uses a Helper core link, compiled on its own as the
                         payload builds it: timing.c and encoding.c call the real cores (undefined there),
                         live_edit.c and sub_link.c define them (the unity test fixture cannot see a missing links.h)
 """

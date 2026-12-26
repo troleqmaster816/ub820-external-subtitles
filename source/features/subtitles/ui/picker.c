@@ -1,4 +1,4 @@
-/* External Subtitles (with Helper's modules): the .srt picker in the Helper pages' window
+/* External Subtitles (with Helper's modules): the subtitle picker in the Helper pages' window
  * (platform/ui/page.h), inside OPTIONS or as the overlay the INTERNET key opens while a subtitle
  * engine runs. It is a picker on the native black panel (the style of the
  * stock Operation Menu, *_CmnP_18). Its header holds the title, two tabs that
@@ -12,17 +12,17 @@
  *    to UB_FLAT_DEPTH deep); when one list cannot hold them the engine answers
  *    with one folder and its reason, and the page changes to Folders.
  * The view and the order are the external_subtitles module's choices
- * (picker_view, picker_folders; UB_PICKER_STATUS): read when the page opens,
+ * (picker_view, picker_folders in the SYSTEM topic): read when the page opens,
  * changed here at once and sent to be saved on the stick with the other menu
- * choices (UB_PICKER_REQUEST). Defaults: Folders, folders first. Up from the
+ * choices via helper_link_set. Defaults: Folders, folders first. Up from the
  * first row moves into the header (Left/Right between tabs and checkbox, OK
  * takes it, Down back to the list).
  * The list is read on every opening and again once after an engine change;
  * "Rescan USB" appears only when nothing could be listed.
- * Text brightness is not a row here: GREEN opens a slim brightness window at the
- * top of the screen and hides the page, so the subtitles stay visible while
- * tuning; the Subtitle Configurator has it too (Adjust > Brightness, its GREEN).
- * It is no longer a row of the UB820 Helper page.
+ * GREEN opens a slim brightness window at the top of the screen and hides
+ * the picker so the subtitles stay visible while the viewer adjusts them.
+ * Subtitle Configurator also offers brightness controls under Adjust and
+ * on GREEN.
  *
  * Its requests go to the subtitle engine (bdplay's controller) over the process's one bdplay.sock link
  * (features/subtitles/ui/sub_link.c): listings, SELECT, ON / OFF and GREEN's live edit, each a ticket of
@@ -75,8 +75,6 @@
 #define PNG_DIR "/usr/dtvrec/pixmaps/apl_dispsrv/png/"   /* CTK adds _HD for the HD skin */
 enum { VIEW_FOLDERS, VIEW_ALL };   /* 0: m starts with the Folders view */
 enum { HDR_TAB_ALL, HDR_TAB_FOLDERS, HDR_CHECK };
-#define SCROLL_X 624
-#define SCROLL_W 12
 /* Text widths in units: an ASCII character of the Iwata face is one unit
  * (7.5 px at size 18, 7 px at 16), other characters (Polish letters, marks)
  * about two. Rows hold 76 units, the info strip 84 per line; a cut row keeps
@@ -222,7 +220,7 @@ static int colour_keys(void){
  * to the native key guide of the OPTIONS column, the overlay (no column) adds
  * "RETURN: Close". BLUE (folder order) shows only in the Folders view, and its
  * word is the current order. Without colour keys (no remote payload) the bar
- * is text, as in 0.3. */
+ * uses text labels. */
 static void footer_at(int x,int w){
  if(!m.footer)return;
  gtk_widget_set_usize(m.footer,w,24);gtk_fixed_move(cast(m.fixed,gtk_fixed_get_type()),m.footer,x,448);gtk_widget_set_uposition(m.footer,x,448);
@@ -246,24 +244,14 @@ static void render_colour_keys(void){
  footer_at(KEYBAR_RETURN_X,PAGE_W-16-KEYBAR_RETURN_X);
  set_label(m.footer,m.overlay?"RETURN: Close":"");
 }
-static void render_scroll(unsigned int total){
- if(!m.scroll)return;
- if(total<=VIEW_ROWS){gtk_widget_hide(m.scroll);m.sb_total=0;return;}
- if(m.sb_total!=total||m.sb_first!=m.first){
-  void *adj=gtk_adjustment_new((float)m.first,0.0f,(float)total,1.0f,(float)VIEW_ROWS,(float)VIEW_ROWS);
-  if(adj)gtk_range_set_adjustment(cast(m.scroll,gtk_range_get_type()),adj);
-  m.sb_total=total;m.sb_first=m.first;
- }
- gtk_widget_show(m.scroll);
-}
 static void place(Widget w,int x,int y,int width,int height){
  if(!w)return;
  gtk_widget_set_usize(w,width,height);gtk_fixed_move(cast(m.fixed,gtk_fixed_get_type()),w,x,y);gtk_widget_set_uposition(w,x,y);
 }
 /* Header: the two view tabs, the checkbox with its focus variant, the USB
  * drive icon and the counter. The shown view's tab is drawn as the stock
- * OPTIONS tab strip draws its active tag (smngbr_tab_*_fcs, captured on the
- * player): a white outline open at the bottom, standing on a white line
+ * OPTIONS tab strip draws its active tag (smngbr_tab_*_fcs).
+ * A white outline, open at the bottom, stands on a white line
  * (*_CmnF_18, as apl_ds_smngbr_fixed_tag_line1_CmnF_18) that runs under the
  * header and breaks below that tab. *_BtnHTabA_18 colours only the focus
  * (PRELIGHT); both tabs keep its NORMAL colours otherwise. */
@@ -314,7 +302,7 @@ void render_subs(void){
   }
   else gtk_widget_hide(shown);
  }
- render_scroll(total);
+ ui_vscroll_set(m.scroll,m.first,total,VIEW_ROWS);
  /* Bottom strip. Folder line: inside a subfolder of the Folders view the
   * native left arrow and the folder (Left goes up); in the All view the
   * focused file's folder. Then a notice, and the focused name in full only
@@ -367,6 +355,8 @@ void render_subs(void){
 static unsigned intent_clock,sel_stamp,sent_stamp,queued_stamp;
 /* the picker's own outcome texts for a request refused at once (its result, subtitle_ops.h) */
 static const char *refused_text(int32_t r){
+ /* apl_meda_dvdv admits a selection only while a title plays; its menus browse the stick */
+ if(r==UB_NO_ENGINE&&sub_link_server_role()==UB_BUS_ROLE_DVDV)return "Selection is available during playback";
  return r==UB_SUB_E_PLAYBACK?"Playback changed; refresh the menu":r==UB_NO_ENGINE?"Playback subtitle session is closed":
         r==UB_BAD_PATH?"Choose a listed subtitle file":r==UB_IO_ERROR?"Cannot save subtitle setting; try again":r==UB_STALE?"Subtitle file changed":
         "Subtitle helper refused the request";
@@ -453,7 +443,7 @@ void place_focus(void){
  m.came_from[0]=0;
  scroll_rows(total);
 }
-/* What one request settled in this tick says (read_status decides the notice once from all of them, T20): nothing;
+/* What one request settled in this tick says (read_status decides the notice once from all of them): nothing;
  * OWN only its own "Preparing" goes; UNSURE its outcome cannot be known, said unless a restart in the same tick
  * explains it; FINAL its outcome, said. */
 enum { SAY_NOTHING=0, SAY_OWN, SAY_UNSURE, SAY_FINAL };
@@ -496,7 +486,7 @@ void select_deadline(void){
  if(m.sel_id&&!ub_payload_now(&now)&&(int32_t)(now-m.sel_deadline)>0){sub_link_release(m.sel_id);m.sel_id=0;m.sel_preparing=0;ui_copy(m.notice,"The subtitle file was not ready in time",sizeof m.notice);render();}
 }
 static const char preparing_text[]="Preparing the subtitle file...";
-/* The picker's SELECT / RELOAD, settled from its own ticket on every tick into s (its words for this tick; T20):
+/* The picker's SELECT / RELOAD, settled from its own ticket on every tick into s (its words for this tick):
  * 1 when it opened and the overlay sent it (the overlay closes). Admitted and not yet read (DEFERRED, its own
  * state, not the engine's): "Preparing". Every end replaces it or takes it down: overtaken
  * or the playback's end clear it (the newer request or the new playback speaks); an end whose outcome cannot be
@@ -547,6 +537,7 @@ static int list_answered(unsigned int op,struct say *s){
  if(op==UB_SUB_Q_LIST_FLAT&&m.view==VIEW_ALL)switch((enum ub_sub_list_kind)subs_view.list_kind){
  case UB_LIST_FLAT:break;
  case UB_LIST_FALLBACK:m.view=VIEW_FOLDERS;say(s,SAY_FINAL,subs_view.message);break;
+ case UB_LIST_AUDIO_FOLDER:case UB_LIST_AUDIO_FLAT:case UB_LIST_AUDIO_FALLBACK:
  case UB_LIST_FOLDER:case UB_LIST_KIND_END:m.view=VIEW_FOLDERS;break;
  }
  if(!m.moved)place_focus();
@@ -564,7 +555,7 @@ static int display_settle(struct say *s){
  else if(t.state==UB_BUS_M_ABANDONED)say(s,SAY_FINAL,"Subtitles on/off was not confirmed; press RED again");
  return 0;
 }
-/* One tick's notice (T20): each request settled in this tick said its words from its own evidence; the notice is
+/* One tick's notice: each request settled in this tick said its words from its own evidence; the notice is
  * written once, in this order (a later one wins): the listing (a partial list clears an older notice, a fallback
  * gives its reason), the viewer's On / Off, the engine's restart, the SELECT (its FINAL words; its UNSURE words unless
  * the restart explains them; OWN takes down only its own "Preparing"). A failed session's words and GREEN's end
@@ -811,7 +802,7 @@ static Widget tab_button(const char *name,const char *text,int x,int w){
  gtk_widget_set_uposition(b,x,TAB_Y);gtk_widget_set_usize(b,w,TAB_H);gtk_widget_show(b);
  return b;
 }
-int create_subs_widgets(int y0){
+int create_subs_widgets(void){
  Widget usb;
  m.counter=label(m.fixed,"ub820_extsub_count_SLBL_A_16",COUNTER_X,10,COUNTER_W,24);
  m.info=label(m.fixed,"ub820_extsub_strip_SLBL_A_16",ROW_X,STRIP_Y,618,STRIP_H);
@@ -833,10 +824,6 @@ int create_subs_widgets(int y0){
   }}
  m.check=pixmap("ub820_extsub_check_SLBL_B_18","chkbox_off_fcsoff.png",CHK_X,CHK_Y,24,24);m.check_png="chkbox_off_fcsoff.png";
  usb=pixmap("ub820_extsub_usb_SLBL_B_18","icon_drive_usb.png",USB_ICON_X,14,19,16);(void)usb;
- {void *adj=gtk_adjustment_new(0.0f,0.0f,1.0f,1.0f,1.0f,1.0f);m.scroll=adj?CTK_vscrollbar_new(adj):0;}
- if(m.scroll){gtk_widget_set_name(m.scroll,"ub820_extsub_scroll_ScrA_18");gtk_fixed_put(cast(m.fixed,gtk_fixed_get_type()),m.scroll,SCROLL_X,y0);
-  gtk_widget_set_uposition(m.scroll,SCROLL_X,y0);gtk_widget_set_usize(m.scroll,SCROLL_W,(int)VIEW_ROWS*ROW_STRIDE-(ROW_STRIDE-ROW_H));}
- m.sb_total=m.sb_first=0;
  {/* key bar, OPTIONS and overlay: badge + word, red 16, green 136, yellow 294, blue 380 */
   static const char *const badge[4]={"colkey_A.png","colkey_B.png","colkey_C.png","colkey_D.png"};
   static const int bx[4]={ROW_X,136,294,380},tw[4]={76,114,44,104};
@@ -902,7 +889,7 @@ void display_flush(void){
 /* YELLOW: the other view. */
 static void toggle_view(void){m.flat_unsupported=0;set_view(m.view==VIEW_ALL?VIEW_FOLDERS:VIEW_ALL);}
 /* BLUE: folders above or below the files (Folders view only: the All view has
- * no folders). The focus stays on the same entry. Product: saved on the stick. */
+ * no folders). The focus stays on the same entry. Save the order on the stick. */
 static void toggle_order(void){
  unsigned int total=sub_rows(),i,item=total&&m.selected<total&&row_type[m.selected]==R_ITEM?row_item[m.selected]:UB_MAX_ITEMS;
  if(m.view!=VIEW_FOLDERS)return;
@@ -963,8 +950,8 @@ int subs_key(unsigned int key){
  default:return subs_common_key(key);
  }
 }
-/* A subtitle engine is running now (Blu-ray playback in apl_meda_bdplay): the link to its controller is
- * up. Without one the page has nothing to act on, so INTERNET does not open it. */
+/* The picker needs a live link to the subtitle controller for Blu-ray or DVD playback.
+ * Without that link, INTERNET leaves the picker closed. */
 int subs_engine_live(void){return sub_link_up();}
 /* 1 only when the link that was up is down: no subtitle engine runs (before the first, nothing is said) */
 int subs_engine_gone(void){return sub_link_gone();}

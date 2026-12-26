@@ -122,8 +122,8 @@ static void topics(void) {
   memset(&c, 0, sizeof c); c.rev = 2; c.list_id = 5; c.pending_id = 6; c.result = UB_LIMIT; c.count = UB_MAX_ITEMS; strcpy(c.dir, "/mnt/usb"); strcpy(c.message, "cut");
   ub_sub_cat_put(b, &c); CHECK(!ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) && dc.list_id == 5 && dc.pending_id == 6 && dc.count == UB_MAX_ITEMS && !strcmp(dc.message, "cut"));
   put32(b, 16, UB_MAX_ITEMS + 1u); CHECK(ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) == -1);
-  /* C.19: the listing's kind, appended at +404: every value read back as written, its end refused; a body without
-   * it (the 404 bytes before C.19) is short */
+  /* Check every listing kind at offset 404 and reject the end marker.
+   * A 404-byte body lacks this field and must fail the length check. */
   for (unsigned k = 0; k <= UB_LIST_KIND_END; k++) {
    c.kind = k; ub_sub_cat_put(b, &c); CHECK(ub_bus_get32(b + UB_SUB_CAT_O_KIND) == k);
    CHECK(k < UB_LIST_KIND_END ? !ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) && dc.kind == k : ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) == -1);

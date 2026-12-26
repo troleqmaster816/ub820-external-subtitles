@@ -1,4 +1,4 @@
-/* Shared native-loader support: the pre-main loader (premain.c) for every
+/* Shared native-loader support: the pre-main loader (loader/premain.c) for every
  * Class A child, its launch plans (platform/delivery/premain.c) and the launchers in
  * apl_medm and apl_mgr that start the children with it. Region policy and
  * the precise clock are clients: their units are in apl_bdv's plan. A child
@@ -10,8 +10,8 @@
  * always by a full publication. flags carries the launch requests of the
  * plans just published (ub_premain_launch: a flag only beside the plan whose
  * unit asked for it, so the record is written after the plans) and this
- * module's one state, the native EV debug request: in a diagnostic build (UB_CTL_MUTATIONS)
- * the CTL mutation SYS_DIAG_NATIVE_EV sets it and is answered only after the
+ * module's one state, the native EV debug request: in a diagnostic build the diag module's
+ * CTL mutation SYS_DIAG_NATIVE_EV sets it (ub_native_diag_flags) and is answered only after the
  * record that carries it was renamed into place (REFUSED, nothing changed,
  * when it cannot be); a public build has no such op (E_OP) and writes 0. The
  * state lives as long as this engage: a restart publishes 0 again. */
@@ -33,12 +33,9 @@ extern struct ub_module ub_module_native_events;
 static int native_ready,native_policy,native_failed,native_programs=-1;
 /* the record this engage last wrote (native_programs >= 0), for the dump */
 static struct ub_bd_launch_config native_cfg;
-#ifdef UB_CTL_MUTATIONS
-static int native_ev_debug;   /* SYS_DIAG_NATIVE_EV: EV_DEBUG for future protected children */
-static uint32_t launch_flags(void){return ub_premain_launch()|(native_ev_debug?UB_BD_LAUNCH_EV_DEBUG:0u);}
-#else
-static uint32_t launch_flags(void){return ub_premain_launch();}   /* a public build sets no flag of its own */
-#endif
+/* launch.cfg flags a diagnostic build's diag module adds (EV_DEBUG for future protected children); 0 otherwise */
+uint32_t ub_native_diag_flags;
+static uint32_t launch_flags(void){return ub_premain_launch()|ub_native_diag_flags;}
 /* The write primitive of the loader: /proc/self/mem (default, never changes
  * page protections) or mprotect (the path qemu tests exercise). */
 static int premain_write;
@@ -54,9 +51,7 @@ static void native_disabled(struct ub_module *m){
  static int reported;(void)m;native_ready=0;
  native_sweep(); /* receipts of a previous enabled run are still cleaned up */
  ub_premain_clear();native_programs=-1;
-#ifdef UB_CTL_MUTATIONS
- native_ev_debug=0;   /* no request outlives the module being on */
-#endif
+ ub_native_diag_flags=0;   /* no diagnostic request outlives the module being on */
  /* An already resident launcher must not keep using a previous helper's
   * policy when this service is disabled on a same-boot helper restart. */
  if(unlink(UB_BD_LAUNCH_CONFIG)&&errno!=ENOENT){
@@ -129,33 +124,14 @@ int ub_native_plans_refresh(void){
  if(programs<0||native_config(programs,0)){native_ready=0;unlink(UB_BD_LAUNCH_CONFIG);native_programs=-1;return -1;}
  return programs;
 }
+/* a diagnostic build's diag module: launch.cfg again with ub_native_diag_flags (0; -1 when none is published) */
+int ub_native_republish(void){return ub_module_native_events.enabled&&native_ready&&native_programs>=0?native_config(native_programs,0):-1;}
 static void native_retry(struct ub_part *p,struct ub_target *t){
  static unsigned retry;(void)p;(void)t;
  native_sweep();
  if(native_ready){ub_native_plans_refresh();return;}
  if(!retry){ub_native_bd_publish(native_policy);retry=9;}else retry--;
 }
-#ifdef UB_CTL_MUTATIONS
-/* SYS_DIAG_NATIVE_EV (role CTL, diagnostic builds): body {on}. DONE once
- * launch.cfg on disk carries the new flag; REFUSED with nothing changed when
- * the module is off or not published, or the record cannot be written. */
-static void native_request(struct ub_module *m,struct ub_bus_call *call){
- uint16_t len=0;const uint8_t *b=ub_bus_call_body(call,&len);int was=native_ev_debug;(void)m;
- if(len!=UB_SYS_DIAG_NATIVE_EV_BYTES||b[0]>1){ub_bus_refuse(call,UB_SYS_R_VALUE);return;}
- if(!ub_module_native_events.enabled||!native_ready||native_programs<0){ub_bus_refuse(call,UB_SYS_R_UNAVAILABLE);return;}
- native_ev_debug=b[0];
- if(native_config(native_programs,0)){
-  native_ev_debug=was;ub_bus_refuse(call,UB_SYS_R_UNAVAILABLE);
-  ub_log("native_events",UB_ALWAYS,"native EV debug request not published: launch configuration not written");
-  return;
- }
- ub_bus_done(call,0,0,0);
- ub_log("native_events",UB_ALWAYS,"native EV debug %s for future protected children (engage ctl); native output stays on its console/log route",native_ev_debug?"on":"off");
-}
-static const struct ub_bus_op native_ops[]={
- {UB_SYS_DIAG_NATIVE_EV,UB_BUS_K_MUTATE,0,UB_SYS_DIAG_NATIVE_EV_BYTES,UB_SYS_DIAG_NATIVE_EV_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_CTL),0},
-};
-#endif
 /* engage ctl dump: the record on disk as this engage wrote it (pure) */
 static void native_dump(struct ub_module *m,struct ub_bus_json *j){
  (void)m;
@@ -165,11 +141,7 @@ static void native_dump(struct ub_module *m,struct ub_bus_json *j){
  ub_bus_json_u32(j,"programs",native_programs>=0?native_cfg.programs:0u);
  ub_bus_json_u32(j,"flags",native_programs>=0?native_cfg.flags:0u);
 }
-#ifdef UB_CTL_MUTATIONS
-static const struct ub_module_bus native_bus={native_ops,sizeof native_ops/sizeof *native_ops,native_request,native_dump,0,0,0,0,0,0};
-#else
 static const struct ub_module_bus native_bus={0,0,0,native_dump,0,0,0,0,0,0};
-#endif
 static struct ub_part native_parts[]={
  {"native BD launcher","apl_medm","c092d29f3a16df117ae36d9ac915dd2dad87d1ea1fb9ca29bfcc7bb48d9971a4",&ub_payload_native_events_launch,1,0,native_launch_step,{0},0,0,0},
  {"native Settings launcher","apl_mgr","5ba307fa43e18ee0aa72576ff4e5a49b316f7f239794fb84579f638ec00ba6a9",&ub_payload_native_events_mgr_launch,1,0,0,{0},0,0,0},

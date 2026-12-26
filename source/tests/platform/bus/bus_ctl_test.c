@@ -1,5 +1,5 @@
-/* engage ctl (platform/bus/ctl.c) against a test engage: tests T1-T5 and K19's ctl half of the bus
- * test plan, on the host with ASan, UBSan and the alignment sanitizer. ctl runs as in the
+/* engage ctl (platform/bus/ctl.c) against a test engage: tests T1-T5 and K19's ctl half
+ * run on the host with ASan, UBSan and the alignment sanitizer. ctl runs as in the
  * player: in a process of engage's executable under another pid (a fork of this test), so the
  * server derives the role CTL; T5 runs a copy of this binary, which is not engage's executable.
  *   bus_ctl_test                       the tests

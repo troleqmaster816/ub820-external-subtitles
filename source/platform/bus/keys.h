@@ -17,7 +17,7 @@
  *
  * Who routes which key, and when a modal or tail exists, is the overlay
  * manager's and the key filter's contract; this header fixes only
- * the bytes and the publication protocol.
+ * the layout, shared codes and publication protocol.
  */
 #ifndef UB_BUS_KEYS_H
 #define UB_BUS_KEYS_H
@@ -38,7 +38,10 @@
 /* CL0 state bits (which deadlines are meaningful) */
 enum { UB_KEY_MODAL = 1u, UB_KEY_PAGE = 2u, UB_KEY_TAIL = 4u };
 /* CL0 button policy (engage's settings, pushed to dispsrv, published here) */
-enum { UB_KEY_NETFLIX_HELPER = 1u, UB_KEY_NETFLIX_OFF = 2u, UB_KEY_INTERNET_SUBS = 4u, UB_KEY_EXTSUB_ENABLED = 8u };
+enum { UB_KEY_NETFLIX_HELPER = 1u, UB_KEY_NETFLIX_OFF = 2u, UB_KEY_INTERNET_SUBS = 4u, UB_KEY_EXTSUB_ENABLED = 8u,
+       UB_KEY_ALT_DIGITS = 16u };   /* permitted in this slot; 0 also requires EXTSUB_ENABLED */
+/* Raw remote codes stay unchanged on the wire, including for PRESS | OPENER. */
+enum { UB_KEY_DIGIT_9 = 0x18u, UB_KEY_DIGIT_0 = 0x19u };
 
 /* CL0, offset 0 (writer apl_dispsrv):
  *  +0 seq  +4 magic  +8 version  +12 writer_pid  +16 writer_birth  +20 lease_gen
@@ -71,7 +74,7 @@ _Static_assert(offsetof(struct ub_key_cl0, build_id) == 48 && offsetof(struct ub
  * key; the receiver acts only when both name its current lease and incarnation. */
 enum { UB_KEY_F_PRESS = 1u,         /* a press (stock ctx event 1); otherwise repeat/release */
        UB_KEY_F_SYSTEM_ABORT = 2u,  /* wake-up only: CL1 already holds the abort; read it */
-       UB_KEY_F_OPENER = 4u,        /* Netflix / INTERNET opener */
+       UB_KEY_F_OPENER = 4u,        /* Netflix / INTERNET or permitted digit opener */
        UB_KEY_F_TAIL = 8u,          /* RED during the tail */
        UB_KEY_F_PAGE = 16u };       /* colour key for the focused OPTIONS page */
 struct ub_key_event { uint32_t magic, flags, key, lease_gen, target_pid, target_birth; };

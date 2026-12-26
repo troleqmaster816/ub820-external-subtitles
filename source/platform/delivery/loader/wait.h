@@ -67,7 +67,7 @@ __attribute__((noinline)) static int native_wait_message(uint32_t queue,void *me
  int rc,saved=errno;native_wait_fn next=native_wait_resolve();
  if(!next){errno=ENOSYS;return 7;}
  /* BD keeps the existing setting-DB-only policy. Playback children retry only
-  * at the four audited libufs sites after full provider verification. Every
+  * at the four libufs sites listed in wait_scope.h after full provider verification. Every
   * other caller keeps its caught-signal semantics. Destruction returns 2;
   * ordinary shutdown is a message. This API is not a cancellation point. */
  if(!native_message_scope(queue,(uintptr_t)__builtin_return_address(0))){errno=saved;return next(queue,message);}
@@ -94,7 +94,7 @@ __attribute__((noinline)) static int native_wait_flag(uint32_t id,void *out){
 /* Which library defines symbol, and is it the verified provider. The
  * pre-main loader passes UB_NATIVE_PROVIDER_CHECK: the file's identity
  * against the plan's module of that role (the helper hashed it once per
- * boot); without it the full file is hashed here, as before. */
+ * boot); without it the full file is hashed here. */
 #ifndef UB_NATIVE_PROVIDER_CHECK
 static int native_provider_sha(const char *path,const char *first,const char *second){
  struct ub_sha256 h;unsigned char buf[8192];char digest[65];int fd;ssize_t n;

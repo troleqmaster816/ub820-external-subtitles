@@ -31,19 +31,26 @@ static int unit_new(struct ub_plan_builder *b,uint32_t kind,const char *name){
  b->unit[i].kind=kind;strcpy(b->unit[i].name,name);return (int)i;
 }
 /* The variant's library (its file name) and nothing else at module; the
- * program's hooks and sites only in module 0. */
+ * program's hooks and sites only in module 0 (a library variant's hook with
+ * in_program goes to module 0 in the plan). */
 static int module_is(const struct ub_plan_builder *b,int module,const char *path){
  const char *base;
  if(module<0||(unsigned)module>=b->modules||(module==0)!=(path==0))return 0;
  if(!path)return 1;
  base=strrchr(path,'/');return !strcmp(b->module[module].name,base?base+1:path);
 }
+int ub_plan_param(struct ub_plan_builder *b,const char *symbol,uint32_t value){
+ if(!name_ok(symbol)||b->pending_count>=UB_PLAN_MAX_PARAMS){b->error=1;return -1;}
+ b->pending[b->pending_count++]=(struct ub_binding){symbol,value};
+ return 0;
+}
 int ub_plan_add_payload(struct ub_plan_builder *b,const struct ub_payload *p,const struct ub_payload_variant *v,const struct ub_binding *params,unsigned param_count){
  return ub_plan_add_payload_in(b,p,v,params,param_count,0);
 }
 int ub_plan_add_payload_in(struct ub_plan_builder *b,const struct ub_payload *p,const struct ub_payload_variant *v,const struct ub_binding *params,unsigned param_count,int module){
  if(!v||!module_is(b,module,v->module)){b->error=1;return -1;}
- if(!p||!p->elf||!p->elf_size||!v->hook_count||v->hook_count>UB_PLAN_MAX_SITES||v->binding_count+param_count>UB_PLAN_MAX_BINDINGS){b->error=1;return -1;}
+ if(!p||!p->elf||!p->elf_size||!v->hook_count||v->hook_count>UB_PLAN_MAX_SITES||
+    param_count>UB_PLAN_MAX_PARAMS||(param_count&&!params)||v->binding_count>UB_PLAN_MAX_BINDINGS-param_count){b->error=1;return -1;}
  for(unsigned i=0;i<v->hook_count;i++){
   const struct ub_hook_spec *h=v->hooks+i;
   if(!name_ok(h->replacement)||!name_ok(h->original_pointer)||h->length<4||h->length>UB_PLAN_MAX_SITE_BYTES||
@@ -52,7 +59,8 @@ int ub_plan_add_payload_in(struct ub_plan_builder *b,const struct ub_payload *p,
  for(unsigned i=0;i<v->binding_count;i++)if(!name_ok(v->bindings[i].symbol)){b->error=1;return -1;}
  for(unsigned i=0;i<param_count;i++)if(!name_ok(params[i].symbol)){b->error=1;return -1;}
  int u=unit_new(b,UB_UNIT_PAYLOAD,p->name);if(u<0)return -1;
- b->unit[u].payload=p;b->unit[u].variant=v;b->unit[u].params=params;b->unit[u].param_count=param_count;b->unit[u].module=(unsigned)module;
+ b->unit[u].payload=p;b->unit[u].variant=v;b->unit[u].param_count=param_count;b->unit[u].module=(unsigned)module;
+ if(param_count)memcpy(b->unit[u].params,params,param_count*sizeof *params);
  return u;
 }
 int ub_plan_add_patch_in(struct ub_plan_builder *b,const char *name,const struct ub_patch_variant *v,const unsigned char *choice,int module){
@@ -64,6 +72,11 @@ int ub_plan_add_patch_in(struct ub_plan_builder *b,const char *name,const struct
 }
 int ub_plan_add_patch(struct ub_plan_builder *b,const char *name,const struct ub_patch_variant *v,const unsigned char *choice){
  return ub_plan_add_patch_in(b,name,v,choice,0);
+}
+int ub_plan_patch_choices(const struct ub_patch_variant *v,const char *name,unsigned char *choice){
+ if(!v||!v->site_count||v->site_count>UB_PLAN_MAX_SITES||!choice)return -1;
+ for(unsigned i=0;i<v->site_count;i++){int c=ub_patch_choice(&v->sites[i],name);if(c<0)return -1;choice[i]=(unsigned char)c;}
+ return 0;
 }
 int ub_plan_add_guard_digest(struct ub_plan_builder *b,int unit,const char *path,struct ub_plan_identity id,const char *sha){
  unsigned char raw[32];
@@ -119,7 +132,7 @@ size_t ub_plan_finish(struct ub_plan_builder *b,unsigned char *out,size_t capaci
    memset(hooks,0,sizeof hooks);memset(bind,0,sizeof bind);
    for(unsigned k=0;k<v->hook_count;k++){
     const struct ub_hook_spec *s=v->hooks+k;struct ub_plan_hook *t=&hooks[k];
-    t->module=b->unit[i].module;t->target=s->target;t->length=s->length;t->trampoline_length=s->trampoline_length;
+    t->module=s->in_program?0u:b->unit[i].module;t->target=s->target;t->length=s->length;t->trampoline_length=s->trampoline_length;
     t->replacement_offset=put_name(&o,s->replacement,&t->replacement_length);
     t->original_offset=put_name(&o,s->original_pointer,&t->original_length);
     t->expected_offset=put(&o,s->expected,s->length,1);t->trampoline_offset=put(&o,s->trampoline,s->trampoline_length,1);

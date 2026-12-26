@@ -1,0 +1,11 @@
+{
+ "mutants": [
+  {
+   "name": "audio_off_in_public",
+   "what": "Disable External Audio by default in the public build",
+   "job": "config_test",
+   "cases": ["public_audio"],
+   "edits": [{"file": "features/audio/module.c", "old": " .enabled=1,.part_count=1,", "new": " .enabled=0,.part_count=1,"}]
+  }
+ ]
+}

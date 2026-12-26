@@ -1,0 +1,567 @@
+{
+ "title": "External Audio memory, recall and the AUDIO key",
+ "mutants": [
+  {
+   "name": "cold_at_exact_end",
+   "what": "Restart cold when a warm starts exactly at the decoded end",
+   "job": "flac_test",
+   "cases": [
+    "exact_continuation"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " if (start>=d->lo && start<=d->hi) {",
+     "new": " if (start>=d->lo && start<d->hi) {"
+    }
+   ]
+  },
+  {
+   "name": "rebind_reports_lost",
+   "what": "Report the replaced source as lost while the newer pick waits",
+   "job": "audio_test",
+   "cases": [
+    "wav_rebind_status"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "{ if (!h->action && !h->kept) h->reason = UB_AI_LOST; h->kept = 0; }",
+     "new": "{ h->reason = UB_AI_LOST; h->kept = 0; }"
+    }
+   ]
+  },
+  {"name": "off_keeps_route", "what": "Keep the last route after Off", "job": "audio_owner_test", "cases": ["flac_owner"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "t->pick=t->tracks.n=t->route=t->objects=t->channels=t->remembered=0;", "new": "t->pick=t->tracks.n=t->objects=t->channels=t->remembered=0;"}]},
+  {"name": "load_keeps_route", "what": "Keep the last load's route on a new load", "job": "audio_owner_test", "cases": ["setting_disposition"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "t->route = t->objects = t->saved = t->tracks.n", "new": "t->objects = t->saved = t->tracks.n"}]},
+  {
+   "name": "recall_skips_head",
+   "what": "Recall a file whose first 64 KiB changed",
+   "job": "audio_memory_test",
+   "cases": [
+    "changed_identity"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "     || (a->recalling && memcmp(t->digest,a->row+40,32) && !red_changed(a,a->row+40,t->digest))",
+     "new": "     || 0"
+    }
+   ]
+  },
+  {
+   "name": "recall_skips_companion",
+   "what": "Recall although the companion appeared or changed",
+   "job": "audio_memory_test",
+   "cases": [
+    "changed_identity"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " if (a->recalling && memcmp(a->companion,a->row+72,32) && !red_changed(a,a->row+72,a->companion)) {",
+     "new": " if (0) {"
+    }
+   ]
+  },
+  {
+   "name": "recall_not_auto",
+   "what": "Recall a remembered row that is not automatic",
+   "job": "audio_memory_test",
+   "cases": [
+    "changed_identity"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "if (any_track || (r[125]&UB_AM_AUTO)) return r;",
+     "new": "if (1) return r;"
+    }
+   ]
+  },
+  {
+   "name": "no_join",
+   "what": "Never join the view and the load's first report",
+   "job": "audio_memory_test",
+   "cases": [
+    "view_first",
+    "report_first"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " audio_recall(a,st.media_state);",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "malformed_accepted",
+   "what": "Accept a row with an unknown route",
+   "job": "audio_memory_test",
+   "cases": [
+    "malformed_base"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " !r[124] || r[124] > 2 ||",
+     "new": " !r[124] ||"
+    }
+   ]
+  },
+  {
+   "name": "off_not_at_admission",
+   "what": "Stage Off and Forget only later, not at admission",
+   "job": "audio_memory_test",
+   "cases": [
+    "save_off_forget",
+    "pending_flush"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  if (m.action == UB_AI_OFF && ub_am_stage(&a->mem,forget ? UB_AM_FORGET : UB_AM_OFF,&t->h,NULL))\n   ub_engage_changed(UB_STORE_D_AUDMEM,UB_STORE_NOW);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "forget_is_off",
+   "what": "Forget keeps the adjustments like Off",
+   "job": "audio_memory_test",
+   "cases": [
+    "save_off_forget"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "forget ? UB_AM_FORGET : UB_AM_OFF",
+     "new": "UB_AM_OFF"
+    }
+   ]
+  },
+  {
+   "name": "failed_flush_drops",
+   "what": "Drop the edits a failed flush carried",
+   "job": "audio_memory_test",
+   "cases": [
+    "pending_flush"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " if (ev->u.settled.saved == UB_STORE_SAVED) {",
+     "new": " if (1) {"
+    }
+   ]
+  },
+  {
+   "name": "credit_with_pending",
+   "what": "Credit a revision while a newer edit of it is pending",
+   "job": "audio_memory_test",
+   "cases": [
+    "departure"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "m->frozen && m->count == m->frozen && ub_ai_same_load",
+     "new": "m->frozen && ub_ai_same_load"
+    }
+   ]
+  },
+  {
+   "name": "departure_not_off",
+   "what": "Treat the viewer's AUDIO departure like an unmarked one",
+   "job": "audio_memory_test",
+   "cases": [
+    "departure"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->state.reason==UB_AI_DEPARTED",
+     "new": "t->state.reason==UB_AI_SETTING"
+    }
+   ]
+  },
+  {
+   "name": "no_restore",
+   "what": "Ignore the remembered adjustments of a manual pick",
+   "job": "audio_memory_test",
+   "cases": [
+    "departure"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " else audio_restore(a,!t->token);",
+     "new": " else (void)0;"
+    }
+   ]
+  },
+  {
+   "name": "evict_past_limit",
+   "what": "Write beyond the 61440-byte limit",
+   "job": "audio_memory_test",
+   "cases": [
+    "eviction"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "#define LIMIT 61440u",
+     "new": "#define LIMIT 65536u"
+    }
+   ]
+  },
+  {
+   "name": "current_not_first",
+   "what": "Keep the edited disc out of its leading place",
+   "job": "audio_memory_test",
+   "cases": [
+    "eviction"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " for (i = m->frozen; i--;) {",
+     "new": " for (i = 0; i--;) {"
+    }
+   ]
+  },
+  {
+   "name": "hook_shows_reserve",
+   "what": "Let stock's AUDIO walk land on a reserve",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": " if (bound && target > n && target <= count && target != current) return AC_STEP;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "hook_ignores_count",
+   "what": "Skip reserves without checking stock's count word",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": "bound = count == n+2 && current >= 1",
+     "new": "bound = current >= 1"
+    }
+   ]
+  },
+  {
+   "name": "mark_never",
+   "what": "Never mark a press leaving a reserve",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk",
+    "audio_departure"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if (k == AC_MARK) __atomic_store_n(&aud.host.mark, mark, __ATOMIC_RELEASE);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "mark_kept_on_refusal",
+   "what": "Keep the mark when MM refuses the press",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if (k == AC_MARK && rc && rc != AUD_MM_E_VK)\n  __atomic_compare_exchange_n(&aud.host.mark, &mark, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "any_departure_is_audio",
+   "what": "Count a disc program's own change as the viewer's AUDIO departure",
+   "job": "audio_test",
+   "cases": [
+    "program_departure"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) == ((uint64_t)c->load.mm<<32 | c->life.stream))",
+     "new": "if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) || 1)"
+    }
+   ]
+  },
+  {
+   "name": "mark_survives_binding",
+   "what": "Keep a press mark across a new external binding",
+   "job": "audio_test",
+   "cases": [
+    "stale_mark"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "   __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);   /* a press before this binding is not its departure */\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "key_not_published",
+   "what": "Never publish the hook's key word",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " uint64_t key = live && h->selection ?",
+     "new": " uint64_t key = 0 && h->selection ?"
+    }
+   ]
+  },
+  {
+   "name": "key_survives_load",
+   "what": "Keep the key word across a load change",
+   "job": "audio_test",
+   "cases": [
+    "hook_walk"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " ub_ah_changed(&a->host);\n ub_ah_unkey(&a->host);\n memset(a->edition, 0, sizeof a->edition);",
+     "new": " ub_ah_changed(&a->host);\n memset(a->edition, 0, sizeof a->edition);"
+    }
+   ]
+  },
+  {
+   "name": "route_ignored",
+   "what": "Bind a recall on another route than remembered",
+   "job": "flac_test",
+   "cases": [
+    "route_expect"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "   if (expect && (expect!=as || h->reason)) { h->reason=UB_AI_SETTING; ub_ac_finish(c,AC_REFUSED); }\n",
+     "new": "   (void)expect; (void)as;\n"
+    }
+   ]
+  },
+  {
+   "name": "recall_as_choice",
+   "what": "Take a RECALL with its token and a listed file for a choice",
+   "job": "flac_test",
+   "cases": [
+    "recall_queue"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": " if (t->action==UB_AI_CHOOSE) {",
+     "new": " if (t->action==UB_AI_CHOOSE || (t->action==UB_AI_RECALL && t->token && h->waiting.tracks.n>1)) {"
+    }
+   ]
+  },
+  {
+   "name": "edit_as_choice",
+   "what": "Treat an EDIT after RED as a track choice",
+   "job": "flac_test",
+   "cases": [
+    "edit_after_recall_queues"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": " if (t->action==UB_AI_CHOOSE) {",
+     "new": " if (t->action==UB_AI_CHOOSE || t->action==UB_AI_EDIT) {"
+    }
+   ]
+  },
+  {
+   "name": "single_unfingerprinted",
+   "what": "Leave a container's single track without a token",
+   "job": "flac_test",
+   "cases": [
+    "token_single"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " && !d->container) { d->track=d->index[0]; return 1; }",
+     "new": ") { d->track=d->index[0]; return 1; }"
+    }
+   ]
+  },
+  {
+   "name": "wrong_token_any",
+   "what": "Open the first track for a token that is not listed",
+   "job": "flac_test",
+   "cases": [
+    "token_listed",
+    "token_single"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "  if (i==d->list.n) return 0;",
+     "new": "  if (i==d->list.n) i=0;"
+    }
+   ]
+  },
+  {
+   "name": "fresh_rejects_single",
+   "what": "Refuse a single track's own token on a fresh pick",
+   "job": "flac_test",
+   "cases": [
+    "token_single"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": " if ((w->token && as_u64(b+1)!=w->token) ||",
+     "new": " if (as_u64(b+1)!=w->token ||"
+    }
+   ]
+  },
+  {
+   "name": "saved_dropped",
+   "what": "Drop the saved flag from the topic",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "memory_codec"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "   else if (j==9 && v<=1 && op==UB_AUD_TOPIC) t->saved=v;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "forget_in_topic",
+   "what": "Let Forget into a topic",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "memory_codec"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "(op == UB_AUD_SET ? !t->action : t->action == UB_AI_FORGET)",
+     "new": "(op == UB_AUD_SET ? !t->action : 0)"
+    }
+   ]
+  },
+  {"name": "helper_return_departs", "what": "Count Helper's own return to the disc as the viewer's departure", "job": "audio_test", "cases": ["helper_return"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  if (home && (receipt.action == AC_OFF ||", "new": "  if (0 && (receipt.action == AC_OFF ||"}]},
+  {
+   "name": "multi_flag_lost",
+   "what": "Save a recalled multi-track row without its multi-track flag",
+   "job": "audio_memory_test",
+   "cases": [
+    "multi_recall"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "int multi=t->tracks.n>1 || (a->recalling && (a->row[125]&UB_AM_MULTI));",
+     "new": "int multi=t->tracks.n>1;"
+    }
+   ]
+  },
+  {
+   "name": "unrecorded_off_starts",
+   "what": "Start the remembered track after an Off memory could not record",
+   "job": "audio_memory_test",
+   "cases": [
+    "full_off"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " || (!like && !any_track && m->lost)) return NULL;",
+     "new": ") return NULL;"
+    }
+   ]
+  },
+  {
+   "name": "empty_file_malformed",
+   "what": "Refuse an existing empty memory file as malformed",
+   "job": "audio_memory_test",
+   "cases": [
+    "empty_file"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " || (source == UB_STORE_SRC_TARGET && !n)) return !n;",
+     "new": ") return !n;"
+    }
+   ]
+  },
+  {
+   "name": "empty_file_malformed_unit",
+   "what": "Refuse an existing empty memory file as malformed (parser alone)",
+   "job": "audmem_test",
+   "cases": [
+    "grammar"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " || (source == UB_STORE_SRC_TARGET && !n)) return !n;",
+     "new": ") return !n;"
+    }
+   ]
+  },
+  {
+   "name": "truncated_row_arm",
+   "what": "Accept a row that runs past the file's end (ARM)",
+   "job": "audmem_arm",
+   "cases": [
+    "grammar"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " ub_bus_get16(r+126)-1u >= UB_AI_PATH_MAX || len > n ||",
+     "new": " ub_bus_get16(r+126)-1u >= UB_AI_PATH_MAX ||"
+    }
+   ]
+  },
+  {
+   "name": "compose_base_first",
+   "what": "Write base discs before the newest edited disc",
+   "job": "audmem_test",
+   "cases": [
+    "project"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": " for (i = m->frozen; i--;) {",
+     "new": " for (i = 0; i--;) {"
+    }
+   ]
+  }
+ ]
+}

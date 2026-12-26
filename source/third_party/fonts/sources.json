@@ -1,5 +1,5 @@
 {
-  "_comment": "Fonts that come with UB820 Helper (Subtitle Configurator, 'Come with UB820 Helper'). Each is the upstream file unchanged (no subsetting: Liberation has a Reserved Font Name), TrueType glyf outlines, every Polish letter present. vendor_fonts.py downloads them from the pinned sources, checks every SHA-256 and places the fonts and their licences in USB-CONTENTS/sub/helper-fonts/ (copied to the stick) and the licences in source/licenses/. The family names, files and SHA-256 are compiled in from lib/subtext/include/ub_subtext_looks.h (UB_ST_BUNDLED_FONT_LIST); vendor_fonts.py --check keeps the two equal. Owner approval: 29.11.2026 (coordinator message).",
+  "_comment": "Fonts that come with UB820 Helper (Subtitle Configurator, 'Come with UB820 Helper'). Each is the upstream file unchanged (no subsetting: Liberation has a Reserved Font Name), TrueType glyf outlines, every Polish letter present. vendor_fonts.py downloads them from the pinned sources, checks every SHA-256 and places the fonts and their licences in USB-CONTENTS/sub/helper-fonts/ (copied to the stick) and the licences in source/licenses/. The family names, files and SHA-256 are compiled in from lib/subtext/include/ub_subtext_looks.h (UB_ST_BUNDLED_FONT_LIST); vendor_fonts.py --check keeps the two equal.",
   "fonts": [
     {
       "family": "bundled:NotoSans",

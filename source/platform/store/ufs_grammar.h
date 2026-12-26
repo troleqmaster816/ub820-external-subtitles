@@ -21,8 +21,8 @@
  *   P_CHECK_FAIL before the run's P_PROBE: the op's first check only (its call as above); a run has
  *     at most one P_CHECK_FAIL (a failed check ends the run's provider calls): only that op's P_END
  *     may follow it, and no op begins after it;
- *   P_CALL_FAIL: rc -1, aux 0; only after the run's first passing check (P_PROBE), only the calls the op's state
- *     makes (its rows in UB_UFS_GRAM_T), each call at most once per op, a follow-up failure only
+ *   P_CALL_FAIL: rc -1, aux 1 for a proven rename refusal, otherwise 0; only after the run's first
+ *     passing check (P_PROBE), only the calls the op's state makes (its rows in UB_UFS_GRAM_T), each call at most once per op, a follow-up failure only
  *     after the failure it follows (a close after its read, a cleanup after a presence failure);
  *   P_CHECK_FAIL: only at the tool's check sites (rows in UB_UFS_GRAM_T: state, last failure, call);
  *   P_END: UB_UFS_GRAM_END (state, opcodes, class, what it needs);
@@ -36,14 +36,17 @@
  *
  * Presence steps: a presence step is one bracket, check, its calls,
  * check: mode v check(RAW), the raw walk of the parent folder, UFS_Stat of the name and of its .old,
- * check(STAT); mode r check(STAT), the two Stats, check(STAT). No folder is ever enumerated through
- * libufs: OPENDIR, READDIR and CLOSEDIR have no row, so a record naming them is a gap.
- * After P_CALL_FAIL(RAW) there is no check site by construction. A raw failure is not a
- * provider call (nothing happened on the stick since the step's pre-check), so a read, a load or a
- * mkdir ends at once (P_END 14, nothing owed) and a write unstages: its next check is unstage()'s
- * check(UNLINK_NEW) from FAILING, whose row admits RAW and STAT in its after-mask. There is
- * deliberately no KF(FAILING, RAW) row. After P_CALL_FAIL(STAT) a read, load or mkdir owes its
- * post-check (op_end: KF(FAILING, STAT)); a write unstages as above.
+ * check(STAT); mode r check(STAT), the two Stats, check(STAT). Presence never enumerates a folder;
+ * the list op, on a user folder only, is the one op that does: OPENDIR, READDIR and CLOSEDIR have
+ * rows for LIST alone, so in any other op a record naming them is a gap.
+ * List: check(OPENDIR) (the op's first check), OpenDir; a failed OpenDir: check(STAT), Stat of the
+ * folder, check(STAT) (no such folder: an empty listing, DONE) or CALL_FAIL(OPENDIR); the ReadDir loop
+ * (a failure closes the handle first: CALL_FAIL(READDIR), then CALL_FAIL(CLOSEDIR) if the close failed);
+ * CloseDir; check(CLOSEDIR); one Stat per listed file; check(STAT) when a Stat was made; the listing.
+ * No ABSENT and no TOO_LARGE end for a list.
+ * Each changing call checks the lock. A rename refusal attests a clean refusal only
+ * after verifying the unchanged names. END 15 confirms the old value remains
+ * available, either restored or still in the verified interrupted pair.
  */
 #ifndef UB_STORE_UFS_GRAMMAR_H
 #define UB_STORE_UFS_GRAMMAR_H
@@ -58,12 +61,12 @@ enum ub_ufs_gram_state {
 #define UB_GS_PRE (UB_GS(OPEN) | UB_GS(FROM_OLD) | UB_GS(STAGED) | UB_GS(FAILING))   /* before the intent */
 #define UB_GO(x) (1u << UB_UFS_OP_##x)
 #define UB_GO_RD (UB_GO(READ) | UB_GO(LOAD))
-#define UB_GO_ALL (UB_GO(PROBE) | UB_GO(READ) | UB_GO(LOAD) | UB_GO(WRITE) | UB_GO(MKDIR))
+#define UB_GO_ALL (UB_GO(PROBE) | UB_GO(READ) | UB_GO(LOAD) | UB_GO(WRITE) | UB_GO(MKDIR) | UB_GO(LIST))
 #define UB_GC(x) (1u << UB_UFS_C_##x)
 
 /* The call of each opcode's first check (W0 for a write). */
-static const uint8_t UB_UFS_GRAM_FIRST_CHECK[6] = {
- 0, UB_UFS_C_MEDIAINFO, UB_UFS_C_OPEN_SRC, UB_UFS_C_OPEN_SRC, UB_UFS_C_OPEN_NEW, UB_UFS_C_MKDIR };
+static const uint8_t UB_UFS_GRAM_FIRST_CHECK[7] = {
+ 0, UB_UFS_C_MEDIAINFO, UB_UFS_C_OPEN_SRC, UB_UFS_C_OPEN_SRC, UB_UFS_C_OPEN_NEW, UB_UFS_C_MKDIR, UB_UFS_C_OPENDIR };
 /* Transitions: from (state mask), phase, call, opcodes, to, needs, after (a mask of UB_GC: the op's
  * last recorded call failure must be one of them, UB_GC(NONE) for none yet; 0: any).
  * P_CHECK_FAIL rows are the tool's check sites: check(call) runs at exactly these points, so its
@@ -77,15 +80,11 @@ struct ub_ufs_gram_tr { uint16_t from; uint8_t phase, call, opcs, to, needs; uin
 #define UB_GT_CF(from, call, opcs, to, needs, after) {from, UB_UFS_P_CALL_FAIL, UB_UFS_C_##call, opcs, to, UB_GN_PROBED | (needs), after}
 #define UB_GT_KF(from, call, opcs, to, needs, after) {from, UB_UFS_P_CHECK_FAIL, UB_UFS_C_##call, opcs, to, needs, after}
 #define UB_GA_NONE   UB_GC(NONE)
-#define UB_GA_STALE  (UB_GC(NONE) | UB_GC(UNLINK_STALE))          /* a failed stale unlink is advisory */
-/* the failures after which a write removes its staged .new (unstage) */
-#define UB_GA_UNSTAGE (UB_GC(WRITE) | UB_GC(CLOSE_NEW) | UB_GC(OPEN_BACK) | UB_GC(READ_BACK) | UB_GC(CLOSE_BACK) | \
-                       UB_GC(CLOSE_TO) | UB_GC(STAT) | UB_GC(RAW))
 static const struct ub_ufs_gram_tr UB_UFS_GRAM_T[] = {
  /* progress records */
  {UB_GS(OPEN),     UB_UFS_P_STAGED,         UB_UFS_C_CLOSE_BACK, UB_GO(WRITE), UB_GS_STAGED,   UB_GN_PROBED, UB_GA_NONE},
- {UB_GS(STAGED),   UB_UFS_P_REPLACE_INTENT, UB_UFS_C_RENAME_R1,  UB_GO(WRITE), UB_GS_INTENT,   0, UB_GA_STALE},
- {UB_GS(STAGED),   UB_UFS_P_REPLACE_INTENT, UB_UFS_C_RENAME_R2,  UB_GO(WRITE), UB_GS_INTENT,   0, UB_GA_NONE},    /* a new target: no stale unlink was made */
+ {UB_GS(STAGED),   UB_UFS_P_REPLACE_INTENT, UB_UFS_C_RENAME_R1,  UB_GO(WRITE), UB_GS_INTENT,   0, UB_GA_NONE},
+ {UB_GS(STAGED),   UB_UFS_P_REPLACE_INTENT, UB_UFS_C_RENAME_R2,  UB_GO(WRITE), UB_GS_INTENT,   0, UB_GA_NONE},    /* a new target */
  {UB_GS(INTENT),   UB_UFS_P_REPLACED,       UB_UFS_C_RENAME_R2,  UB_GO(WRITE), UB_GS_REPLACED, 0, 0},
  {UB_GS(OPEN),     UB_UFS_P_FROM_OLD,       UB_UFS_C_OPEN_OLD,   UB_GO(LOAD),  UB_GS_FROM_OLD, UB_GN_PROBED | UB_GN_MODE_V, UB_GA_NONE},
 
@@ -106,19 +105,25 @@ static const struct ub_ufs_gram_tr UB_UFS_GRAM_T[] = {
  UB_GT_CF(UB_GS(OPEN),     READ_BACK,    UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
  UB_GT_CF(UB_GS(OPEN),     CLOSE_BACK,   UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
  UB_GT_CF(UB_GS(FAILING),  CLOSE_BACK,   UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(READ_BACK)),
- /* write after STAGED: the target's existence, the stale .old, the presence step (W3, W3') */
- UB_GT_CF(UB_GS(STAGED),   CLOSE_TO,     UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
- UB_GT_CF(UB_GS(STAGED),   UNLINK_STALE, UB_GO(WRITE), UB_GS_STAGED,  0, UB_GA_NONE),   /* advisory; presence decides */
- UB_GT_CF(UB_GS(STAGED),   RAW,          UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_STALE),   /* W3, W3' */
- UB_GT_CF(UB_GS(STAGED),   STAT,         UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_STALE),
- /* write: removing .new (unstage) after a read-back mismatch, a presence verdict or a staging error */
- UB_GT_CF(UB_GS(OPEN) | UB_GS(STAGED), UNLINK_NEW, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_STALE),
- UB_GT_CF(UB_GS(FAILING),  UNLINK_NEW,   UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_UNSTAGE),
- /* write after the intent */
- UB_GT_CF(UB_GS(INTENT),   RENAME_R1,    UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R1, 0),
- UB_GT_CF(UB_GS(INTENT),   RENAME_R2,    UB_GO(WRITE), UB_GS_POST_R2,     0, 0),
- UB_GT_CF(UB_GS(POST_R2),  RENAME_BACK,  UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R1, UB_GC(RENAME_R2)),
- UB_GT_CF(UB_GS(REPLACED), UNLINK_OLD,   UB_GO(WRITE), UB_GS_CLEANUP,     0, 0),
+ UB_GT_CF(UB_GS(FAILING), CLOSE_NEW, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(WRITE)|UB_GC(HOLD)),
+ UB_GT_CF(UB_GS(OPEN), ASIDE, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_CF(UB_GS(OPEN), STAT, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_CF(UB_GS(OPEN), MKDIR, UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_CF(UB_GS(OPEN), SYNC, UB_GO(WRITE)|UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_CF(UB_GS(OPEN)|UB_GS(STAGED), HOLD, UB_GO(WRITE)|UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_CF(UB_GS(STAGED), RAW, UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_NONE),
+ UB_GT_CF(UB_GS(STAGED), STAT, UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_NONE),
+ UB_GT_CF(UB_GS(INTENT), RENAME_R1, UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R1, 0),
+ UB_GT_CF(UB_GS(INTENT), RENAME_R2, UB_GO(WRITE), UB_GS_POST_R2, 0, 0),
+ UB_GT_CF(UB_GS(POST_R2), RENAME_BACK, UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R1, UB_GC(RENAME_R2)),
+#define UB_AFTER(c) UB_GT_CF(UB_GS(INTENT)|UB_GS(POST_R2)|UB_GS(POST_INTENT), c, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GA_NONE|UB_GC(RENAME_R1)|UB_GC(RENAME_R2)|UB_GC(RENAME_BACK))
+ UB_AFTER(SYNC), UB_AFTER(STAT), UB_AFTER(RAW), UB_AFTER(HOLD),
+ UB_GT_CF(UB_GS(POST_INTENT)|UB_GS(POST_R2), UNLINK_NEW, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GC(RENAME_R1)|UB_GC(RENAME_R2)),
+#undef UB_AFTER
+#define UB_CLEAN(c) UB_GT_CF(UB_GS(REPLACED), c, UB_GO(WRITE), UB_GS_CLEANUP, 0, 0)
+ UB_GT_CF(UB_GS(REPLACED), UNLINK_OLD, UB_GO(WRITE), UB_GS_CLEANUP, UB_GN_R1, 0),
+ UB_GT_CF(UB_GS(REPLACED), ASIDE, UB_GO(WRITE), UB_GS_CLEANUP, UB_GN_R2, 0), UB_CLEAN(SYNC), UB_CLEAN(RAW), UB_CLEAN(STAT), UB_CLEAN(HOLD),
+#undef UB_CLEAN
 
  /* P_CHECK_FAIL: the check sites (before the run's P_PROBE only an op's first check, see step) */
  UB_GT_KF(UB_GS(OPEN),     MEDIAINFO,    UB_GO(PROBE), UB_GS_FAILING, UB_GN_FIRST, UB_GA_NONE),
@@ -133,32 +138,51 @@ static const struct ub_ufs_gram_tr UB_UFS_GRAM_T[] = {
  UB_GT_KF(UB_GS(OPEN) | UB_GS(FROM_OLD), CLOSE_SRC, UB_GO_RD, UB_GS_FAILING, 0, UB_GA_NONE),
  UB_GT_KF(UB_GS(FAILING),  CLOSE_SRC,    UB_GO_RD,     UB_GS_FAILING, 0, UB_GC(READ) | UB_GC(CLOSE_SRC)),
  /* mkdir */
- UB_GT_KF(UB_GS(OPEN),     MKDIR,        UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GA_NONE),   /* first, and after the mkdir */
+ UB_GT_KF(UB_GS(OPEN),     MKDIR,        UB_GO(MKDIR), UB_GS_FAILING, UB_GN_FIRST, UB_GA_NONE),
  /* write before the intent */
  UB_GT_KF(UB_GS(OPEN),     OPEN_NEW,     UB_GO(WRITE), UB_GS_FAILING, UB_GN_FIRST, UB_GA_NONE),
  UB_GT_KF(UB_GS(FAILING),  OPEN_NEW,     UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(OPEN_NEW)),
  UB_GT_KF(UB_GS(OPEN),     OPEN_BACK,    UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
  UB_GT_KF(UB_GS(OPEN),     CLOSE_BACK,   UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
- UB_GT_KF(UB_GS(OPEN) | UB_GS(STAGED), UNLINK_NEW, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_STALE),
- UB_GT_KF(UB_GS(FAILING),  UNLINK_NEW,   UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_UNSTAGE | UB_GC(UNLINK_NEW)),
- UB_GT_KF(UB_GS(STAGED),   OPEN_TO,      UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
- UB_GT_KF(UB_GS(STAGED),   UNLINK_STALE, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
- UB_GT_KF(UB_GS(STAGED),   RAW,          UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_STALE),   /* W3/W3' before */
- UB_GT_KF(UB_GS(STAGED),   STAT,         UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_STALE),   /* W3/W3' after */
- UB_GT_KF(UB_GS(STAGED),   RENAME_R1,    UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_STALE),
- UB_GT_KF(UB_GS(STAGED),   RENAME_R2,    UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),     /* a new target only */
- /* write after the intent (lost() is 10 from here) */
- UB_GT_KF(UB_GS(INTENT),   RENAME_R2,    UB_GO(WRITE), UB_GS_POST_INTENT, 0, 0),           /* W5 before (after RENAME_R1), W6 */
- UB_GT_KF(UB_GS(POST_INTENT), RENAME_R1, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GC(RENAME_R1)),
- UB_GT_KF(UB_GS(POST_R2),  RENAME_R2,    UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R2, UB_GC(RENAME_R2)),
- UB_GT_KF(UB_GS(POST_R2),  RENAME_BACK,  UB_GO(WRITE), UB_GS_POST_INTENT, UB_GN_R1, UB_GC(RENAME_R2)),
- UB_GT_KF(UB_GS(POST_INTENT), RENAME_BACK, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GC(RENAME_BACK)),
- UB_GT_KF(UB_GS(REPLACED), UNLINK_OLD,   UB_GO(WRITE), UB_GS_CLEANUP, 0, 0),
- UB_GT_KF(UB_GS(CLEANUP),  UNLINK_OLD,   UB_GO(WRITE), UB_GS_CLEANUP, 0, UB_GC(UNLINK_OLD)),
+ UB_GT_KF(UB_GS(FAILING), CLOSE_NEW, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(WRITE)|UB_GC(CLOSE_NEW)|UB_GC(HOLD)),
+ UB_GT_KF(UB_GS(FAILING), CLOSE_BACK, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(READ_BACK)|UB_GC(CLOSE_BACK)),
+ UB_GT_KF(UB_GS(FAILING), MKDIR, UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GC(MKDIR)),
+ UB_GT_KF(UB_GS(FAILING), SYNC, UB_GO(WRITE)|UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GC(SYNC)),
+ UB_GT_KF(UB_GS(FAILING), ASIDE, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(ASIDE)),
+ UB_GT_KF(UB_GS(FAILING), STAT, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(STAT)),
+ UB_GT_KF(UB_GS(OPEN)|UB_GS(STAGED), STAT, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GA_NONE),
+ UB_GT_KF(UB_GS(OPEN), RAW, UB_GO(WRITE), UB_GS_FAILING, UB_GN_MODE_V, UB_GA_NONE),
+ UB_GT_KF(UB_GS(FAILING), OPEN_BACK, UB_GO(WRITE), UB_GS_FAILING, 0, UB_GC(OPEN_BACK)),
+ UB_GT_KF(UB_GS(OPEN), SYNC, UB_GO(WRITE)|UB_GO(MKDIR), UB_GS_FAILING, 0, UB_GA_NONE),
+/* Between changes only the continuity brackets for Stat and Sync may fail.
+ * An operation that fails owes the check for exactly that call. */
+#define UB_POST(c) UB_GT_KF(UB_GS(POST_INTENT)|UB_GS(POST_R2), c, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GC(c))
+ UB_POST(RENAME_R1), UB_POST(RENAME_R2), UB_POST(RENAME_BACK), UB_POST(UNLINK_NEW),
+#undef UB_POST
+#define UB_BRACKET(c) UB_GT_KF(UB_GS(INTENT)|UB_GS(POST_R2)|UB_GS(POST_INTENT), c, UB_GO(WRITE), UB_GS_POST_INTENT, 0, UB_GA_NONE|UB_GC(c)|UB_GC(RENAME_R1)|UB_GC(RENAME_R2)|UB_GC(RENAME_BACK))
+ UB_BRACKET(SYNC), UB_BRACKET(STAT),
+#undef UB_BRACKET
+ UB_GT_KF(UB_GS(REPLACED), SYNC, UB_GO(WRITE), UB_GS_CLEANUP, 0, 0),
+ UB_GT_KF(UB_GS(REPLACED), STAT, UB_GO(WRITE), UB_GS_CLEANUP, 0, 0),
+#define UB_FINISH(c) UB_GT_KF(UB_GS(CLEANUP), c, UB_GO(WRITE), UB_GS_CLEANUP, 0, UB_GC(c))
+ UB_FINISH(UNLINK_OLD), UB_FINISH(ASIDE), UB_FINISH(SYNC), UB_FINISH(STAT),
+#undef UB_FINISH
+ /* list (a user folder): the handle is closed before any failure is recorded */
+ UB_GT_KF(UB_GS(OPEN),     OPENDIR,      UB_GO(LIST),  UB_GS_FAILING, UB_GN_FIRST, UB_GA_NONE),     /* L-K1 first */
+ UB_GT_CF(UB_GS(OPEN),     OPENDIR,      UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-C1 a folder that is there */
+ UB_GT_CF(UB_GS(OPEN),     READDIR,      UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-C2 */
+ UB_GT_CF(UB_GS(OPEN),     CLOSEDIR,     UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-C3 */
+ UB_GT_CF(UB_GS(FAILING),  CLOSEDIR,     UB_GO(LIST),  UB_GS_FAILING, 0, UB_GC(READDIR)),           /* L-C4 */
+ UB_GT_KF(UB_GS(OPEN),     CLOSEDIR,     UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-K2 after the handle */
+ UB_GT_KF(UB_GS(FAILING),  CLOSEDIR,     UB_GO(LIST),  UB_GS_FAILING, 0, UB_GC(READDIR) | UB_GC(CLOSEDIR)),   /* L-K3 op_end */
+ UB_GT_CF(UB_GS(OPEN),     STAT,         UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-C5 */
+ UB_GT_KF(UB_GS(OPEN),     STAT,         UB_GO(LIST),  UB_GS_FAILING, 0, UB_GA_NONE),               /* L-K4 the Stat brackets */
+ UB_GT_KF(UB_GS(FAILING),  STAT,         UB_GO(LIST),  UB_GS_FAILING, 0, UB_GC(STAT) | UB_GC(OPENDIR)),       /* L-K5 op_end */
 };
 /* P_END: from (state mask), opcodes, class, needs (PROBED, CHECKED: a check failed in this op,
  * UNCHECKED: none failed, UB_GE_R1, UB_GE_R2: the intent was RENAME_R1, RENAME_R2; AUX: aux =
  * CLEANUP_UNVERIFIED; else aux 0). */
+#define UB_GE_CLEAN 64u
 #define UB_GE_PROBED  1u
 #define UB_GE_CHECKED 2u
 #define UB_GE_R1      4u
@@ -167,10 +191,10 @@ static const struct ub_ufs_gram_tr UB_UFS_GRAM_T[] = {
 #define UB_GE_UNCHECKED 32u   /* no check failed in this op (a failed check before the intent ends 13) */
 struct ub_ufs_gram_end { uint16_t from; uint8_t opcs, cls, needs; };
 static const struct ub_ufs_gram_end UB_UFS_GRAM_END[] = {
- {UB_GS(OPEN),        UB_GO(PROBE) | UB_GO_RD | UB_GO(MKDIR), UB_UFS_DONE,       UB_GE_PROBED},
+ {UB_GS(OPEN),        UB_GO(PROBE) | UB_GO_RD | UB_GO(MKDIR) | UB_GO(LIST), UB_UFS_DONE, UB_GE_PROBED},
  {UB_GS(OPEN),        UB_GO_RD,                 UB_UFS_ABSENT,     UB_GE_PROBED},
  {UB_GS(OPEN),        UB_GO_RD,                 UB_UFS_TOO_LARGE,  UB_GE_PROBED},
- {UB_GS(OPEN),        UB_GO_RD,                 UB_UFS_FAILED,     UB_GE_PROBED},
+ {UB_GS(OPEN),        UB_GO_RD | UB_GO(LIST),   UB_UFS_FAILED,     UB_GE_PROBED}, /* list: the listing not kept in RAM */
  {UB_GS(OPEN),        UB_GO(MKDIR),             UB_UFS_FAILED,     UB_GE_PROBED}, /* mkdir's confirmation found no folder,
                                                                                     * or the views disagree (no call failed) */
  {UB_GS(OPEN),        UB_GO(WRITE),             UB_UFS_USAGE,      0},            /* before its first check */
@@ -179,12 +203,11 @@ static const struct ub_ufs_gram_end UB_UFS_GRAM_END[] = {
  {UB_GS(FROM_OLD),    UB_GO(LOAD),              UB_UFS_DONE,       0},
  {UB_GS(FROM_OLD),    UB_GO(LOAD),              UB_UFS_TOO_LARGE,  0},
  {UB_GS(FROM_OLD),    UB_GO(LOAD),              UB_UFS_FAILED,     0},
- {UB_GS(STAGED),      UB_GO(WRITE),             UB_UFS_FAILED,     0},
  {UB_GS(FAILING),     UB_GO_ALL,                UB_UFS_FAILED,     UB_GE_UNCHECKED},
  {UB_GS(FAILING),     UB_GO_ALL,                UB_UFS_CONTINUITY, UB_GE_CHECKED},
- {UB_GS(POST_R2),     UB_GO(WRITE),             UB_UFS_UNKNOWN,    UB_GE_R2},     /* a new target: no rollback */
- {UB_GS(POST_R2),     UB_GO(WRITE),             UB_UFS_RESTORED,   UB_GE_R1},
- {UB_GS(POST_INTENT), UB_GO(WRITE),             UB_UFS_UNKNOWN,    0},
+ {UB_GS(POST_R2)|UB_GS(POST_INTENT), UB_GO(WRITE), UB_UFS_UNKNOWN, 0},
+ {UB_GS(POST_R2)|UB_GS(POST_INTENT), UB_GO(WRITE), UB_UFS_RESTORED, UB_GE_R1|UB_GE_CLEAN|UB_GE_UNCHECKED},
+ {UB_GS(POST_R2), UB_GO(WRITE), UB_UFS_FAILED, UB_GE_R2|UB_GE_CLEAN|UB_GE_UNCHECKED},
  {UB_GS(REPLACED),    UB_GO(WRITE),             UB_UFS_DONE,       0},
  {UB_GS(CLEANUP),     UB_GO(WRITE),             UB_UFS_DONE,       UB_GE_AUX},
 };
@@ -196,7 +219,7 @@ struct ub_ufs_gram_ctx {
  uint32_t pinned_lba, pinned_digest;
  uint64_t disk_sectors;
 };
-struct ub_ufs_gram_op { uint8_t state, cls, cleanup, checked, intent_call, nrec, last_phase, closed_before_gap, from_old, last_fail_call, probed; uint32_t failed_calls; };
+struct ub_ufs_gram_op { uint8_t state, cls, cleanup, checked, intent_call, nrec, last_phase, closed_before_gap, from_old, last_fail_call, probed, clean; uint32_t failed_calls; };
 struct ub_ufs_gram {
  struct ub_ufs_gram_ctx c;
  uint32_t token;
@@ -217,10 +240,10 @@ static inline void ub_ufs_gram_gap(struct ub_ufs_gram *g) {
  g->gap = 1;
  for (unsigned i = 0; i < UB_UFS_OPS_MAX; i++) g->op[i].closed_before_gap = g->op[i].state == UB_GS_ENDED;
 }
-static inline int ub_ufs_gram_known_fs(int32_t fs) { return fs == UB_UFS_FS_FAT32; }
 /* Does the run stop after op i, ended with class cls and aux? (the tool's dispatcher rule) */
 static inline int ub_ufs_gram_stops(const struct ub_ufs_gram_ctx *c, unsigned i, uint8_t cls, uint8_t cleanup) {
  if (cls == UB_UFS_UNKNOWN || cls == UB_UFS_CONTINUITY || cls == UB_UFS_RESTORED) return 1;
+ if (ub_ufs_op_writes(c->opc[i]) && cls != UB_UFS_DONE) return 1;
  if (cleanup) return 1;                                             /* W6: the run ends after the replacement */
  if (c->stop[i] && cls != UB_UFS_DONE) return 1;
  return 0;
@@ -251,7 +274,7 @@ static inline int ub_ufs_gram_step(struct ub_ufs_gram *g, const struct ub_ufs_re
      r->phase < UB_UFS_P_BEGIN || r->phase > UB_UFS_P_VOLUME || r->call >= UB_UFS_C_COUNT) goto bad;
  o = &g->op[r->op];
  opc = c->opc[r->op];
- if (opc < UB_UFS_OP_PROBE || opc > UB_UFS_OP_MKDIR) goto bad;
+ if (opc < UB_UFS_OP_PROBE || opc > UB_UFS_OP_LIST) goto bad;
  if (o->nrec >= UB_UFS_RECORDS_PER_OP) goto bad;                    /* caps before any change */
  if (r->phase == UB_UFS_P_BEGIN) {
   if (g->in_op || g->check_failed || r->op != g->next_op || r->call != UB_UFS_C_NONE || r->rc != 0 || r->aux != opc) goto bad;
@@ -288,6 +311,8 @@ static inline int ub_ufs_gram_step(struct ub_ufs_gram *g, const struct ub_ufs_re
    if ((e->needs & UB_GE_UNCHECKED) && o->checked) continue;
    if ((e->needs & UB_GE_R1) && o->intent_call != UB_UFS_C_RENAME_R1) continue;
    if ((e->needs & UB_GE_R2) && o->intent_call != UB_UFS_C_RENAME_R2) continue;
+   if ((e->needs & UB_GE_CLEAN) && !o->clean) continue;
+   if (o->clean && !o->checked && e->cls==UB_UFS_UNKNOWN) continue;
    if (((e->needs & UB_GE_AUX) != 0) != (cleanup != 0)) continue;
    ok = 1;
   }
@@ -298,12 +323,23 @@ static inline int ub_ufs_gram_step(struct ub_ufs_gram *g, const struct ub_ufs_re
  }
  default: break;
  }
+ /* A refusal already includes its passing bracket. An ambiguous call
+  * can only owe its own post-check. A refused reverse leaves the pair
+  * untouched, so the only remaining work is checking its names. */
+ if (o->last_fail_call>=UB_UFS_C_RENAME_R1 && o->last_fail_call<=UB_UFS_C_RENAME_BACK) {
+  if (!o->clean && (r->phase!=UB_UFS_P_CHECK_FAIL || r->call!=o->last_fail_call)) goto bad;
+  if (o->clean && r->call==o->last_fail_call) goto bad;
+  if (o->clean && o->last_fail_call==UB_UFS_C_RENAME_BACK &&
+      r->call!=UB_UFS_C_STAT && r->call!=UB_UFS_C_RAW) goto bad;
+ }
  if (r->rc && r->phase != UB_UFS_P_CALL_FAIL) goto bad;
  if (r->phase == UB_UFS_P_CHECK_FAIL) {
   if (r->aux < UB_UFS_MM_DISKS || r->aux > UB_UFS_MM_RAW) goto bad;
   if (!g->probe_seen && r->call != UB_UFS_GRAM_FIRST_CHECK[opc]) goto bad;   /* the run's first check */
  } else if (r->phase == UB_UFS_P_CALL_FAIL) {
-  if (r->rc != -1 || r->aux || (o->failed_calls & (1u << r->call))) goto bad;       /* each call of the op once */
+  if (r->aux && (r->aux != 1 || r->call < UB_UFS_C_RENAME_R1 || r->call > UB_UFS_C_RENAME_BACK)) goto bad;
+  if (r->call == UB_UFS_C_RENAME_BACK && !o->clean) goto bad;
+  if (r->rc != -1 || (o->failed_calls & (1u << r->call))) goto bad;       /* each call of the op once */
  } else if (r->phase == UB_UFS_P_STAGED) {
   if (r->aux > UB_UFS_FILE_MAX) goto bad;                            /* W1a bounds the source */
  } else if (r->aux) goto bad;
@@ -320,7 +356,7 @@ static inline int ub_ufs_gram_step(struct ub_ufs_gram *g, const struct ub_ufs_re
   to = t->to; ok = 1;
  }
  if (!ok) goto bad;
- if (r->phase == UB_UFS_P_CALL_FAIL) { o->failed_calls |= 1u << r->call; o->last_fail_call = r->call; }
+ if (r->phase == UB_UFS_P_CALL_FAIL) { o->clean = (uint8_t)r->aux; o->failed_calls |= 1u << r->call; o->last_fail_call = r->call; }
  if (r->phase == UB_UFS_P_CHECK_FAIL) {
   o->checked = 1; g->check_failed = 1;
   if (!g->probe_seen) { if (!g->first_mm) g->first_mm = (uint8_t)r->aux; }

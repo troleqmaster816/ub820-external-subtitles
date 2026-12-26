@@ -157,7 +157,7 @@ static int srt_case_run(const struct srt_case *c, char *why, size_t wn) {
  return bad;
 }
 
-/* raw files: earlier recogniser probes and the long-line cases of the recogniser */
+/* raw files: format recognition and long-line cases */
 static const uint8_t srt_f1[] = "00:00:01,1=> West\n00:00:01,2=East\n00:00:03,1=Next\n";
 static uint8_t srt_f2[2 + 2 * (9 + 83 + 1)], srt_f2r[2 + 2 * 400], srt_u32le[4 + 4 * 64], srt_u32be[4 + 4 * 64];
 static uint32_t srt_f2r_n, srt_u32_n, srt_t44b_n;
@@ -185,7 +185,7 @@ static void srt_cases_raw(void) {
   srt_u32be[n] = 0; srt_u32be[n + 1] = 0; srt_u32be[n + 2] = (uint8_t)(c >> 8); srt_u32be[n + 3] = (uint8_t)c;
  }
  srt_u32_n = n;
- n = 0; srt_t44b[n++] = 0xFF; srt_t44b[n++] = 0xFE;   /* gate T44b's shape: UTF-16LE SRT, then one odd byte (a lone
+ n = 0; srt_t44b[n++] = 0xFF; srt_t44b[n++] = 0xFE;   /* UTF-16LE SRT, then one odd byte (a lone
                                                      * U+FFFD after the last blank) */
  for (i = 0; t44b[i]; i++) { srt_t44b[n++] = (uint8_t)t44b[i]; srt_t44b[n++] = 0; }
  srt_t44b[n++] = 'A';
@@ -199,29 +199,29 @@ static const struct srt_case srt_cases[] = {
  {SYM("srt_dialogue_frac_arrow", "VTGT", 0), 1, 1, {{1000, 0, "1.2.3", 0}}, 0, 1, 0, 0, 0},
  {SYM("srt_dialogue_time", "VTDT", 0), 1, 1, {{1000, 0, "1.2.3", 0}}, 0, 1, 0, 0, 0},
  {SYM("srt_dialogue_hms", "VTHT", 0), 1, 1, {{1000, 0, "1.2.3", 0}}, 0, 1, 0, 0, 0},
- /* a broken timing line with no blank line before it is the cue's text (D-GLUE), counted */
+ /* a broken timing line with no blank line before it is the cue's text, counted */
  {SYM("srt_glue_numbered", "VTNAT", 0), 1, 1, {{1000, 0, "1.2.3.4", 0}}, 0, 1, 0, 0, 0},
  {SYM("srt_glue_endash", "VTNET", 0), 1, 1, {{1000, 0, "1.2.3.4", 0}}, 0, 1, 0, 0, 0},
- /* after a blank line, or first in the file, it loses its cue, counted (D5) */
+ /* after a blank line, or first in the file, it loses its cue, counted */
  {SYM("srt_broken_after_blank", "VTBNAT", 0), 1, 1, {{1000, 0, "1", 0}}, 1, 1, 0, 0, 0},
  {SYM("srt_broken_first", "NATBVT", 0), 1, 1, {{9000, 0, "5", 0}}, 1, 1, 0, 0, 0},
  {SYM("srt_title_then_broken", "TATBVT", 0), 1, 1, {{9000, 0, "5", 0}}, 1, 1, 0, 0, 0},
- /* text in no cue (R-ORPH-T, ABI 1.7): a block with a timing-shaped line was a cue (skipped); any other block
+ /* text in no cue (ABI 1.7): a block with a timing-shaped line was a cue (skipped); any other block
     is counted apart (orphan, no loss shown): a trailing note, numbers written "1.", a part marker; a lone
     number is neither */
  {SYM("srt_orphan_counted", "VTBT", 0), 1, 1, {{1000, 0, "1", 0}}, 0, 0, 0, 0, 1},
  {SYM("srt_orphan_dot_numbers", "VTBOVT", 0), 1, 2, {{1000, 0, "1", 0}, {9000, 0, "5", 0}}, 0, 0, 0, 0, 1},
  {SYM("srt_orphan_marker", "VTBTBVT", 0), 1, 2, {{1000, 0, "1", 0}, {11000, 0, "6", 0}}, 0, 0, 0, 0, 1},
  {SYM("srt_orphan_two_blocks", "VTBTBT", 0), 1, 1, {{1000, 0, "1", 0}}, 0, 0, 0, 0, 2},
- {SYM("srt_orphan_then_broken", "VTBTAT", 0), 1, 1, {{1000, 0, "1", 0}}, 1, 1, 0, 0, 0},   /* G3: line 2 of the block */
+ {SYM("srt_orphan_then_broken", "VTBTAT", 0), 1, 1, {{1000, 0, "1", 0}}, 1, 1, 0, 0, 0},   /* line 2 of the block */
  {SYM("srt_orphan_broken_then_plain", "VTBATBT", 0), 1, 1, {{1000, 0, "1", 0}}, 1, 1, 0, 0, 1},
  {SYM("srt_orphan_number_in_block", "VTBTNAT", 0), 1, 1, {{1000, 0, "1", 0}}, 1, 1, 0, 0, 0},
  {SYM("srt_orphan_then_numbered", "VTBTNVT", 0), 1, 2, {{1000, 0, "1", 0}, {11000, 5, "6", 0}}, 0, 0, 0, 0, 1},
  {SYM("srt_orphan_numbers_only", "VTBNBVT", 0), 1, 2, {{1000, 0, "1", 0}, {11000, 0, "6", 0}}, 0, 0, 0, 0, 0},
- /* a blank line between a timing line and its first text does not end the cue (R1) */
+ /* a blank line between a timing line and its first text does not end the cue */
  {SYM("srt_empty_attach", "VBT", 0), 1, 1, {{1000, 0, "2", 0}}, 0, 0, 0, 0, 0},
- {SYM("srt_empty_numeric", "VBNT", 0), 1, 1, {{1000, 0, "2.3", 0}}, 0, 0, 0, 0, 0},      /* a cut line */
- {SYM("srt_empty_broken", "VBAT", 0), 1, 1, {{1000, 0, "2.3", 0}}, 0, 1, 0, 0, 0},       /* D-R1 */
+ {SYM("srt_empty_numeric", "VBNT", 0), 1, 1, {{1000, 0, "2.3", 0}}, 0, 0, 0, 0, 0},      /* a number without a following timing line stays in the cue */
+ {SYM("srt_empty_broken", "VBAT", 0), 1, 1, {{1000, 0, "2.3", 0}}, 0, 1, 0, 0, 0},       /* malformed timing counts as text here */
  /* U+FEFF: a marker-only record is no line; at a line start it is dropped */
  {SYM("srt_feff_only_line", "VTUT", 0), 1, 1, {{1000, 0, "1.3", 0}}, 0, 0, 0, 0, 0},
  {SYM("srt_feff_number", "VTNVT", 5), 1, 2, {{1000, 0, "1", 0}, {7000, 3, "4", 0}}, 0, 0, 0, 0, 0},
@@ -236,7 +236,7 @@ static const struct srt_case srt_cases[] = {
  {SYM("srt_variants_same_crlf", "VTNAT", 1), 1, 1, {{1000, 0, "1.2.3.4", 0}}, 0, 1, 0, 0, 0},
  {SYM("srt_variants_same_cr", "VTNAT", 2), 1, 1, {{1000, 0, "1.2.3.4", 0}}, 0, 1, 0, 0, 0},
  {SYM("srt_variants_same_u16", "VTNAT", 3), 1, 1, {{1000, 0, "1.2.3.4", 0}}, 0, 1, 0, 0, 0},
- /* the recogniser: valid lines only, no expansion, a long line's start (O2),
+ /* the recogniser: valid lines only, no expansion, a long line's start,
     U+FEFF at a line start dropped; ':' ms SRT with a broken first timing line stays TMPlayer */
  {SYM("sniff_tmp_arrow", "QPP", 0), 2, -1, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0},
  {SYM("sniff_tmp_wide_u16", "YT", 3), 2, -1, {{0, 0, 0, 0}}, 0, 0, 0, 0, 0},

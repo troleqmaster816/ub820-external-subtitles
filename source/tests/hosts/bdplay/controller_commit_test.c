@@ -16,13 +16,13 @@
  *        waiting: STALE, its lookup an orphan dropped, the newer one's own answer used), G4 (the playback's end:
  *        ABORTED), G5 (its deadline passed: TIMEOUT, the file shown stays), G6 (a natural Open's job no longer claimed:
  *        dropped, nothing started)
- *   T1-T4 the ending's evidence (5.4; the hook's one budget UB_LIFE_QUIESCE_WAIT_MS): T1 a fact held at engage (BUSY)
+ *   T1-T4 the ending's evidence (the hook's one budget UB_LIFE_QUIESCE_WAIT_MS): T1 a fact held at engage (BUSY)
  *        when the playback ends: the hook waits, and returns as soon as engage admits it (ub_life_admitted wakes it),
  *        in the nested Close (C2) when stock calls it, E3 then not waiting; else in E3. T2 an open user COMMIT (admitted,
  *        no receipt) does not hold the ending; engage down or BUSY: the hook returns at the budget, "not admitted", and
  *        the fact stays queued and goes when engage answers (T4's last clause). T3 SessionEnd(1) with an admitted COMMIT:
  *        its receipt settles dispsrv's ticket later. T4 a fact refused: the hook returns at once, "refused".
- *   The fixes: S-B1 a sync save waiting behind a held stage when another disc's playback begins: sent for its
+ *   Cross-disc and timeout cases: S-B1 a sync save waiting behind a held stage when another disc's playback begins: sent for its
  *        own disc, and the first disc's unstaged On/Off staged for that disc; S-B3b a fact refused before the ending:
  *        "refused"; S-B3c SessionEnd(1) admitted, engage restarted, SessionEnd(0) of the same playback waits for the
  *        facts staged again; S-M2a a SAVED receipt readable only after the 25 s: UNKNOWN; S-M2b a save never sent by its
@@ -30,7 +30,7 @@
  *        choice waiting for engage
  *   INT-M1 E1 lands between the controller's last life sample and a request (the test holds
  *        the controller; SessionEnd runs on its own thread; ENDING awaited by a predicate): a sync COMMIT, GREEN's COMMIT
- *        and a SET_ENCODING are refused STALE before any effect (no COMMIT, GREEN or ENC fact at engage; the preview
+ *        and a SET_ENCODING are refused before any effect (no COMMIT, GREEN or ENC fact at engage; the preview
  *        reverted by the settle); a COMMIT admitted before E1 keeps its two-hop receipt
  * Time is real; every wait is a predicate with a bound. */
 #define _GNU_SOURCE
@@ -53,7 +53,7 @@ static uint64_t ms_now(void){uint64_t n=0;(void)ub_payload_now_ms(&n);return n;}
 static uint32_t clock_v=1;static unsigned char loaded_v;
 static const char DISC[]="0123456789abcdef0123456789abcdef";
 static void engage_born(void){bus_write_engage_lock(getpid());}
-/* the ending's exit line (lifecycle.c E3), as the log primitive appends it */
+/* the ending's exit line (life_record.c E3), as the log primitive appends it */
 extern void (*ub_log_test_stall)(const char *bytes,size_t len);
 static char exit_line[200];static volatile int e3_waits,c2_waits;
 static void exit_seen(const char *b,size_t n){
@@ -275,7 +275,7 @@ static void g6(void){
 }
 /* ---- T1-T4: the ending's evidence ---- */
 static int close_nested;static uint64_t close_back;
-static int stock_session_end(int notify){   /* stock's SessionEnd (8 B1): Close nested while loaded */
+static int stock_session_end(int notify){   /* stock's SessionEnd: Close nested while loaded */
  (void)notify;
  if(close_nested){(void)ub_hook_close();close_back=ms_now();}
  return 0;
@@ -302,7 +302,7 @@ static void t_cases(void){
  ef_mode(&ef->stage_mode,EF_OK);CHECK(wait_until(end_returned,UB_LIFE_QUIESCE_WAIT_MS));end_join();
  CHECK(end_ms>=100&&end_ms<UB_LIFE_QUIESCE_WAIT_MS&&stages()==s0+2&&strstr(exit_line,"facts admitted)"));
  ef_lock();CHECK(ef->stage_urgency[(ef->stages-1)%EF_LOG]==UB_STORE_NOW&&ef->stage_log[(ef->stages-1)%EF_LOG].display==1);ef_unlock();   /* the
-                                                                    * fact held at the ending went NOW (5.4: LATER becomes NOW) */
+                                                                    * fact held at the ending went NOW (LATER becomes NOW) */
  (void)t0;stop();
  /* T1 in C2: the nested Close waits, E3 then does not */
  CASE("T1 C2");
@@ -364,7 +364,7 @@ static void t_cases(void){
  stop();
  ub_log_test_stall=0;ub_original_session_end=0;
 }
-/* ---- the fixes ---- */
+/* ---- cross-disc saves, deadlines and encoding slots ---- */
 static const char DISC_B[]="fedcba9876543210fedcba9876543210";
 static int commit_disc_is(const char *disc){int r;ef_lock();r=ef->commits&&!strcmp(ef->commit_last.disc_id,disc)&&ef->commit_last.sync_ms==1500&&
  !strcmp(ef->commit_last.file,"/mnt/usb/sub/a.srt");ef_unlock();return r;}
@@ -376,9 +376,9 @@ static int staged_for(const char *disc,uint32_t bit,int display){
  ef_unlock();return found&&!bad;
 }
 static int b1_done(void){return commit_disc_is(DISC)&&staged_for(DISC,UB_SUBMEM_DISPLAY,1);}
-static void sol_fixes(void){
+static void cross_disc_and_timeout_cases(void){
  uint64_t now;
- /* S-B1 */
+ /* Keep the held save tied to its original disc. */
  CASE("S-B1 another disc");
  ub_original_session_end=0;
  start();open_natural("/mnt/usb/sub/a.srt");
@@ -458,7 +458,7 @@ static void sol_fixes(void){
   ub_test_ctl_unlock();}
  stop();
 }
-/* ---- INT-M1: E1 between the controller's last life sample and a request (5.4 item 5) ----
+/* ---- INT-M1: E1 between the controller's last life sample and a request ----
  * The window: the test holds the controller (its thread waits at test_ctl_mu between two turns; its last life sample
  * saw the playback ACTIVE), SessionEnd(1) runs on a thread of its own and is held inside stock's SessionEnd (E2,
  * after E1 published ENDING under life_lock; E1's post only marks the controller's eventfd) until the test lets it go:
@@ -525,13 +525,13 @@ static void int_m1(void){
  {struct ub_sub_req r=edit_req(UB_SUB_EDIT_COMMIT,UB_LIVE_SYNC,1500);rc=held(&r);}
  phase=(int)bd.brightness.phase;
  window_close();
- CHECK(rc==UB_SUB_E_PLAYBACK&&phase==UB_SUB_PHASE_PREVIEW&&!strcmp(st.message,"Playback ended"));   /* C.16: the client's end; the settle below reverts */
+ CHECK(rc==UB_SUB_E_PLAYBACK&&phase==UB_SUB_PHASE_PREVIEW&&!strcmp(st.message,"Playback ended"));   /* the controller reverts the preview on settlement */
  CHECK(wait_until(end_returned,UB_LIFE_QUIESCE_WAIT_MS+1000));end_join();
  CHECK(wait_until(edit_ended,3000));   /* the settle ended the preview */
  ub_test_ctl_lock();d=sync_now();ub_test_ctl_unlock();CHECK(d==base);
  CHECK(wait_until(quiet,3000));CHECK(ef_count(&ef->commits)==c0&&!sync_staged(1500));
  stop();
- /* the opposite order: the COMMIT admitted first keeps its two-hop receipt across the ending (5.4 item 5) */
+ /* the opposite order: the COMMIT admitted first keeps its two-hop receipt across the ending */
  CASE("INT-M1 the sync COMMIT before E1");
  start();open_natural("/mnt/usb/sub/a.srt");
  CHECK(edit_p(UB_SUB_EDIT_BEGIN,UB_LIVE_SYNC,0)==UB_OK&&edit_p(UB_SUB_EDIT_PREVIEW,UB_LIVE_SYNC,1600)==UB_OK);
@@ -544,7 +544,7 @@ static void int_m1(void){
  CHECK(wait_until(engage_holds_commit,3000));CHECK(!edit_ended());
  ef_settle(UB_STORE_SAVED,UB_STORE_W_NONE,5);CHECK(wait_until(edit_ended,3000));CHECK(saved_is(UB_SYNC_SAVE_SAVED,UB_STORE_W_NONE,5,1600));
  stop();
- /* GREEN's COMMIT after E1: its admission point (brightness_available, with ctl_live) refuses it; no GREEN to engage */
+ /* GREEN's COMMIT after E1: ctl_admit refuses it for the ended playback; no GREEN to engage */
  CASE("INT-M1 E1 before GREEN's COMMIT");
  start();open_natural("/mnt/usb/sub/a.srt");
  CHECK(edit_p(UB_SUB_EDIT_BEGIN,UB_LIVE_BRIGHTNESS,0)==UB_OK&&edit_p(UB_SUB_EDIT_PREVIEW,UB_LIVE_BRIGHTNESS,40)==UB_OK);
@@ -553,7 +553,7 @@ static void int_m1(void){
  {struct ub_sub_req r=edit_req(UB_SUB_EDIT_COMMIT,UB_LIVE_BRIGHTNESS,40);rc=held(&r);}
  want=bd.green.want;phase=(int)bd.brightness.phase;
  window_close();
- CHECK(rc==UB_SUB_E_PLAYBACK&&!want&&phase==UB_SUB_PHASE_PREVIEW);   /* C.16: !ctl_live() first; the settle below reverts */
+ CHECK(rc==UB_SUB_E_PLAYBACK&&!want&&phase==UB_SUB_PHASE_PREVIEW);   /* the playback check precedes the preview rollback */
  CHECK(wait_until(end_returned,UB_LIFE_QUIESCE_WAIT_MS+1000));end_join();
  CHECK(wait_until(edit_ended,3000)&&ef_count(&ef->greens)==c0);
  stop();
@@ -583,13 +583,13 @@ int main(void){
  CHECK(mkdtemp(dir)!=0);
  snprintf(play_path,sizeof play_path,"%s/play",dir);snprintf(lock_path,sizeof lock_path,"%s/lock",dir);
  bus_test_setup();
- r5a();r5b();r5c();h1_no_disc();e1();g6();t_cases();sol_fixes();int_m1();
+ r5a();r5b();r5c();h1_no_disc();e1();g6();t_cases();cross_disc_and_timeout_cases();int_m1();
  CASE("X2");CHECK(!bus_defects);
  unlink(play_path);unlink(lock_path);rmdir(dir);
  return bus_test_end("controller_commit_test","R5 (merged stages, one in flight, the sync COMMIT in two hops: SAVED, APPLIED_ONLY, NOT_SAVED, "
                      "REFUSED, P3's 25 s UNKNOWN, a save while one is open staged, SUPERSEDED; LOST: the facts again), H1 without a disc, "
                      "E1 (the stored encoding to TEXT's start, NOT_CURRENT used, none Auto), CP_ENC G1-G6, T1-T4 (the ending waits for engage's "
                      "admission once, in C2 or E3; an open COMMIT does not hold it; BUSY and engage down: the budget, the fact kept and "
-                     "delivered later; SessionEnd(1) keeps the COMMIT's receipt; refused at once), the fixes S-B1, S-B3b, S-B3c, S-M2a, S-M2b, S-M3, "
+                     "delivered later; SessionEnd(1) keeps the COMMIT's receipt; refused at once), cross-disc and timeout cases S-B1, S-B3b, S-B3c, S-M2a, S-M2b, S-M3, "
                      "S-M4, INT-M1 (nothing admitted for a playback after its E1; a COMMIT admitted before it keeps its receipt)");
 }

@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
  {
   /* Cue at 00:21:46.21 of the capture: text level 217 (the player's brightness),
    * Normal size, font_percent 122. Baselines 119 and 187 are measured from the capture;
-   * their derivation from size/position/bottom_align is open item G2 of the spec. */
+   * use them directly here to test drawing independently of layout. */
   static const char l1[] = "To moja pierwsza kradzie\xC5\xBC.", l2[] = "Nie psuj mi debiutu.";
   const struct st_classic_line lines[2] = {{(const uint8_t *)l1, sizeof l1 - 1, 119, 0}, {(const uint8_t *)l2, sizeof l2 - 1, 187, 0}};
   uint32_t *px = calloc((size_t)ST_CLASSIC_WINDOW_W * ST_CLASSIC_WINDOW_H, 4);
@@ -142,7 +142,7 @@ int main(int argc, char **argv) {
     free(scr);
    }
   }
-  {  /* Classic budget proxy (qemu-arm; the device numbers come from probes/ubsubtext_bench):
+  {  /* Classic rendering time under qemu-arm on this host, using
       * the 2-line golden cue, layout + draw, cold (empty cache) and cached */
    static const struct st_classic_attrs a = {0, -15, 0, 122, 1};
    static const char cue[] = "To moja pierwsza kradzie\xC5\xBC.\nNie psuj mi debiutu.";

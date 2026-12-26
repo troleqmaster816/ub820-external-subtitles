@@ -1,7 +1,7 @@
-/* Test helper for every test that includes hosts/bdplay/backend.c: the attachment its listing requests
+/* Test attachment for the subtitle controller. Listing requests
  * check: a sysfs root with exactly one sd disk (ub_picker_root), the
  * store's lock file (UB_UFS_LOCK_PATH, in the job's private /tmp) and the vendor's mount (the fake
- * UFS_GetMediaInfo answers picker_media_rc: 0 mounted, else not). Include after backend.c; call
+ * UFS_GetMediaInfo answers picker_media_rc: 0 mounted, else not). Include after bdplay_units.h and call
  * picker_world() before the first listing. */
 #ifndef UB_TEST_PICKER_WORLD_H
 #define UB_TEST_PICKER_WORLD_H
@@ -13,6 +13,10 @@
 
 static int picker_media_rc;
 static unsigned picker_media_calls;
+/* the audio listing's size question: none here (a test that lists audio defines UB_PICKER_OWN_UFS_STAT and its own) */
+#ifndef UB_PICKER_OWN_UFS_STAT
+int UFS_Stat(const char *path,void *out){(void)path;(void)out;return -1;}
+#endif
 int UFS_GetMediaInfo(const char *path,void *out){(void)path;(void)out;__atomic_add_fetch(&picker_media_calls,1,__ATOMIC_RELAXED);return picker_media_rc;}
 static char picker_root[64];
 /* the one disk sda of host host_no (a re-plug gives another host number) */

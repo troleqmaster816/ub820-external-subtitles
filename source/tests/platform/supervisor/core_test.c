@@ -1,4 +1,5 @@
-/* Host test of the supervisor (platform/): config, process tracking, hash gate, circuit breaker.
+/* Host test of the supervisor (platform/): config, process tracking, hash gate, circuit breaker,
+ * the firmware check and the gate's refusal evidence (F1-F3, F2b).
  * Fake modules run against forked children named "fake_ui", whose
  * /proc/<pid>/exe is this test binary. Built by tests/run_tests.py. */
 #define _GNU_SOURCE
@@ -80,7 +81,7 @@ static struct ub_module clockm={"clock","test",1,0,0,clock_parts,1,0,0,0,0,0};
  * helper run): refused once, before any stop and before prepare. */
 #define SITE 0x13000000u
 static const unsigned char stock_site[4]={0x2d,0xe9,0xf0,0x41},hooked_site[4]={0xdf,0xf8,0x00,0xf0};
-static const struct ub_hook_spec site_hook={SITE,4,"r","o",stock_site,stock_site,0};
+static const struct ub_hook_spec site_hook={SITE,4,"r","o",stock_site,stock_site,0,0};
 static const struct ub_payload_variant site_variant={.firmware="1.82",.sha256=self_sha,.hooks=&site_hook,.hook_count=1};
 static const struct ub_payload site_payload={.process="fake_hooked",.sha256=self_sha,.variants=&site_variant,.variant_count=1};
 static int site_prepares;
@@ -120,7 +121,10 @@ static struct ub_part batch_parts[]={
  {"b1","fake_batch",self_sha,&batch_payload[1],0,0,0,{0},0,0,0},
  {"b2","fake_batch",self_sha,&batch_payload[2],0,late_prepare,0,{0},0,0,0}};
 static struct ub_module batchm={"batch","test",1,0,0,batch_parts,3,0,0,0,0,0};
-struct ub_module *const ub_modules[]={&logm,&ext,&plain,&off,&clockm,&sitem,&premainm,&batchm,0};
+/* F2b a second part refusing the same build in the same instance */
+static struct ub_part refuse2_parts[]={{"c2","fake_ui","1111111111111111111111111111111111111111111111111111111111111111",0,1,0,0,{0},0,0,0}};
+static struct ub_module refuse2m={"second","test",1,0,0,refuse2_parts,1,0,0,0,0,0};
+struct ub_module *const ub_modules[]={&logm,&ext,&plain,&off,&clockm,&sitem,&premainm,&batchm,&refuse2m,0};
 int ub_core_lock(const char *path);
 int ub_core_enter(const char *path);
 int ub_core_detach(unsigned *closed,unsigned *evk);
@@ -217,6 +221,13 @@ static int threaded_leader(void){
  * loop itself: engage_bus_test). */
 extern unsigned ub_engage_stub_opened;
 static void write_file(const char *path,const char *text){FILE *f=fopen(path,"w");fputs(text,f);fclose(f);}
+static void copy_file(const char *from,const char *to){
+ static char b[1<<16];FILE *i=fopen(from,"rb"),*o=fopen(to,"wb");size_t n;
+ if(!i||!o){CHECK(0);if(i)fclose(i);if(o)fclose(o);return;}
+ while((n=fread(b,1,sizeof b,i))>0)CHECK(fwrite(b,1,n,o)==n);
+ fclose(i);CHECK(!fclose(o));
+}
+static int first_refused;   /* the instance whose refusal said the evidence (F2, F3) */
 
 int main(void){
  int pid,finish;
@@ -232,8 +243,19 @@ int main(void){
  signal(SIGCHLD,SIG_IGN);sigset_t blocked;sigemptyset(&blocked);sigaddset(&blocked,SIGCHLD);sigprocmask(SIG_BLOCK,&blocked,0);
  /* engage's start creates the bus directories before any payload is installed */
  rmdir(UB_BUS_BLOB_DIR);rmdir(UB_BUS_RUN_DIR);rmdir(UB_BUS_ROOT);CHECK(!bus_dirs_ready());
+ /* the firmware check's programs: fake_ui is this test binary (the pin of its parts); the others
+  * are absent */
+ mkdir(UB_FIRMWARE_BIN_DIR,0700);copy_file("/proc/self/exe",UB_FIRMWARE_BIN_DIR "/fake_ui");
  ub_core_start();
  CHECK(bus_dirs_ready());
+ /* F1 the firmware check: one line per program a part acts on, enabled or not: the pinned build
+  * it is, or unknown with the evidence (an absent file: unreadable, the pins) */
+ {char want[256];struct stat st;CHECK(!stat(UB_FIRMWARE_BIN_DIR "/fake_ui",&st));
+  snprintf(want,sizeof want," core: firmware check: fake_ui 1.82 (sha %.16s, %lld B)",self_sha,(long long)st.st_size);
+  CHECK(log_count(want)==1&&log_count("firmware check: fake_ui ")==1);
+  snprintf(want,sizeof want," core: firmware check: fake_batch unknown (%s/fake_batch unreadable, size unknown; expected 1.82 %.8s)",UB_FIRMWARE_BIN_DIR,self_sha);
+  CHECK(log_count(want)==1);
+  CHECK(log_count("firmware check: ")==5);}   /* fake_ui, fake_clock, fake_hooked, fake_pm, fake_batch */
  /* the identity line first: version, build id, firmware, engage's hash, pid, segment */
  {char want[200];snprintf(want,sizeof want," core: UB820 Helper %s build 0x%08x fw unknown engage %.16s pid %d seg 0",UB_HELPER_VERSION,(unsigned)UB_BUILD_ID,self_sha,(int)getpid());
   CHECK(log_count(want)==1);CHECK(!log_count("QoL helper starting"));}
@@ -255,6 +277,19 @@ int main(void){
  CHECK(disabled_calls==4&&disabled_completed==1&&!disabled_pending);
  CHECK(!disabled_starts&&!disabled_part_calls&&!enabled_disabled_calls&&enabled_starts==1);
  CHECK(ext_parts[2].target.verified==-1);
+ /* F2 c's refusal in the first instance of this build carries the evidence: the file the process
+  * runs, the hash seen, its size, the pin c was made for */
+ {char want[400],self[200],line[96];struct stat st;ssize_t n=readlink("/proc/self/exe",self,sizeof self-1);
+  CHECK(n>0&&!stat("/proc/self/exe",&st));self[n>0?n:0]=0;
+  snprintf(want,sizeof want,"fake_ui PID%d hash is not a supported 1.82 or 1.85 build (%s sha %.16s, %lld B; expected 1.82 00000000); part 'c' makes no changes",
+           pid,self,self_sha,(long long)st.st_size);
+  CHECK(log_count(want)==1);
+  snprintf(line,sizeof line,"fake_ui PID%d hash is not a supported",pid);CHECK(log_count(line)==2);
+  /* F2b the other part refusing the same build in that instance: said too (the user's log names every
+   * part that makes no changes), with the hash it saw and a pointer to the evidence above */
+  snprintf(want,sizeof want,"fake_ui PID%d hash is not a supported 1.82 or 1.85 build (sha %.16s; evidence above); part 'c2' makes no changes",pid,self_sha);
+  CHECK(log_count(want)==1);
+  first_refused=pid;}
  CHECK(plain_parts[1].target.state[0]==2&&plain_parts[1].target.failed);
  CHECK(!plain_parts[1].target.attempts&&!plain_parts[1].target.installed);
  CHECK(plain_parts[2].target.failed&&!plain_parts[2].target.attempts&&!plain_parts[2].target.installed);
@@ -270,6 +305,11 @@ int main(void){
  /* Second instance: fresh state for a, nothing for b; a is next in line. */
  pid=child();
  for(int i=0;i<2;i++)ub_core_tick();
+ /* F3 the same build in a later instance: c's refusal again, at info level (this log keeps
+  * UB_ALWAYS only): not repeated in the user's log */
+ {char line[96];CHECK(ext_parts[2].target.pid==pid&&ext_parts[2].target.verified==-1&&ub_log_level==UB_ALWAYS);
+  snprintf(line,sizeof line,"fake_ui PID%d hash is not a supported",pid);CHECK(pid!=first_refused&&log_count(line)==0);
+  CHECK(log_count("hash is not a supported 1.82 or 1.85 build")==2);}
  CHECK(steps[0]==5);CHECK(steps[1]==3);CHECK(ext_parts[0].target.state[0]==2);
  stop(pid);ub_core_tick();
  CHECK(ext_parts[0].tripped);CHECK(!plain_parts[0].tripped);
@@ -411,7 +451,7 @@ int main(void){
   CHECK(fd>2&&fcntl(0,F_GETFD)>=0&&!(fcntl(0,F_GETFD)&FD_CLOEXEC));if(fd>=0)close(fd);
   close(0);dup2(saved,0);close(saved);}
 
- /* Two starts (a past incident: LOADER.MKV played while Helper was engaged): the first
+ /* Two simultaneous Helper instances. The first
   * holds the lock and names itself in it; the second, a separate process, ends at once with
   * one line in the running helper's log and nothing else; once the first ends, a start runs */
  {int fd=ub_core_enter(UB_CONFIG_DIR "/start.lock"),status=-1;unsigned lines_before;pid_t c;char t[64]="",want[128];

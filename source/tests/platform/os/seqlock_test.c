@@ -5,7 +5,7 @@
  *       success with a partial copy; the end of the write makes the copy readable
  *  S1d  a writer that died mid-update (odd sequence left behind): the next write repairs it
  *  S1e  the wrap: a write at 0xfffffffe or 0xffffffff publishes 2, never 0, and the reader returns the copy
- *       (before the move 0xffffffff + 1 was 0, read as never published)
+ *       (wrapping to 0 would make the reader report that nothing had been published)
  *  S1f  the test hook between the reader's copy and its second load (UB_SEQ_READ_MID, the shape keys.c's
  *       key_read_mid uses): a sequence moving on every try -> busy after exactly UB_SEQ_TRIES copies; moving
  *       once -> the second try's copy

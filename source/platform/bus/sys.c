@@ -4,10 +4,12 @@
  *
  * Role rules (each read between two starttime reads of the same pid, which must agree):
  *   ENGAGE   the pid written in the engage singleton lock file
- *   BDPLAY, DISPSRV, SETTING, MGR
+ *   BDPLAY, DISPSRV, SETTING, MGR, BDV, DVDV
  *            /proc/<pid>/exe has the (st_dev, st_ino) of the stock executable in
  *            /usr/dtvrec/bin; inodes do not depend on how that path is mounted or linked
  *   CTL      /proc/<pid>/exe is engage's executable (/proc/<engage pid>/exe) and pid != engage
+ *   SFTP     /proc/<pid>/exe has the (st_dev, st_ino) of UB_BUS_SFTP_TOOL, the program engage's [sftp]
+ *            module wrote (a RAM file only engage writes)
  * A peer gets the set of roles whose rule it meets; the stock executables are distinct files,
  * so in a player the set holds at most one of them. Root is trusted: the rules separate
  * stale and wrong processes and name squatters, not a hostile root.
@@ -189,9 +191,10 @@ static int same_file(const struct ub_kstat64 *a, const char *path) {
  struct ub_kstat64 b;
  return !ub_k_stat(path, &b) && a->dev == b.dev && a->ino == b.ino;
 }
-static const char *const stock_names[UB_BUS_ROLE_CTL] = {
+static const char *const stock_names[UB_BUS_ROLE_LAST+1] = {
  [UB_BUS_ROLE_BDPLAY] = "apl_meda_bdplay", [UB_BUS_ROLE_DISPSRV] = "apl_dispsrv",
- [UB_BUS_ROLE_SETTING] = "apl_setting", [UB_BUS_ROLE_MGR] = "apl_mgr"};
+ [UB_BUS_ROLE_SETTING] = "apl_setting", [UB_BUS_ROLE_MGR] = "apl_mgr", [UB_BUS_ROLE_BDV] = "apl_bdv",
+ [UB_BUS_ROLE_DVDV] = "apl_meda_dvdv"};
 uint32_t ub_bus_pid_roles(uint32_t pid, uint32_t uid, uint64_t *birth) {
  uint64_t b1, b2; uint32_t roles = 0, engage;
  struct ub_kstat64 exe;
@@ -202,12 +205,14 @@ uint32_t ub_bus_pid_roles(uint32_t pid, uint32_t uid, uint64_t *birth) {
  if (engage && pid == engage) roles |= UB_BUS_ROLE_BIT(UB_BUS_ROLE_ENGAGE);
  ub_bus_proc_path(path, pid, "exe");
  if (!ub_k_stat(path, &exe)) {
-  for (uint32_t r = UB_BUS_ROLE_BDPLAY; r <= UB_BUS_ROLE_MGR; r++) {
+  for (uint32_t r = UB_BUS_ROLE_BDPLAY; r <= UB_BUS_ROLE_LAST; r++) {
+   if (!stock_names[r]) continue; /* CTL is authenticated separately below */
    char *o = ub_bus_cat(stock, stock + sizeof stock, UB_BUS_STOCK_DIR);
    o = ub_bus_cat(o, stock + sizeof stock, "/");
    ub_bus_cat(o, stock + sizeof stock, stock_names[r]);
    if (same_file(&exe, stock)) roles |= UB_BUS_ROLE_BIT(r);
   }
+  if (same_file(&exe, UB_BUS_SFTP_TOOL)) roles |= UB_BUS_ROLE_BIT(UB_BUS_ROLE_SFTP);
   if (engage && pid != engage) {
    ub_bus_proc_path(path, engage, "exe");
    if (same_file(&exe, path)) roles |= UB_BUS_ROLE_BIT(UB_BUS_ROLE_CTL);
@@ -218,10 +223,13 @@ uint32_t ub_bus_pid_roles(uint32_t pid, uint32_t uid, uint64_t *birth) {
  return roles;
 }
 uint32_t ub_bus_role_first(uint32_t roles) {
- for (uint32_t r = UB_BUS_ROLE_ENGAGE; r <= UB_BUS_ROLE_CTL; r++) if (roles & UB_BUS_ROLE_BIT(r)) return r;
+ for (uint32_t r = UB_BUS_ROLE_ENGAGE; r <= UB_BUS_ROLE_LAST; r++) if (roles & UB_BUS_ROLE_BIT(r)) return r;
  return UB_BUS_ROLE_NONE;
 }
 const char *ub_bus_role_name(uint32_t role) {
- static const char *const names[] = {"none", "engage", "bdplay", "dispsrv", "setting", "mgr", "ctl"};
- return role <= UB_BUS_ROLE_CTL ? names[role] : "none";
+ static const char *const names[UB_BUS_ROLE_LAST + 1] = {
+  [UB_BUS_ROLE_NONE] = "none", [UB_BUS_ROLE_ENGAGE] = "engage", [UB_BUS_ROLE_BDPLAY] = "bdplay",
+  [UB_BUS_ROLE_DISPSRV] = "dispsrv", [UB_BUS_ROLE_SETTING] = "setting", [UB_BUS_ROLE_MGR] = "mgr",
+  [UB_BUS_ROLE_CTL] = "ctl", [UB_BUS_ROLE_BDV] = "bdv", [UB_BUS_ROLE_DVDV] = "dvdv", [UB_BUS_ROLE_SFTP] = "sftp"};
+ return role <= UB_BUS_ROLE_LAST && names[role] ? names[role] : "none";   /* a number no role holds: none */
 }

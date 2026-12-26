@@ -1,8 +1,8 @@
 /* The Helper pages of apl_dispsrv, as the views that draw into them reach them: one child
- * window, inside stock OPTIONS or as an overlay of the modal slot, showing either the External
- * Subtitles picker (features/subtitles/ui/picker.c) or the UB820 Helper page
- * (hosts/dispsrv/helper_page.c). The window, its state and the dispatch between the two
- * kinds belong to the host (hosts/dispsrv/options_page.c); this is what the views share.
+ * window, inside stock OPTIONS or as an overlay of the modal slot, showing External Subtitles
+ * (features/subtitles/ui/picker.c), UB820 Helper (hosts/dispsrv/helper_page.c) or
+ * External Audio (hosts/dispsrv/audio_page.c). The host owns the window, its state
+ * and the dispatch between page kinds (hosts/dispsrv/options_page.c).
  * With Helper's modules, apl_dispsrv's UI thread only. A feature includes this, never a host
  * header. */
 #ifndef UB_UI_PAGE_H
@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include "platform/ui/ctk.h"
 #include "platform/ui/helper_link.h"
+#include "platform/ui/vscroll.h"
 
 /* The page window (x 153, y 37, 650x480) on the native black panel. Rows are 34 apart (the
  * stock list's pitch), 30 high: 10 on the picker, from y 44 under the header; on the Helper
@@ -25,18 +26,49 @@
 #define SUBS_ROW_Y 44
 #define HELPER_ROW_Y 66
 #define VIEW_ROWS 10u
+/* The window's one scroll indicator (vscroll.h), right of the rows, as high as VIEW_ROWS rows. */
+#define PAGE_SCROLL_X 624
+#define PAGE_SCROLL_W 12
+#define PAGE_SCROLL_H ((int)VIEW_ROWS*ROW_STRIDE-(ROW_STRIDE-ROW_H))
 #define DROP_ROWS 11u
-#define MAX_CUSTOM 2u      /* our root categories in OPTIONS */
+#define MAX_CUSTOM 3u      /* our root categories in OPTIONS */
 #define LOG_LINES 160u     /* the Helper log view */
-enum { PAGE_SUBS, PAGE_HELPER };
-enum { DROP_NONE, DROP_SUBS, DROP_REGION, DROP_NETFLIX, DROP_DVD, DROP_POWER, DROP_CPU, DROP_BRIGHTNESS, DROP_PAL, DROP_UOP, DROP_KINDS };   /* DROP_KINDS: the count */
+enum { PAGE_SUBS, PAGE_HELPER, PAGE_AUDIO };
+enum { DROP_NONE, DROP_SUBS, DROP_REGION, DROP_NETFLIX, DROP_DVD, DROP_POWER, DROP_CPU, DROP_BRIGHTNESS, DROP_PAL, DROP_UOP, DROP_SFTP, DROP_DARK, DROP_KINDS };   /* DROP_KINDS: the count */
 /* What a key did on the open page (OPTIONS or overlay). */
-enum { PK_DONE, PK_CLOSE, PK_EXIT, PK_OTHER, PK_ROOM };
+enum { PK_DONE, PK_CLOSE, PK_EXIT, PK_OTHER, PK_ROOM, PK_SYNC, PK_CODE };   /* ROOM, SYNC, CODE: a window replaces the page */
 
+#include "platform/bus/audio.h"
+/* The External Audio page (hosts/dispsrv/audio_page.c): the engine's topic as last read,
+ * the page's own pick and SET, its view, dialog and the bar's draft. */
+struct ui_audio {
+ struct ub_ai_topic state;
+ char path[UB_AI_PATH_MAX+1],memory[UB_AI_PATH_MAX+1],failed[UB_AI_PATH_MAX+1],picked[UB_AI_PATH_MAX+1];
+ struct ub_ai_scope sent,own,listing;
+ uint32_t ticket,server,epoch,revision;
+ unsigned action,known,dirty,flat,listed,leave,dialog,choice,top,shown,view,row,bar,items,list_row,press_key,go_now;
+ uint32_t cancelled;   /* the own pick's revision whose CANCEL went (once) */
+ struct ub_ai_scope fixed;    /* the revision an edit from this page made PCM the choice in, for its status line */
+ struct ub_ai_scope played;   /* the revision last seen playing ours, or whose wait was told (rev 0: none), for the notice */
+ uint64_t picked_size,press_ms,wait_ms;   /* wait_ms: when the shown wait for a file's index began, 0: none */
+ int32_t draft;
+ uint8_t pending[12],rate[4],fixing;
+ uint32_t told;             /* the revision whose wait had its notice */
+ char item[4][64];
+ const char *error,*what,*note;   /* note: an unexpected stop's line, until the tick offers it */
+ Widget question,button[6],say,barw,bar_value,bar_fill,bar_text,bar_apply,notice;
+};
 struct menu_state {
+ struct ui_audio audio;
+ /* Sound Settings as Operation Menu's row (hosts/dispsrv/sound_row.h): this root build hides its tile;
+  * the parked category's root index (0: none) */
+ unsigned int sound_on,sound_park;
  void *ctx; Widget owner,window,fixed,title,info,footer,rows[VIEW_ROWS],list,list_fixed,drop[DROP_ROWS];
- Widget crumb,counter,scroll,tab[2],tabframe[5],check,check_label,keypix[4],keytext[4];
+ Widget crumb,counter,tab[2],tabframe[5],check,check_label,keypix[4],keytext[4];
  Widget dirrows[VIEW_ROWS],uparrow;  /* folder rows (FOLDER_ROW_STYLE); Left-to-parent arrow */
+ /* the scroll indicator of every page kind and the log view: made with the window (options_page.c),
+  * set by each render of a list (ui_vscroll_set), hidden while the list fits */
+ Widget scroll;
  int tiled[MAX_CUSTOM];
  unsigned int base,count,kinds[MAX_CUSTOM],kind;  /* our root categories: base..base+count-1 */
  /* pending: a listing of the page's runs on the link (pending_op: UB_SUB_Q_LIST or UB_SUB_Q_LIST_FLAT); epoch: the
@@ -53,6 +85,7 @@ struct menu_state {
  uint32_t media_kind,media_number,deck_mode;
  int active; char notice[128];
  int log_view; unsigned int log_first,log_count; char *log_lines[LOG_LINES];
+ int sftp_view; unsigned int sftp_sel;   /* the Helper page's SFTP view (helper_page.c) and its focused row */
  unsigned int drop_kind,drop_sel,drop_count;
  int overlay;               /* the open page is the overlay, not OPTIONS */
  int preview;               /* shown for the focused tile, not entered yet */
@@ -66,15 +99,15 @@ struct menu_state {
  unsigned int hsel;         /* ... on HDR_TAB_ALL, HDR_TAB_FOLDERS or HDR_CHECK */
  const char *check_png;     /* checkbox image now shown */
  Widget vbox[VIEW_ROWS],vlabel[VIEW_ROWS];  /* Helper rows' native value boxes */
+ Widget sftp_name[3],sftp_note;             /* the SFTP view's login rows' names and its problem line */
  /* Picker choices (the SYSTEM options PICKER_VIEW and PICKER_FOLDERS), kept between openings
   * (m is never cleared); engage saves them on the stick. */
  unsigned int view;         /* VIEW_FOLDERS (default) or VIEW_ALL */
- int files_first;           /* Folders view: .srt files above the folders */
+ int files_first;           /* Folders view: files above the folders */
  uint16_t picker_said;      /* the picker option changed last on the page (its row says how it went) */
  unsigned int close_seq;    /* overlay: close when this ticket succeeds */
  unsigned int auto_epoch;   /* engine generation listed automatically */
  uint32_t auto_server;      /* and the engine incarnation (a replacement may reuse the generation) */
- unsigned int sb_total,sb_first;
  char came_from[256];            /* folder left with Left: focused in its parent (a USB path with its NUL) */
 };
 

@@ -1,4 +1,5 @@
 """The rules of boundaries.py on hand-written text, and the ratchet in both directions."""
+import os
 import re
 import sys
 import tempfile
@@ -77,9 +78,9 @@ check(len(B.ARCHAEOLOGY.findall('see analysis/x and CP4')) == 2, 'paths and chec
 check(not B.ARCHAEOLOGY.findall('CP1251, CP1255; FreeType 2.3.11; fw2311'), 'code pages and dotted versions are not history')
 check(len(B.ARCHAEOLOGY.findall('on 28.11.2026 and (owner, 30.11)')) == 2, 'dates with and without the year')
 # Rn is a name where the code names a step Rn (an identifier ending in _Rn in the file or a project
-# file it includes); every other Rn is a review round
+# file it includes); count every other Rn as a development note
 check(B.archaeology('R1 then R2; then R3', {'1'}) == 2 and B.archaeology('R1 then R2') == 2, 'Rn: only named steps are names')
-# research and process notes: default disassembler names, review and gate ids, amendments,
+# Examples of process notes include default disassembly labels, numbered checks, amendments,
 # appendices, model and design revisions, ISO dates
 check(B.archaeology('FUN_0001894c, GATE-ABC-DEF R15, REV-B3, Amendment 2, Appendix F, MODEL-r2, '
                     'DESIGN-r3, 2026-12-05') == 8,
@@ -140,6 +141,16 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / 'features/f/w.c').write_text('void s(void){ub_payload_thread_start(&t,w,0);pthread_create(0,0,0,0);}\n')
     got = {k: n for k, n in B.source_findings({}, root).items() if k[0] == 'mechanism'}
     check(got == {('mechanism', 'features/f/w.c', 'thread'): 2}, f'threads: {got}')
+
+# MM requests: the binding only where a requester holds the MM gate (the precision source)
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    for d in ('hosts/bdv', 'features/f'):
+        (root / d).mkdir(parents=True)
+    (root / 'hosts/bdv/precision_source.c').write_text('int (*ub_native_get_media_time)(int,int *);\n')
+    (root / 'features/f/m.c').write_text('extern int (*ub_native_get_media_time)(int,int *);int g(int *v){return ub_native_get_media_time(1,v);}\n')
+    got = {k: n for k, n in B.source_findings({}, root).items() if k[0] == 'mechanism'}
+    check(got == {('mechanism', 'features/f/m.c', 'mm_request'): 2}, f'mm requests: {got}')
 
 # the bind pattern: the socket function, never a member call of an operation table
 rx = re.compile(B.MECHANISMS['bind'][0])
@@ -205,11 +216,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check(len(reg) == 3 and 'legacy/new.h: not registered' in reg[0] and 'legacy/gone.h: registered but gone' in reg[1]
           and 'missing.h does not exist' in reg[2], f'registry: a new legacy file, a gone entry, a missing frozen header fail: {reg}')
 
-# The ratchet only shrinks: boundaries.json may hold at most
-# "ratchet_ceiling" entries, the count the last ratchet review accepted. In the workspace the review's
-# ledger (a private review ledger, outside the published tree) must also record every entry
-# with at least its count: a new or raised entry needs its decision there first.
-# include_owner (X2): a file in the rule's scope whose include closure reaches the header,
+# boundaries.json may hold at most ratchet_ceiling entries.
+# If a ledger is present, each entry must also appear there with
+# a count at least as high as the configured count.
+# The ceiling applies even without a ledger.
+# include_owner: a file in the rule's scope whose include closure reaches the header,
 # directly or through a header, is found; the owner is not; a file outside the scope is not; the rule's header and
 # owner must exist (a rule over a renamed header would hold vacuously)
 with tempfile.TemporaryDirectory() as tmp:
@@ -262,9 +273,9 @@ ratchet = cfg.get('ratchet', [])
 ceiling = cfg.get('ratchet_ceiling')
 check(isinstance(ceiling, int) and len(ratchet) <= ceiling,
       f'the ratchet holds {len(ratchet)} entries, more than its reviewed ceiling {ceiling}: record the review, then raise the ceiling')
-ledger_file = next((p / 'analysis' / 'foundation-20261201' / 'p2' / 'RATCHET-REVIEW.md' for p in B.ROOT.parents
-                    if (p / 'analysis' / 'foundation-20261201' / 'p2' / 'RATCHET-REVIEW.md').is_file()), None)
-ledger_note = 'ledger not in this checkout: ceiling only'
+ledger_file = os.environ.get('UB820_RATCHET_LEDGER')      # the maintainers' review records, one per ratchet entry
+ledger_file = Path(ledger_file) if ledger_file else None
+ledger_note = 'no review ledger given (UB820_RATCHET_LEDGER): ceiling only'
 if ledger_file is not None:
     block = re.search(r'^```ratchet-ledger\n(.*?)^```', ledger_file.read_text(encoding='utf-8'), re.M | re.S)
     ledger = {}
@@ -278,7 +289,39 @@ if ledger_file is not None:
     check(not missing, 'ratchet entries without a review record (or above the recorded count): ' + '; '.join(missing))
     ledger_note = f'every entry recorded in the review ledger ({len(ledger)} records)'
 
+# the private rule: on a tree of its own, every way the public tree could name private code fails (whatever the
+# file's extension, however a path is spelt, with no exception list); the private folder itself, decisions/ and the
+# one definition of the folder's name in buildkit.py do not
+NL = chr(10)
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    priv = B.PRIVATE_DIR + '/'
+    ctl, old = 'UB_' + 'CTL_MUTATIONS', 'UB_' + 'EXPERIMENT_OLD'   # spelt apart: this file is public too
+    q = chr(39)
+
+    def put(rel, text):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding='utf-8')
+    put(priv + 'experiments.json', '{"experiments": {"demo": {"what": "x", "define": "UB_SECRET_SWITCH"}}}')
+    put('platform/a.c', '#ifdef ' + ctl + NL + 'int a;' + NL + '#endif' + NL)   # the fixed switch
+    put('features/f/c.h', '#if defined(UB_SECRET_SWITCH)' + NL + '#endif' + NL)  # a registry define
+    put('hosts/h/b.c', '#include "' + priv + 'x.h"' + NL)                         # an include of the folder
+    put('tests/t.py', 'SRC = [' + q + priv + 'diag/x.c' + q + ']' + NL)          # its path, in a test
+    put('tools/k.c', 'int ' + old + ';' + NL)                                     # any experiment define
+    put('hosts/h/frag.inc', '#if ' + ctl + NL + '#endif' + NL)                    # scan every extension
+    put('tests/u.py', 'P = Path(' + q + B.PRIVATE_DIR + q + ') / ' + q + 'diag' + q + NL)   # a joined path
+    put('tests/v.py', 'F = ' + q + '-I' + B.PRIVATE_DIR + q + NL)                # an include flag
+    put('hosts/h/old.c', '#ifdef ' + old + NL + '#endif' + NL)                    # a listed legacy file still needs scanning
+    put('buildkit.py', 'PRIVATE_DIR = ' + q + B.PRIVATE_DIR + q + NL)            # the one definition: fine
+    put(priv + 'diag/e.c', '#ifdef ' + ctl + NL + '#endif' + NL)                  # the folder itself: fine
+    put('decisions/0001-x.md', ctl + ' ' + priv)                                  # not scanned
+    put('hosts/h/prose.c', '/* an experimental presenter (prose) */' + NL)       # the word as prose: fine
+    got = B.private_findings({'private_legacy': [{'file': 'hosts/h/old.c', 'owner': 'o', 'exit': 'e'}]}, root)
+    files_hit = sorted({g.split()[1].rstrip(':') for g in got})
+    check(files_hit == ['features/f/c.h', 'hosts/h/b.c', 'hosts/h/frag.inc', 'hosts/h/old.c', 'platform/a.c',
+                        'tests/t.py', 'tests/u.py', 'tests/v.py', 'tools/k.c'], 'private rule: %r' % got)
+
 print('boundaries_test ' + ('passed (rules, include forms, fragments and macro operands, step names, the thread primitive, layers, frozen '
-                            f'contracts and their clients, include owners, ratchet both ways; {len(ratchet)} entries within the reviewed ceiling {ceiling}, {ledger_note})'
+                            f'contracts and their clients, include owners, the private rule, ratchet both ways; {len(ratchet)} entries within the reviewed ceiling {ceiling}, {ledger_note})'
                             if not fails else 'FAILED: ' + '; '.join(fails)))
 sys.exit(1 if fails else 0)

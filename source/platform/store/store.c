@@ -8,7 +8,7 @@
  * domain's pure hooks (freeze, compose, lookup, admit_check, admit_apply, covered) and the clock; a hook that
  * calls back into the store is refused and counted (hook_defects). engage only waits on pipes: the
  * store's one descriptor is a child's record pipe, its lock is taken LOCK_NB, it reads sysfs only and
- * never opens /dev/sdX (every raw disk read happens in the ufs child).
+ * never opens /dev/sdX (every raw disk read for a store job happens in the ufs child).
  *
  * Raw access is gated per storage set apart from writes (raw_firmwares; write
  * => raw): with raw off no probe is ever scheduled, reads run at once in mode r and nothing forks in
@@ -55,8 +55,10 @@
 #include <unistd.h>
 #include "platform/store/store.h"
 #include "platform/store/ident.h"
+#include "platform/store/usb_lock.h"
 #include "platform/store/ufs_grammar.h"
 #include "platform/bus/blob.h"
+#include "platform/log/log.h"
 
 #ifdef UB_HOST_TEST
 const char *ub_store_root = "";                 /* sysfs root of the identity */
@@ -78,9 +80,12 @@ enum { ANS_NONE = 0, ANS_RUN, ANS_DONE, ANS_ABORT };
 #define SCRATCH_HALF (UB_STORE_DOMAIN_MAX + 1u)
 
 struct st_ops {                    /* one run's ops, strings copied */
- uint8_t count;
+ uint8_t count, exact;
+ uint16_t key_len;
+ uint64_t file_size;
  struct { uint8_t op, flags; } o[UB_UFS_OPS_MAX];
- char stick[UB_UFS_OPS_MAX][PATHSZ], ram[UB_UFS_OPS_MAX][PATHSZ];
+ union { char stick[UB_UFS_OPS_MAX][PATHSZ]; char key[UB_UFS_EXACT_MAX+1]; };
+ char ram[UB_UFS_OPS_MAX][PATHSZ];
 };
 struct st_job {                    /* a pool slot: admission record (G1), attempts (G4), its receipt (G3) */
  uint8_t state, kind, startup, run_count;
@@ -110,6 +115,7 @@ struct st_ref {
 struct st {
  uint32_t magic;
  struct ub_store_cfg cfg;
+ uint8_t write_hold, mark_error;
  int usable, write_enabled, raw_enabled, write_dropped, tool_written;
  uint32_t hook_defects; int in_hook;
  /* media */
@@ -176,24 +182,6 @@ static int dir_ok(const char *path) {
  close(fd);
  return 1;
 }
-/* The tool's path grammar (tools/ufs/ufs3.c path_ok): prefix, components [A-Za-z0-9._-]{1,64}, not
- * "." or "..", room for a 4-byte suffix. */
-static int path_ok(const char *p, const char *pre) {
- size_t n, comp = 0, k = strlen(pre);
- if (!p || strncmp(p, pre, k)) return 0;
- n = strlen(p);
- if (n + 4 > UB_UFS_PATH_MAX) return 0;
- for (const char *c = p + k;; c++) {
-  if (*c == '/' || !*c) {
-   if (!comp || (comp <= 2 && c[-1] == '.' && (comp == 1 || c[-2] == '.'))) return 0;
-   comp = 0;
-   if (!*c) return 1;
-   continue;
-  }
-  if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '_' || *c == '-')) return 0;
-  if (++comp > 64) return 0;
- }
-}
 /* RAM names "d0." .. "d7." are the domains' own; a name ending ".ufs" is the tool's temporary of
  * another name (ram_store writes <path>.ufs and renames it), so no job may name one. */
 static int reserved_ram(const char *p) {
@@ -203,7 +191,7 @@ static int reserved_ram(const char *p) {
 }
 static int reads_into(const struct st_ops *o, const char *p) {
  for (unsigned i = 0; i < o->count; i++)
-  if ((o->o[i].op == UB_UFS_OP_READ || o->o[i].op == UB_UFS_OP_LOAD) && !strcmp(o->ram[i], p)) return 1;
+  if (ub_ufs_op_outputs(o->o[i].op) && !strcmp(o->ram[i], p)) return 1;
  return 0;
 }
 static int ops_name(const struct st_ops *o, const char *p) {
@@ -230,12 +218,12 @@ static int ops_copy(const struct st *t, struct st_ops *o, const struct ub_store_
  memset(&tmp, 0, sizeof tmp);
  for (unsigned i = 0; i < count; i++) {
   const struct ub_store_op *x = &ops[i];
-  int needs_ram = x->op == UB_UFS_OP_READ || x->op == UB_UFS_OP_LOAD || x->op == UB_UFS_OP_WRITE;
-  if (x->op < UB_UFS_OP_PROBE || x->op > UB_UFS_OP_MKDIR || (x->flags & ~UB_STORE_OP_STOP_ON_FAIL)) return -1;
-  if ((needs_ram || x->op == UB_UFS_OP_MKDIR) && !path_ok(x->stick, UB_UFS_STICK_PREFIX)) return -1;
-  if (ub_ufs_op_writes(x->op) && !ub_ufs_owned(x->stick)) return -1;   /* owned destinations only */
-  if (needs_ram && (!path_ok(x->ram, UB_UFS_RAM_PREFIX) || reserved_ram(x->ram) || ram_taken(t, x->ram, self))) return -1;
-  if ((x->op == UB_UFS_OP_READ || x->op == UB_UFS_OP_LOAD) && (reads_into(&tmp, x->ram) || (earlier && reads_into(earlier, x->ram))))
+  int needs_ram = ub_ufs_op_outputs(x->op) || x->op == UB_UFS_OP_WRITE;
+  if (x->op < UB_UFS_OP_PROBE || x->op > UB_UFS_OP_LIST || (x->flags & ~UB_STORE_OP_STOP_ON_FAIL)) return -1;
+  /* the tool's own grammar (ufs_abi.h): writes to owned destinations only, a list of a user folder only */
+  if ((needs_ram || x->op == UB_UFS_OP_MKDIR) && !ub_ufs_stick_path_ok(x->op, x->stick)) return -1;
+  if (needs_ram && (!ub_ufs_ram_path_ok(x->ram) || reserved_ram(x->ram) || ram_taken(t, x->ram, self))) return -1;
+  if (ub_ufs_op_outputs(x->op) && (reads_into(&tmp, x->ram) || (earlier && reads_into(earlier, x->ram))))
    return -1;
   tmp.o[i].op = x->op; tmp.o[i].flags = x->flags;
   if (needs_ram || x->op == UB_UFS_OP_MKDIR) snprintf(tmp.stick[i], PATHSZ, "%s", x->stick);
@@ -401,7 +389,7 @@ static void t6_arm(struct st *t) {
 /* ---- the runner ------------------------------------------------------------------------------------ */
 static const char *op_name(uint8_t op) {
  switch (op) { case UB_UFS_OP_PROBE: return "probe"; case UB_UFS_OP_READ: return "read"; case UB_UFS_OP_LOAD: return "load";
- case UB_UFS_OP_WRITE: return "write"; default: return "mkdir"; }
+ case UB_UFS_OP_WRITE: return "write"; case UB_UFS_OP_LIST: return "list"; default: return "mkdir"; }
 }
 static struct st_ops *run_ops(struct st *t) {
  if (t->run) return &t->run2;
@@ -475,6 +463,7 @@ static int fork_run(struct st *t) {
  struct st_ops *o = run_ops(t);
  unsigned c = 0;
  char *argv[6 + 3 * UB_UFS_OPS_MAX], tok[9], hex[UB_UFS_MEDIA_HEX + 1], mode[2], names[UB_UFS_OPS_MAX][8];
+ char length[9], hi[9], lo[9];
  uint8_t raw[UB_UFS_MEDIA_BYTES];
  int fds[2];
  if (ops_write(o) && !t->write_enabled) return -2;
@@ -492,10 +481,19 @@ static int fork_run(struct st *t) {
  if (t->mode == UB_UFS_MODE_VERIFIED && !(t->job_media.flags & UB_UFS_ID_VOLUME) && o->o[0].op != UB_UFS_OP_PROBE) return -1;
  mode[0] = (char)t->mode; mode[1] = 0;
  argv[c++] = (char *)UB_STORE_TOOL; argv[c++] = (char *)"v3"; argv[c++] = mode; argv[c++] = tok; argv[c++] = hex;
- for (unsigned i = 0; i < o->count; i++) {
+ if (o->exact) {
+  if (t->mode != UB_UFS_MODE_VERIFIED || !ub_ufs_media_pinned(&t->job_media)) return -1;
+  if (unlink(o->ram[0]) && errno != ENOENT) return -1; /* no output from an earlier owner */
+  snprintf(length,sizeof length,"%08x",(unsigned)o->key_len);
+  snprintf(hi,sizeof hi,"%08x",(unsigned)(o->file_size >> 32));
+  snprintf(lo,sizeof lo,"%08x",(unsigned)o->file_size);
+  argv[c++] = (char *)(o->exact == UB_UFS_HEAD ? "readh" : "reads");
+  argv[c++] = length; argv[c++] = hi; argv[c++] = lo;
+  argv[c++] = o->key; argv[c++] = o->ram[0];
+ } else for (unsigned i = 0; i < o->count; i++) {
   snprintf(names[i], sizeof names[i], "%s%s", op_name(o->o[i].op), (o->o[i].flags & UB_STORE_OP_STOP_ON_FAIL) ? "!" : "");
   argv[c++] = names[i];
-  if (o->o[i].op == UB_UFS_OP_READ || o->o[i].op == UB_UFS_OP_LOAD) { argv[c++] = o->stick[i]; argv[c++] = o->ram[i]; }
+  if (ub_ufs_op_outputs(o->o[i].op)) { argv[c++] = o->stick[i]; argv[c++] = o->ram[i]; }
   else if (o->o[i].op == UB_UFS_OP_WRITE) { argv[c++] = o->ram[i]; argv[c++] = o->stick[i]; }
   else if (o->o[i].op == UB_UFS_OP_MKDIR) argv[c++] = o->stick[i];
  }
@@ -550,6 +548,8 @@ static uint8_t classify(struct st *t, int status) {
  uint8_t job_cls = UB_STORE_C_DURABLE, cls[UB_UFS_OPS_MAX];
  int exited = status >= 0 && WIFEXITED(status), code = exited ? WEXITSTATUS(status) : -1;
  ub_ufs_gram_classify(&t->g, exited, code, cls, &t->verified);
+ if (ro->exact && (!exited || code || !ub_ufs_gram_complete(&t->g,exited,code)) &&
+     (cls[0] == UB_UFS_DONE || cls[0] == UB_UFS_ABSENT)) cls[0] = UB_UFS_FAILED;
  /* a complete exit 3 (UFS_Init failed when op k first needed it): op k is NO_LAYER, not a generic
   * FAILED; a status the records do not account for keeps the grammar's verdict */
  if (exited && code == UB_UFS_NO_LAYER && ub_ufs_gram_complete(&t->g, exited, code))
@@ -559,7 +559,7 @@ static uint8_t classify(struct st *t, int status) {
   t->res.op_phase[run][i] = t->g.op[i].last_phase;
   t->res.op_class[run][i] = c;
   if (c != UB_UFS_GRAM_SKIPPED && worse(store_cls(c), job_cls)) job_cls = store_cls(c);
-  if ((ro->o[i].op == UB_UFS_OP_READ || ro->o[i].op == UB_UFS_OP_LOAD) && c != UB_UFS_DONE && c != UB_UFS_GRAM_SKIPPED)
+  if (ub_ufs_op_outputs(ro->o[i].op) && c != UB_UFS_DONE && c != UB_UFS_GRAM_SKIPPED)
    unlink_ram(ro->ram[i]);
  }
  return job_cls;
@@ -594,13 +594,14 @@ static void read_failed(struct st *t, struct st_dom *d, int reason) {
  d->notified = 1;
 }
 static int file_load(const char *path, uint8_t *buf, uint32_t cap, uint32_t *n) {
- int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+ int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+ struct stat st;
  ssize_t r;
  *n = 0;
  if (fd < 0) return -1;
+ if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return -1; }
  while ((r = read(fd, buf + *n, cap + 1 - *n)) > 0) { *n += (uint32_t)r; if (*n > cap) { close(fd); return -1; } }
- close(fd);
- return r < 0 ? -1 : 0;
+ return close(fd) || r < 0 ? -1 : 0;
 }
 static int file_store(const char *path, const uint8_t *buf, uint32_t n) {
  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -630,7 +631,7 @@ static void release_slot(struct st *t) {
  memset(&t->run2, 0, sizeof t->run2);                    /* run 2 belongs to the job that ends here */
  publish(t);
 }
-/* ---- one receipt reducer (model 5.2): the only place an explicit job's class is decided ------------- */
+/* ---- one receipt reducer: the only place an explicit job's class is decided ------------- */
 /* r: per-op classes of both runs, runs = logical runs forked. inc: run 2 of a 2-run job did not complete
  * and was not answered DONE (rule 5 gives inc_cls). A forked run's 0xff op was skipped by the tool's
  * dispatcher (after a "!" ABSENT) and counts for nothing; an op of a run that never forked is unreached:
@@ -672,7 +673,7 @@ static int reason_rank(uint8_t r) {
 }
 static void reason_up(struct ub_store_result *r, uint8_t why) { if (reason_rank(why) > reason_rank(r->reason)) r->reason = why; }
 #ifdef UB_HOST_TEST
-/* model 5.2 table tests: ops1/ops2 are opcodes, classes in r */
+/* receipt reducer table tests: ops1/ops2 are opcodes, classes in r */
 uint8_t ub_store_test_reduce(const struct ub_store_result *r, const uint8_t *ops1, unsigned n1, const uint8_t *ops2, unsigned n2, int inc, uint8_t inc_cls);
 uint8_t ub_store_test_reduce(const struct ub_store_result *r, const uint8_t *ops1, unsigned n1, const uint8_t *ops2, unsigned n2, int inc, uint8_t inc_cls) {
  struct st_ops a, b;
@@ -685,7 +686,7 @@ uint8_t ub_store_test_reduce(const struct ub_store_result *r, const uint8_t *ops
 #endif
 /* The runner's explicit job ends (ACTIVE -> DONE): its receipt through the reducer, into its own pool
  * slot. It keeps the runner slot and the lock until its JOB_DONE was taken (G3: its RAM outputs live
- * under the lock). inc_cls: rule 5's class when run 2 did not complete. */
+ * under the lock). inc_cls: the class when run 2 did not complete. */
 static void end_explicit(struct st *t, uint8_t inc_cls, uint8_t why) {
  struct st_job *j = &t->pool[t->ix];
  pipe_close(t);
@@ -700,7 +701,7 @@ static void end_explicit(struct st *t, uint8_t inc_cls, uint8_t why) {
  t->slot = SL_SETTLING; t->ev_between = 0;
  publish(t);
 }
-/* A flush's settlement follows its target write (model 5.3), the last op of run 2: a DONE `before`
+/* A flush's settlement follows its target write, the last op of run 2: a DONE `before`
  * copy is a side effect. */
 static uint8_t flush_class(const struct st *t, uint8_t cls) {
  uint8_t tc;
@@ -773,6 +774,25 @@ static void done_queued(struct st_job *j, uint8_t why) {
  j->res.job_id = j->id;
  j->state = JS_DONE;
 }
+/* A pending mark means an abandoned change only when read again under the lock. Never downgrade a running job's LOCK_EX. */
+static void observe_hold(struct st *t) {
+ if (t->write_hold || !t->write_enabled) return;
+ int own = t->lockfd >= 0;
+ int fd = own ? t->lockfd : open(UB_STORE_LOCK, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+ int mark = fd < 0 ? UB_USB_ERROR : ub_usb_mark(fd);
+ if (!own && mark == UB_USB_PENDING) {
+  if (!flock(fd, LOCK_SH | LOCK_NB)) mark = ub_usb_mark(fd);
+  else mark = errno == EWOULDBLOCK ? UB_USB_CLEAN : UB_USB_ERROR;
+ }
+ if (!own && fd >= 0) close(fd);
+ if (mark == UB_USB_FAILED) t->write_hold = UB_HOLD_IO;
+ if (mark == UB_USB_PENDING) t->write_hold = UB_HOLD_INTERRUPTED;
+ if (t->write_hold || t->mark_error != (mark == UB_USB_ERROR)) {
+  t->mark_error = mark == UB_USB_ERROR;
+  publish(t);
+ }
+}
+static int held(const struct st *t) { return t->write_hold || t->mark_error; }
 static int lock_take(struct st *t) {
  int fd = open(UB_STORE_LOCK, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
  if (fd < 0) return -1;
@@ -799,10 +819,11 @@ static int probe_wanted(const struct st *t) {
  return !t->gen_verified && (t->probe_out == UB_UFS_MM_VENDOR || t->probe_out == UB_UFS_MM_ANCHOR) && !t->probe_slow;
 }
 static int flush_eligible(const struct st *t, const struct st_dom *d) {
- return t->mstate == UB_STORE_M_VERIFIED && t->write_enabled && d->dirty && !d->unknown_held && !d->need_v_read;
+ return t->mstate == UB_STORE_M_VERIFIED && t->write_enabled && !held(t) && d->dirty && !d->unknown_held && !d->need_v_read;
 }
 static int explicit_eligible(const struct st *t, const struct st_job *j) {
- return ops_write(&j->run1) ? t->mstate == UB_STORE_M_VERIFIED && t->write_enabled : reads_allowed(t);
+ if (j->run1.exact) return t->mstate == UB_STORE_M_VERIFIED && t->raw_enabled && ub_ufs_media_pinned(&t->id);
+ return ops_write(&j->run1) ? t->mstate == UB_STORE_M_VERIFIED && t->write_enabled && !held(t) : reads_allowed(t);
 }
 static int eligible(const struct st *t, int kind, int ix, int dom) {
  switch (kind) {
@@ -868,7 +889,7 @@ static void freeze(struct st *t, struct st_dom *d) {
  * admission deadline (checked at the fork decision). sweep() runs only with a new lock: a held one may
  * cover a flush's staged dN.* files, which ram_taken() does not name. Nothing forks on a non-zero
  * return; L_GATE and L_NO_TOOL come after the job was set up (the caller ends it). */
-enum { L_FORKED = 0, L_LOCKED, L_STALE, L_LATE, L_HOLD, L_GATE, L_NO_TOOL };
+enum { L_FORKED = 0, L_LOCKED, L_STALE, L_LATE, L_HOLD, L_IO, L_GATE, L_NO_TOOL };
 #ifdef UB_HOST_TEST
 void (*ub_store_test_pre_fork)(void);        /* test hook: called in launch() after its sample, before its checks */
 #endif
@@ -891,6 +912,7 @@ static int launch(struct st *t, int kind, int ix, int dom, unsigned run) {
 #ifdef UB_HOST_TEST
  if (ub_store_test_pre_fork) ub_store_test_pre_fork();
 #endif
+ observe_hold(t);
  if (fresh) {
   if (!readable(t) || (kind == K_EXPLICIT && t->pool[ix].gen != t->epoch)) rc = L_STALE;
   else if (!eligible(t, kind, ix, dom)) rc = L_HOLD;   /* the admission deadline: one check, last, in fork_run() */
@@ -909,6 +931,7 @@ static int launch(struct st *t, int kind, int ix, int dom, unsigned run) {
   if (kind == K_FLUSH || kind == K_READ) t->dom_t[dom].in_flight = 1;
  } else {
   if (!job_live(t)) return L_STALE;
+  if (held(t) && ops_write(run ? &t->run2 : run_ops(t))) return L_IO;
   if (run == 1) { if ((rc = run2_eligible(t, &t->run2))) return rc; }
   else if (!eligible(t, t->kind, t->ix, t->dom)) return L_HOLD;   /* an exec retry of run 1 */
   if (run != t->run) { t->run = (uint8_t)run; t->tool_retry = 0; }
@@ -990,6 +1013,7 @@ static int fence(struct st *t) {
   int saved, reason;
   if (!d->d || !d->dirty || d->in_flight || d->notified || d->ev_settled) continue;
   if (!t->write_enabled) { saved = UB_STORE_APPLIED_ONLY; reason = UB_STORE_W_GATE; }
+  else if (held(t)) { saved = UB_STORE_NOT_SAVED; reason = UB_STORE_W_IO; }
   else if (t->mstate != UB_STORE_M_VERIFIED) { saved = UB_STORE_NOT_SAVED; reason = reason_of_state(t); }
   else continue;
   dom_settle(t, d, 0, saved, reason, 0);
@@ -1010,6 +1034,7 @@ static int retire(struct st *t) {
   if (j->state != JS_QUEUED) continue;
   if (!j->gen) why = j->admit_reason;
   else if (j->gen != t->epoch) why = UB_STORE_W_CONTINUITY;
+  else if (ops_write(&j->run1) && held(t)) why = UB_STORE_W_IO;
   else if (ops_write(&j->run1) && t->mstate == UB_STORE_M_READABLE && t->probe_out == UB_UFS_MM_UNVERIFIABLE) why = UB_STORE_W_UNVERIFIABLE;
   else if (n >= j->admitted_at + UB_STORE_ADMIT_MS) why = UB_STORE_W_LATE;
   else continue;
@@ -1056,10 +1081,10 @@ static void flush_between(struct st *t) {
  }
  rc = launch(t, K_FLUSH, -1, t->dom, 1);
  if (rc == L_FORKED) return;
- t->res.reason = rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_GATE ? UB_STORE_W_GATE : rc == L_NO_TOOL ? UB_STORE_W_NO_TOOL : reason_of_state(t);
- finish(t, rc == L_GATE || rc == L_HOLD ? UB_STORE_C_NOT_RUN : UB_STORE_C_FAILED);
+ t->res.reason = rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_IO ? UB_STORE_W_IO : rc == L_GATE ? UB_STORE_W_GATE : rc == L_NO_TOOL ? UB_STORE_W_NO_TOOL : reason_of_state(t);
+ finish(t, rc == L_IO || rc == L_GATE || rc == L_HOLD ? UB_STORE_C_NOT_RUN : UB_STORE_C_FAILED);
 }
-/* BETWEEN, after the owner's answer (J16-J18). */
+/* BETWEEN, after the owner's answer. */
 static void between_go(struct st *t) {
  uint8_t a = t->answer;
  int rc;
@@ -1068,7 +1093,7 @@ static void between_go(struct st *t) {
  if (a == ANS_ABORT) { end_explicit(t, UB_STORE_C_FAILED, UB_STORE_W_COMPOSE); return; }
  rc = launch(t, K_EXPLICIT, t->ix, -1, 1);
  if (rc == L_FORKED) return;
- end_explicit(t, UB_STORE_C_NOT_RUN, rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_GATE ? UB_STORE_W_GATE :
+ end_explicit(t, UB_STORE_C_NOT_RUN, rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_IO ? UB_STORE_W_IO : rc == L_GATE ? UB_STORE_W_GATE :
                                       rc == L_NO_TOOL ? UB_STORE_W_NO_TOOL : reason_of_state(t));
 }
 /* After a run was reaped: an exec retry (in the runner), the media machine after a fresh sample (G5, G7),
@@ -1077,6 +1102,9 @@ static void after_run(struct st *t, int status) {
  uint8_t cls, mm;
  int exited = status >= 0 && WIFEXITED(status), live;
  int no_exec = exited && WEXITSTATUS(status) == UB_UFS_EXEC && !t->g.n && !t->g.gap;   /* nothing at all came */
+ uint64_t took = now(t) - (t->deadline - UB_STORE_RUN_MS);
+ int own = t->kind == K_EXPLICIT && t->pool[t->ix].kind == UB_STORE_J_LOG;
+ if (took > 500 && !own && ops_write(run_ops(t))) ub_log_line("store", "write took %u ms", (unsigned)took);   /* whoever reads the stick had to wait */
  pipe_close(t);
  if (t->late) { reason_up(&t->res, UB_STORE_W_LATE); t->res.late = 1; }
  if (no_exec) {                                           /* nothing ran; one retry per logical run */
@@ -1086,7 +1114,7 @@ static void after_run(struct st *t, int status) {
    t->tool_retry = 1; t->tool_written = 0;
    rc = launch(t, t->kind, t->ix, t->dom, t->run);
    if (rc == L_FORKED) return;
-   why = rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_GATE ? UB_STORE_W_GATE : rc == L_NO_TOOL ? UB_STORE_W_NO_TOOL : reason_of_state(t);
+   why = rc == L_STALE ? UB_STORE_W_CONTINUITY : rc == L_IO ? UB_STORE_W_IO : rc == L_GATE ? UB_STORE_W_GATE : rc == L_NO_TOOL ? UB_STORE_W_NO_TOOL : reason_of_state(t);
   }
   for (unsigned i = 0; i < run_ops(t)->count; i++) t->res.op_class[t->run][i] = UB_UFS_FAILED;   /* nothing touched */
   if (t->kind == K_PROBE && why == UB_STORE_W_NO_TOOL && job_live(t)) probe_arm(t, 0);
@@ -1193,7 +1221,7 @@ static void handover_demote(struct st *t) {
   if (!run && j->handed1) continue;
   for (unsigned i = 0; i < o->count; i++) {
    uint8_t *c = &j->res.op_class[run][i];
-   if ((o->o[i].op == UB_UFS_OP_READ || o->o[i].op == UB_UFS_OP_LOAD) && (*c == UB_UFS_DONE || *c == UB_UFS_ABSENT)) {
+   if (ub_ufs_op_outputs(o->o[i].op) && (*c == UB_UFS_DONE || *c == UB_UFS_ABSENT)) {
     *c = UB_UFS_CONTINUITY;
     unlink_ram(o->ram[i]);
     changed = 1;
@@ -1216,7 +1244,7 @@ static int done_evidence(const struct st *t, int i) {
   if (!run && j->handed1) continue;
   for (unsigned k = 0; k < o->count; k++) {
    uint8_t c = j->res.op_class[run][k];
-   if ((o->o[k].op == UB_UFS_OP_READ || o->o[k].op == UB_UFS_OP_LOAD) && (c == UB_UFS_DONE || c == UB_UFS_ABSENT)) return 1;
+   if (ub_ufs_op_outputs(o->o[k].op) && (c == UB_UFS_DONE || c == UB_UFS_ABSENT)) return 1;
   }
  }
  return 0;
@@ -1235,6 +1263,31 @@ static void handover_sample(struct st *t) {
  }
  if (t->ev_between && !job_live(t)) end_explicit(t, UB_STORE_C_FAILED, UB_STORE_W_CONTINUITY);   /* BETWEEN on a gone attachment */
  handover_demote(t);                                  /* the finished job's reads */
+}
+/* The existing job slot keeps the RAM output private through this event.
+ * A late, missing or short file never supplies positive or negative evidence. */
+static void lend_exact(struct st *t, const struct st_job *j, struct ub_store_event *ev) {
+ struct ub_store_result *res = &ev->u.job.res;
+ if (res->cls != UB_STORE_C_DURABLE) return;
+ const struct st_ops *o = &j->run1;
+ int head = o->exact == UB_UFS_HEAD;
+ uint32_t limit = head ? UB_UFS_READ_CHUNK : UB_UFS_SYNC_MAX;
+ uint32_t n = 0;
+ int absent = res->op_class[0][0] == UB_UFS_ABSENT;
+ if (res->late || now(t) >= t->deadline) { res->late = 1; res->reason = UB_STORE_W_LATE; }
+ else if (t->mode != UB_UFS_MODE_VERIFIED || !t->g.probe_seen || t->g.gap || t->mstate != UB_STORE_M_VERIFIED || j->gen != t->epoch ||
+          !ub_ufs_media_same(&t->id,&t->job_media)) res->reason = UB_STORE_W_CONTINUITY;
+ else if (!absent && (file_load(o->ram[0],t->scratch,limit,&n) ||
+          (head && n != (o->file_size < limit ? o->file_size : limit)))) res->reason = UB_STORE_W_UNREAD;
+ else if (now(t) >= t->deadline) { res->late = 1; res->reason = UB_STORE_W_LATE; }
+ else {
+  ev->verified = 1;
+  if (!absent) { ev->u.job.bytes = t->scratch; ev->u.job.n = n; }
+  return;
+ }
+ res->cls = UB_STORE_C_FAILED;
+ res->op_class[0][0] = res->reason == UB_STORE_W_CONTINUITY ? UB_UFS_CONTINUITY : UB_UFS_FAILED;
+ unlink_ram(o->ram[0]);
 }
 /* One event, by priority (stale, viewed, settled, BETWEEN, the oldest JOB_DONE). A candidate that carries
  * evidence (a view with bytes, BETWEEN, a read's DONE/ABSENT) is handed over only after one sample in this
@@ -1284,6 +1337,7 @@ static int emit(struct st *t, struct ub_store_event *ev) {
    struct st_job *j = &t->pool[best];
    j->state = JS_EMITTED; t->emitted_ix = best;
    ev->kind = UB_STORE_EV_JOB_DONE; ev->u.job.job_id = j->id; ev->u.job.user = j->user; ev->u.job.res = j->res;
+   if (j->run1.exact) lend_exact(t,j,ev);
    return 1;
   }
  }
@@ -1315,6 +1369,7 @@ static int work(struct st *t) {
  if (t->tick_armed) {
   t->tick_armed = 0;
   sample(t, 0);
+  observe_hold(t);
   fence(t);
   if (t->pipe >= 0) drain(t);
   if (t->slot == SL_RUNNING && t->pid && n >= t->deadline) { t->slot = SL_OVERDUE; t->late = 1; publish(t); }
@@ -1372,6 +1427,7 @@ int ub_store_open(struct ub_store *s, const struct ub_store_cfg *cfg) {
   if (m == MAP_FAILED) t->usable = 0; else t->scratch = m;
  }
  if (!t->usable) return -1;
+ observe_hold(t);
  t->tick_armed = 1; t->kick = 1;
  sample(t, 0);
  return 0;
@@ -1386,12 +1442,12 @@ void ub_store_close(struct ub_store *s) {
 }
 int ub_store_domain_add(struct ub_store *s, const struct ub_store_domain *d) {
  struct st *t = S(s);
- if (reentered(t) || !d->id || d->id >= UB_STORE_D_MAX || t->dom_t[d->id].d || !path_ok(d->target, UB_UFS_STICK_PREFIX) ||
+ if (reentered(t) || !d->id || d->id >= UB_STORE_D_MAX || t->dom_t[d->id].d || !ub_ufs_strict_path_ok(d->target, UB_UFS_STICK_PREFIX) ||
      !d->freeze || !d->compose || !d->max_bytes || d->max_bytes > UB_STORE_DOMAIN_MAX ||
-     !ub_ufs_owned(d->target) || (d->before && (!path_ok(d->before, UB_UFS_STICK_PREFIX) || !ub_ufs_owned(d->before))) ||
-     (d->legacy && !path_ok(d->legacy, UB_UFS_STICK_PREFIX)) ||
+     !ub_ufs_owned(d->target) || (d->before && (!ub_ufs_strict_path_ok(d->before, UB_UFS_STICK_PREFIX) || !ub_ufs_owned(d->before))) ||
+     (d->legacy && !ub_ufs_strict_path_ok(d->legacy, UB_UFS_STICK_PREFIX)) ||
      (d->kind != UB_STORE_K_OVERLAY && d->kind != UB_STORE_K_DOCUMENT) ||
-     !d->admit_check != !d->admit_apply || !d->admit_apply != !d->covered) return -1;   /* all three or none (24) */
+     !d->admit_check != !d->admit_apply || !d->admit_apply != !d->covered) return -1;   /* all three admission hooks or none */
  t->dom_t[d->id].d = d;
  t->kick = 1;
  return 0;
@@ -1448,7 +1504,7 @@ void ub_store_tick(struct ub_store *s) {
  if (n >= t->last_reap + 1000) { ub_bus_blob_reap(); t->last_reap = n; }   /* never gated on the lock */
  t->tick_armed = 1;
 }
-int ub_store_submit(struct ub_store *s, const struct ub_store_job_spec *spec, uint32_t *job_id) {
+static int submit(struct ub_store *s, const struct ub_store_job_spec *spec, const struct st_ops *exact, uint32_t *job_id) {
  struct st *t = S(s);
  int free_ix = -1;
  unsigned waiting = 0;
@@ -1460,7 +1516,8 @@ int ub_store_submit(struct ub_store *s, const struct ub_store_job_spec *spec, ui
  if (free_ix < 0 || waiting >= UB_STORE_QUEUE) return -1;
  {
   struct st_job *j = &t->pool[free_ix];
-  if (ops_copy(t, &j->run1, spec->ops, spec->op_count, free_ix, 0)) { memset(&j->run1, 0, sizeof j->run1); return -1; }
+  if (exact) j->run1 = *exact;
+  else if (ops_copy(t, &j->run1, spec->ops, spec->op_count, free_ix, 0)) { memset(&j->run1, 0, sizeof j->run1); return -1; }
   if (ops_write(&j->run1) && !t->write_enabled) { memset(&j->run1, 0, sizeof j->run1); return -2; }
   j->kind = spec->kind; j->startup = spec->startup ? 1 : 0; j->run_count = spec->run_count; j->user = spec->user;
   if (!++t->next_id) t->next_id = 1;
@@ -1482,6 +1539,28 @@ int ub_store_submit(struct ub_store *s, const struct ub_store_job_spec *spec, ui
  }
  t->kick = 1;
  return 0;
+}
+int ub_store_submit(struct ub_store *s, const struct ub_store_job_spec *spec, uint32_t *job_id) {
+ return submit(s,spec,NULL,job_id);
+}
+int ub_store_read_exact(struct ub_store *s, const struct ub_bus_media_ref *media,
+                        const uint8_t *key, size_t n, unsigned kind, uint64_t size,
+                        void *user, uint32_t *job_id) {
+ struct st *t = S(s);
+ struct ub_store_job_spec spec = {.kind=UB_STORE_J_READ,.run_count=1,.op_count=1,.user=user};
+ struct st_ops o = {.count=1,.file_size=size};
+ if (!media || !ub_bus_media_valid(media) || !media->media_gen || media->media_gen != t->epoch ||
+     media->store_boot_lo != (uint32_t)t->boot || media->store_boot_hi != t->boot >> 32 ||
+     !t->raw_enabled || t->mstate != UB_STORE_M_VERIFIED || !ub_ufs_media_pinned(&t->id) ||
+     (kind != UB_UFS_HEAD && kind != UB_UFS_SYNC) || (kind == UB_UFS_HEAD) != !!size ||
+     !ub_ufs_exact_path(key,n)) return -1;
+ o.exact = (uint8_t)kind;
+ o.key_len = (uint16_t)n;
+ memcpy(o.key,key,n);
+ o.o[0].op = UB_UFS_OP_READ;
+ /* A reserved RAM name, reused only under the store's exclusive slot. */
+ memcpy(o.ram[0],UB_UFS_RAM_PREFIX "d6.meta",sizeof UB_UFS_RAM_PREFIX "d6.meta");
+ return submit(s,&spec,&o,job_id);
 }
 int ub_store_continue(struct ub_store *s, uint32_t job_id, int decision, const struct ub_store_op *ops2, uint8_t op_count2) {
  struct st *t = S(s);
@@ -1545,9 +1624,9 @@ static void on_commit(struct st *t, struct ub_bus_call *c, uint32_t domain, int 
  if (rc) { ub_bus_refuse(c, rc); return; }
  if (stage) {
   if (ub_bus_done(c, UB_BUS_OK, 0, 0) != 0) return;
- } else if (!t->write_enabled || t->mstate != UB_STORE_M_VERIFIED) {
+ } else if (!t->write_enabled || held(t) || t->mstate != UB_STORE_M_VERIFIED) {
   uint8_t r[UB_STORE_DONE_BODY];
-  uint32_t reason = t->write_enabled ? reason_of_state(t) : UB_STORE_W_GATE;
+  uint32_t reason = !t->write_enabled ? UB_STORE_W_GATE : held(t) ? UB_STORE_W_IO : reason_of_state(t);
   r[0] = (uint8_t)reason; r[1] = r[2] = r[3] = 0;
   if (ub_bus_done(c, t->write_enabled ? UB_STORE_NOT_SAVED : UB_STORE_APPLIED_ONLY, r, sizeof r) != 0) return;
  } else {
@@ -1651,6 +1730,8 @@ void ub_store_status(const struct ub_store *s, struct ub_store_state_hdr *out) {
  out->media_gen = readable(t) ? t->epoch : 0;
  out->media_state = t->mstate;
  out->write_gate = (uint8_t)t->write_enabled;
+ out->write_hold = t->write_hold;
+ if (t->mstate == UB_STORE_M_VERIFIED) out->volume = t->id;
  out->slot_state = wire_slot(t);
  out->job_id = t->slot == SL_IDLE || t->slot == SL_LOCKED_OUT ? 0 : t->res.job_id;
  out->overdue_ms = t->slot == SL_OVERDUE && now(t) > t->deadline ? (uint32_t)(now(t) - t->deadline) : 0;
@@ -1661,6 +1742,15 @@ void ub_store_media_ref(const struct ub_store *s, struct ub_bus_media_ref *out) 
  memset(out, 0, sizeof *out);
  if (!readable(t)) return;
  out->store_boot_lo = (uint32_t)t->boot; out->store_boot_hi = (uint32_t)(t->boot >> 32); out->media_gen = t->epoch;
+}
+int ub_store_volume(const struct ub_store *s, struct ub_ufs_media *out, uint32_t *media_gen) {
+ const struct st *t = CS(s);
+ memset(out, 0, sizeof *out);
+ *media_gen = 0;
+ if (t->mstate != UB_STORE_M_VERIFIED || !(t->id.flags & UB_UFS_ID_VOLUME)) return 0;
+ *out = t->id;
+ *media_gen = t->epoch;
+ return 1;
 }
 int ub_store_write_enabled(const struct ub_store *s) { return CS(s)->write_enabled; }
 void ub_store_dump(const struct ub_store *s, struct ub_bus_json *j) {
@@ -1673,6 +1763,7 @@ void ub_store_dump(const struct ub_store *s, struct ub_bus_json *j) {
  ub_bus_json_u32(j, "job", t->res.job_id);
  ub_bus_json_i32(j, "pid", (int32_t)t->pid);
  ub_bus_json_bool(j, "write_gate", t->write_enabled);
+ ub_bus_json_u32(j, "write_hold", t->write_hold);
  ub_bus_json_bool(j, "raw_enabled", t->raw_enabled);
  ub_bus_json_bool(j, "write_dropped", t->write_dropped);
  ub_bus_json_u32(j, "host", t->id.host_no);

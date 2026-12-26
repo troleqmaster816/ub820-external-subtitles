@@ -3,8 +3,8 @@
  *
  * A storage set is the class of firmware whose storage components (the 7 user-space files of
  * storage_sets.h and the kernel's storage functions) are identical modulo prelink metadata and
- * relocation, as the private storage-set tool proves offline from the extracts. At engage
- * start (with Helper) the player is sampled once: the SHA-256 of each file as the player holds it, and
+ * relocation. The set numbers in storage_sets.h reflect this comparison of firmware extracts.
+ * At startup engage samples the player once, taking the SHA-256 of each listed file and
  * the kernel's GNU build id from /sys/kernel/notes (the linker's hash of the running image, read
  * through sysfs: never /dev/mem, never /proc/kcore). The set is that of the one row of storage_sets.h
  * all eight identities equal; otherwise 0, and the store keeps raw reads and writes off. No version

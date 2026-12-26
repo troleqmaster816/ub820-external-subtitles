@@ -1,0 +1,255 @@
+{
+ "title": "external audio UI engine: silent change, route bits, remembered view",
+ "mutants": [
+  {"name": "mute_none", "what": "Never mark the serving plan muted", "job": "audio_test", "cases": ["mute_change"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "h->binding_gen[i] == a->bgen[i]) a->bind[i].plan->muted = 1;", "new": "h->binding_gen[i] == a->bgen[i]) (void)0;"}]},
+  {"name": "mute_failure_cause", "what": "Turn the muted plan's failure into a cause", "job": "audio_test", "cases": ["mute_ends_with_restore"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "(p->failed || p->muted) && h->mute != c->bound[r].binding", "new": "p->failed || p->muted"}]},
+  {
+   "name": "reason_lost_overwrite",
+   "what": "Overwrite the failure's reason with LOST on the restore",
+   "job": "audio_test",
+   "cases": [
+    "ended_change_not_pending"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "if (!h->action && !h->kept) h->reason = UB_AI_LOST;",
+     "new": "if (!h->action) h->reason = UB_AI_LOST;"
+    }
+   ]
+  },
+  {
+   "name": "status_not_applying",
+   "what": "Publish the new binding before its first file AU",
+   "job": "audio_test",
+   "cases": [
+    "mute_change"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " if (h->mute && (c->life.binding || c->life.stream > c->load.discs)) {",
+     "new": " if (0) {"
+    }
+   ]
+  },
+  {
+   "name": "departure_keeps_pick",
+   "what": "Keep the pick's attempt after the viewer's AUDIO left the change",
+   "job": "audio_test",
+   "cases": [
+    "audio_departure_during_mute"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "    if (!c->a.claim) ub_ac_finish(c,AC_SUPERSEDED);\n   }\n  }\n  h->external = h->mute = 0;",
+     "new": "   }\n  }\n  h->external = h->mute = 0;"
+    }
+   ]
+  },
+  {
+   "name": "off_keeps_mute",
+   "what": "Keep the mute on Off",
+   "job": "audio_test",
+   "cases": [
+    "off_during_pending"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " if (t->action == UB_AI_OFF) h->mute = 0;   /* Off returns from the muted binding itself */\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "load_keeps_mute",
+   "what": "Keep the mute across a title change",
+   "job": "audio_test",
+   "cases": [
+    "mute_scope_retire"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "  h->action = h->back = h->mute = h->ack = 0;",
+     "new": "  h->action = h->back = 0;"
+    }
+   ]
+  },
+  {"name": "selection_off_mutes", "what": "Mute when selection is disabled", "job": "audio_test", "cases": ["mute_selection_off"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (!h->selection) return;\n pthread_mutex_lock(&a->mtx);\n for", "new": " pthread_mutex_lock(&a->mtx);\n for"}]},
+  {"name": "past_end_format", "what": "Report a position past the file's end as unsupported", "job": "audio_test", "cases": ["late_failure"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "p->res.broken ? UB_AI_LOST : UB_AI_ENDED;", "new": "p->res.broken ? UB_AI_LOST : UB_AI_FORMAT;"}]},
+  {
+   "name": "objects_lost",
+   "what": "Drop the route's object bits",
+   "job": "audio_test",
+   "cases": [
+    "xg_return",
+    "ec3_return"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": " .objects = objects,",
+     "new": " .objects = 0*objects,"
+    }
+   ]
+  },
+  {"name": "codec_objects_dropped", "what": "Drop the route bits from the topic", "job": "bus_audio_private_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "   else if (j==10 && v<=127 && (v&(UB_AI_AUTO_PCM|UB_AI_AUTO_FILE))!=UB_AI_AUTO_FILE) t->objects=v;\n", "new": ""}]},
+  {"name": "view_missing", "what": "Publish no remembered view while off", "job": "audio_memory_test", "cases": ["remembered_view"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " audio_view(a);\n decoders(a,media);", "new": " decoders(a,media);"}]},
+  {
+   "name": "red_fresh_pick",
+   "what": "Treat RED as a fresh pick",
+   "job": "audio_memory_test",
+   "cases": [
+    "remembered_view"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  if (m.action == UB_AI_RECALL) {   /* RED:",
+     "new": "  if (m.action == UB_AI_RECALL && 0) {   /* RED:"
+    }
+   ]
+  },
+  {
+   "name": "recall_resaves",
+   "what": "Write an unchanged recalled row again",
+   "job": "audio_memory_test",
+   "cases": [
+    "save_off_forget"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  if (a->recalling && !memcmp(row,a->row,n)) { a->remembered=t->h.rev; return; }   /* unchanged */\n",
+     "new": "  (void)n;\n"
+    }
+   ]
+  },
+  {
+   "name": "recall_unsaved",
+   "what": "Report a recall unsaved although memory holds it",
+   "job": "audio_memory_test",
+   "cases": [
+    "save_off_forget"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " t->saved=!a->mem.count;   /* memory already holds this choice when nothing newer is pending */\n",
+     "new": ""
+    }
+   ]
+  },
+  {"name": "second_change_unmuted", "what": "Leave a second change's serving binding unmuted", "job": "audio_test", "cases": ["mute_second_change"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (h->mute != c->life.binding && c->life.binding && r < 2", "new": " if (!h->mute && c->life.binding && r < 2"}]},
+  {
+   "name": "second_change_rev",
+   "what": "Report the second change's unheard revision as active",
+   "job": "audio_test",
+   "cases": [
+    "mute_second_change"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "  if (!h->mute) { h->mute_rev = c->bound[r].revision;",
+     "new": "  { h->mute_rev = c->bound[r].revision;"
+    }
+   ]
+  },
+  {
+   "name": "pair_objects_unknown",
+   "what": "Leave an E-AC-3 7.1 pair's objects unknown",
+   "job": "audio_test",
+   "cases": [
+    "ec3_71_reader",
+    "pair_variable"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "r->cbr.kind==UB_AUD_F_EAC3 ?\n",
+     "new": "r->cbr.kind==UB_AUD_F_EAC3 && u[4]<=1 ?\n"
+    }
+   ]
+  },
+  {
+   "name": "view_aliases_live",
+   "what": "Overwrite the live choice's path and size with the remembered view",
+   "job": "audio_memory_test",
+   "cases": [
+    "view_keeps_live",
+    "view_sequences"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  memcpy(a->view,r,ub_am_bytes(r));",
+     "new": "  memcpy(a->view,r,ub_am_bytes(r)); memcpy(a->path,r+UB_AM_ROW,n); a->topic.path=a->path; a->topic.length=n; a->topic.size=ub_bus_get32(r+32);"
+    }
+   ]
+  },
+  {
+   "name": "view_in_window",
+   "what": "Show the view while a pick's report has no source yet",
+   "job": "audio_memory_test",
+   "cases": [
+    "view_keeps_live"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->state.actual==UB_AI_DISC && !a->ticket",
+     "new": "t->state.actual!=UB_AI_EXTERNAL && !a->ticket"
+    }
+   ]
+  },
+  {
+   "name": "reader_keeps_view_live",
+   "what": "Decode the view into the live choice's fields",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "memory_codec"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": " if (!out && i == n && op == UB_AUD_TOPIC && t->remembered",
+     "new": " if (0 && !out && i == n && op == UB_AUD_TOPIC && t->remembered"
+    }
+   ]
+  },
+  {
+   "name": "wire_sends_live",
+   "what": "Send the live choice in the view's path block",
+   "job": "audio_memory_test",
+   "cases": [
+    "view_keeps_live"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  if (t->remembered) {   /* the wire's path block",
+     "new": "  if (0) {   /* the wire's path block"
+    }
+   ]
+  },
+  {
+   "name": "red_compares_live",
+   "what": "RED recalls the live choice's row instead of the remembered view",
+   "job": "audio_memory_test",
+   "cases": [
+    "view_keeps_live"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "   if (!t->remembered || !audio_recall_row(a,ub_am_find(&a->mem,&t->h,NULL,1))) return 0;",
+     "new": "   if (!t->remembered || !audio_recall_row(a,({uint8_t l[UB_AM_MAX]; ub_am_row(l,t,a->companion,t->token,0,NULL); ub_am_find(&a->mem,&t->h,l,1);}))) return 0;"
+    }
+   ]
+  }
+ ]
+}

@@ -1,5 +1,5 @@
-/* The player's ESL_Set_Attr record as Helper's own engines (PGS, TEXT own and
- * shadow) must read it. Stock firmware, apl_meda_bdplay, every caller of
+/* The player's ESL_Set_Attr record as Helper's PGS and TEXT engines
+ * must read it. Stock firmware, apl_meda_bdplay, every caller of
  * 0x143c0:
  *
  *   [0] selector  [1] character code  [2] -position  [3] size  [4] sync (s)

@@ -1,4 +1,4 @@
-/* The frozen bus headers compiled as payload code: -ffreestanding -nostdlib -fPIC with the payloads'
+/* The bus headers compiled as payload code: -ffreestanding -nostdlib -fPIC with the payloads'
  * ARM flags (tests/run_tests.py, job bus_headers). Each function makes the compiler generate the
  * inline codec and validators, so their code, not only their declarations, meets the payload rules:
  * no import beyond memcpy/memset/memmove, no integer division helper. Never linked into anything. */

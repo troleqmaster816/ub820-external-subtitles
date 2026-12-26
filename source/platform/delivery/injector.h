@@ -7,6 +7,8 @@ struct ub_hook_spec {
  const char *replacement,*original_pointer;
  const unsigned char *expected,*trampoline;
  uint32_t trampoline_length;
+ uint32_t in_program;   /* a pre-main variant with a library (module below): 1 when this hook lies in the program
+                         * instead (build.py: a hook without "source_image"); 0 otherwise */
 };
 struct ub_binding { const char *symbol; uint32_t value; };
 /* One firmware build a payload can go into: that executable's exact hash and
@@ -17,9 +19,10 @@ struct ub_payload_variant {
  const struct ub_hook_spec *hooks; unsigned hook_count;
  const struct ub_binding *bindings; unsigned binding_count;
  uint32_t gateway_hint;
- /* Pre-main payloads only: the library all hooks lie in (absolute path) and
-  * its SHA-256 in this firmware, as ub_patch_variant; 0 when they lie in the
-  * program itself (build.py: the manifest hooks' one "source_image"). */
+ /* Pre-main payloads only: the one library hooks lie in (absolute path) and
+  * its SHA-256 in this firmware, as ub_patch_variant; 0 when they all lie in the
+  * program itself (build.py: the manifest hooks' one "source_image"; a hook
+  * without it lies in the program, its in_program 1). */
  const char *module,*module_sha256;
 };
 struct ub_payload {
@@ -127,4 +130,21 @@ int ub_firmware_match(const char *have,const char *pinned);
  * the same file, or a 1.85 build whose code is byte-identical. A data-only
  * 1.85 match is NOT injectable. */
 int ub_firmware_injectable(const char *have,const char *pinned);
+/* A file's content identity in engage: its SHA-256 once per (dev, ino, size) and Helper run. The
+ * player's programs and libraries live on the read-only romfs/cramfs, so within a boot that triple
+ * names the content; every hash of a program or library file goes through this one cache (the
+ * launch plans, the process gate, the firmware check). stat follows links (/proc/<pid>/exe is the
+ * running image). 0, or -1 when path is not a nonempty regular file or cannot be read to its end
+ * (nothing is cached then). */
+struct ub_file_sha { unsigned long long dev,ino; long long size; char sha[65]; };
+int ub_file_identity(const char *path,struct ub_file_sha *out);
+/* The SHA-256 pins a program file is checked against: payload's 1.82 one (its first variant) and
+ * its 1.85 one (a variant labelled 1.85, else the code/data tables of ub_firmware_match), or for a
+ * part without payload pinned and its 1.85 build from those tables. A pin not known is 0. */
+struct ub_payload;
+void ub_firmware_pins(const struct ub_payload *payload,const char *pinned,const char **pin182,const char **pin185);
+/* The evidence of a refusal, for one log line: "<path> sha <16 hex>, <size> B; expected 1.82
+ * <8 hex> or 1.85 <8 hex>" (a pin of 0 is left out; a /proc/<pid>/exe path is shown as the file it
+ * links to; sha 0 or "" says "unreadable"). Always NUL-terminated within cap (cap > 0). */
+void ub_firmware_describe(char *out,size_t cap,const char *path,const char *sha,const char *pin182,const char *pin185);
 #endif

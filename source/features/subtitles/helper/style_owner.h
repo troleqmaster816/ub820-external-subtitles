@@ -95,7 +95,7 @@ static int style_visible(const struct style_doc *d) {
  return !ub_bus_blob_none(&d->ref) ? BASE_HASH : style_known_bit(d) ? BASE_ABSENT : BASE_UNKNOWN;
 }
 static uint32_t style_pub_seen;   /* the generation the last style_publish published */
-/* O1: every publication records per document what readers see and from which generation; a change of what they
+/* Every publication records per document what readers see and from which generation; a change of what they
  * see never reuses a generation already published (one advance per publication, never on a path that advanced). */
 static void style_publish(void) {
  for (unsigned i = 0; i < 2; i++) {
@@ -119,6 +119,10 @@ static const char *style_doc_problem(int rc) {
 }
 
 static void style_green_look_event(uint32_t chg, int saved, int reason, uint32_t gen);   /* GREEN's join (below) */
+/* the user's fonts from the stick (user_fonts.h, included after this file): their start, step and the topic's fonts ref */
+static void uf_start(void);
+static void uf_step(void);
+static void uf_topic_fonts(struct ub_bus_blob_ref *out);
 static struct ub_module *style_module(void);
 /* ---- the document domains ------------------------------------------------------------------- */
 static void style_freeze_one(void *user, unsigned i) {
@@ -190,7 +194,7 @@ static void style_dom_event(void *user, const struct ub_store_event *ev) {
           ub_ledger_outcome(ev->u.settled.saved, ev->u.settled.reason, o, sizeof o));
   }
   /* the stick holds the frozen bytes; they are the base only when nothing newer is staged (a newer commit's
-   * base is its own, O2; GREEN's keeps the active one's) */
+   * base is its own; GREEN's keeps the active one's) */
   if (ev->u.settled.mark && ev->u.settled.saved == UB_STORE_SAVED && !d->unit.pend) { d->base = BASE_HASH; style_sha(d->frozen, d->frz_n, d->base_sha); }
   if (ev->u.settled.mark) d->frz_present = 0;   /* released */
   style_publish();
@@ -272,11 +276,12 @@ static uint16_t style_render(struct ub_module *m, uint8_t *body, uint16_t cap) {
  (void)m;
  if (cap < UB_STYLE_TOPIC_BYTES || !style_epoch) return 0;
  style_topic_build(&t);
+ uf_topic_fonts(&t.fonts);
  ub_style_topic_put(body, &t);
  return UB_STYLE_TOPIC_BYTES;
 }
 
-/* ---- STYLE_SAVE (prepare, DONE, commit; 4.6) ---------------------------------------------------- */
+/* ---- STYLE_SAVE (prepare, DONE, commit) ---------------------------------------------------- */
 static int style_brightness_doc_apply(uint8_t *doc, uint32_t *n, uint32_t scope, uint32_t pct);
 static struct ub_module *style_module(void);
 /* The room's blob into the document's staging buffer, GREEN's edit of every scope re-applied when the draft is older
@@ -321,9 +326,9 @@ static void style_request(struct ub_bus_call *c) {
  for (unsigned i = 0; i < 2; i++) {
   struct style_doc *d = &style_docs[i];
   if (!have[i]) continue;
-  /* expected_base (O2, before the new ref is installed): the bytes readers saw at the draft's base generation, when that
+  /* expected_base (before the new ref is installed): the bytes readers saw at the draft's base generation, when that
    * generation lies in the current publication [pub_from, the one before this commit]; else unknown, so the stick's
-   * bytes are kept as before. Your style (O3): always unknown (the room's copy is not a read of the stick's). */
+   * bytes are kept as before. Your style: always unknown (the room's copy is not a read of the stick's). */
   if (!i && d->pub_kind != BASE_UNKNOWN && s.base_generation && (int32_t)(s.base_generation - d->pub_from) >= 0 &&
       (int32_t)(before - s.base_generation) >= 0) {
    d->base = d->pub_kind; memcpy(d->base_sha, d->pub_sha, sizeof d->base_sha);
@@ -528,8 +533,8 @@ static void style_green_request(struct ub_bus_call *c) {
  ub_engage_status(&st);
  memset(r4, 0, sizeof r4);
  if (!st.write_gate) { ub_bus_put32(r4, UB_STORE_W_GATE); r = ub_bus_done(c, UB_STORE_APPLIED_ONLY, r4, sizeof r4); }
- else if (st.media_state != UB_STORE_M_VERIFIED) {
-  reason = st.media_reason ? st.media_reason : UB_STORE_W_NO_MEDIA; ub_bus_put32(r4, reason);
+ else if (st.write_hold || st.media_state != UB_STORE_M_VERIFIED) {
+  reason = st.write_hold ? UB_STORE_W_IO : st.media_reason ? st.media_reason : UB_STORE_W_NO_MEDIA; ub_bus_put32(r4, reason);
   r = ub_bus_done(c, UB_STORE_NOT_SAVED, r4, sizeof r4);
  } else { r = ub_bus_defer(c, UB_STYLE_GREEN_DEFER_MS, &ref); deferred = 1; }
  if (r) return;   /* turned into BUSY or already answered: nothing applied */
@@ -570,6 +575,7 @@ static void style_start(void){
  style_ready=1;
  style_domains();
  style_fonts_start();
+ uf_start();
  style_advance();
  style_publish();
 }
@@ -594,5 +600,6 @@ static void style_step(struct ub_part *p,struct ub_target *t){
  (void)p;(void)t;
  style_blob_step();
  style_fonts_step();
+ uf_step();
 }
 #endif

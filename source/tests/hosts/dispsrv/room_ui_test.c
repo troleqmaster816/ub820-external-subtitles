@@ -5,7 +5,7 @@
  * topic with blobs before every room tick; the room's STYLE_SAVE read from the blobs it sent and
  * answered after the next publication), and the engine's status. Checks what the remote does to the look, what the preview and the saved files
  * hold, and the room's rules: a look keeps the file's text, brightness stays through a
- * look change, Your style goes aside, no engine means Classic only, the OPTION rewrite. Shape S of the look save:
+ * look change, Your style goes aside, no engine means Classic only, the OPTION rewrite. Saving a look:
  * the base of every request read from the body the room sent (sent_save), DONE handed over
  * before its topic (engage_answer, tick_quiet: the real bus's order), engage restarts (another epoch). */
 #define _GNU_SOURCE
@@ -20,11 +20,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-static char d_style[256],d_yours[256],d_next[256],d_ynext[256],d_status[256],d_request[256],d_fonts[256];
+static char d_style[256],d_yours[256],d_next[256],d_ynext[256],d_status[256],d_request[256];
 static uint32_t seconds=100;
 static int test_clock(clockid_t id,struct timespec *out){assert(id==CLOCK_MONOTONIC);out->tv_sec=seconds;out->tv_nsec=0;return 0;}
 #define clock_gettime test_clock
-#define RO_FONT_INDEX d_fonts
 static char d_font[256];   /* Helper fonts in place: d_font<file> */
 #define UB_ST_BUNDLED_FONT_PREFIX d_font
 #define UB_SYNC_LINK_CORE test_sync_core   /* a Helper core behind links.h's ub_sync_link, below */
@@ -41,8 +40,12 @@ int test_link_mutate(struct helper_link *l, uint16_t op, const void *body, uint1
 /* the last STYLE_SAVE the room sent, decoded as engage decodes it */
 static struct ub_style_save sent_save(void){struct ub_style_save s;assert(sent_n&&!ub_style_save_get(sent_body,sizeof sent_body,&s));return s;}
 #undef clock_gettime
+#define UB_CASE_TEST "room_ui_test"
+#include "tests/ub_test_case.h"
 #include "tests/hosts/dispsrv/slot_test.h"
 #include "tests/hosts/dispsrv/sub_link_fake.h"
+#include "tests/platform/ui/vscroll_fake.h"
+#include "tests/hosts/dispsrv/dark_fake.h"
 
 /* ---- CTK stubs that remember what the room shows ---- */
 struct widget {char name[96],text[160];int state,shown,sensitive,progress;};
@@ -63,11 +66,11 @@ Widget CTK_stock_button_new(int style,const char *text){return wnew();}
 Widget CTK_text_button_new(const char *text){Widget w=wnew();snprintf(W_(w)->text,sizeof W_(w)->text,"%s",text);return w;}
 Widget CTK_pixmap_new(int kind,const char *path){Widget w=wnew();snprintf(W_(w)->text,sizeof W_(w)->text,"%s",path);return w;}
 TYPE(CTK_window_get_type) TYPE(CTK_fixed_get_type) TYPE(CTK_button_get_type) TYPE(CTK_imagebutton_get_type) TYPE(CTK_pixmap_get_type)
-TYPE(gtk_container_get_type) TYPE(gtk_fixed_get_type) TYPE(gtk_label_get_type) TYPE(gtk_range_get_type) TYPE(gtk_misc_get_type)
+TYPE(gtk_container_get_type) TYPE(gtk_fixed_get_type) TYPE(gtk_label_get_type) TYPE(gtk_misc_get_type)
 Widget gtk_type_check_object_cast(Widget w,GType type){return w;}
 void gtk_widget_set_name(Widget w,const char *name){snprintf(W_(w)->name,sizeof W_(w)->name,"%s",name);}
 static unsigned show_calls;
-void gtk_widget_show(Widget w){W_(w)->shown=1;show_calls++;}void gtk_widget_hide(Widget w){W_(w)->shown=0;}
+void gtk_widget_show(Widget w){W_(w)->shown=1;show_calls++;vs_visible(w,1);}void gtk_widget_hide(Widget w){W_(w)->shown=0;vs_visible(w,0);}
 void gtk_widget_set_state(Widget w,int s){W_(w)->state=s;}void gtk_widget_set_sensitive(Widget w,int s){W_(w)->sensitive=s;}
 void gtk_widget_destroy(Widget w){W_(w)->name[0]=0;}
 VOID(gtk_widget_set_usize,(Widget w,int width,int height)) VOID(gtk_widget_set_uposition,(Widget w,int x,int y))
@@ -78,14 +81,18 @@ void CTK_pixmap_set(Widget w,const char *p){gtk_label_set_text(w,p);}
 VOID(gtk_label_set_justify,(Widget w,int alignment))
 VOID(CTK_window_set_layer,(Widget w,int layer)) VOID(CTK_fixed_set_shape,(Widget w,int shape)) VOID(CTK_fixed_set_alpha,(Widget w,int alpha))
 VOID(CTK_button_set_shape,(Widget w,int shape)) VOID(CTK_imagebutton_set_bgpixmap,(Widget w,int state,const char *path))
-Widget CTK_vscrollbar_new(void *adjustment){return wnew();} void *gtk_adjustment_new(float v,float lo,float hi,float step,float page,float size){return (void *)1;}
+Widget CTK_vscrollbar_new(void *adjustment){return vs_made(wnew(),adjustment);}   /* the scroll indicator on vscroll_fake.h */
+void *gtk_adjustment_new(float v,float lo,float hi,float step,float page,float size){return vs_adjustment(v,lo,hi,step,page,size);}
 static float adj_value;static int adj_sets;void gtk_adjustment_set_value(void *a,float v){(void)a;adj_value=v;adj_sets++;}
-VOID(gtk_range_set_adjustment,(Widget w,void *adjustment)) VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
+VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
 unsigned int g_timeout_add(unsigned int interval,int (*fn)(void *),void *arg){return 1;}
 unsigned int gtk_signal_connect(Widget w,const char *name,void (*fn)(Widget,void *),void *arg){return 1;}
 #pragma GCC diagnostic pop
 
 static unsigned checks;
+/* a widget of the open popup shows exactly s */
+static int pop_has(const char *s);
+static const char *pop_text(const char *name);
 static void put(const char *path,const char *text){FILE *f=fopen(path,"w");assert(f);assert(fputs(text,f)>=0);assert(!fclose(f));}
 static char *slurp(const char *path){static char b[1<<16];FILE *f=fopen(path,"r");size_t n;if(!f)return 0;n=fread(b,1,sizeof b-1,f);fclose(f);b[n]=0;return b;}
 static const char *text_of(Widget w){return W_(w)->text;}
@@ -101,6 +108,27 @@ static uint32_t eng_epoch=1;                        /* its STYLE epoch (a restar
 static struct { struct ub_bus_blob_ref ref; char text[1<<16]; size_t n; int have; } eng_doc[2];
 static struct { int have; uint32_t ticket; uint8_t state; int32_t result; } eng_answer;
 static int eng_look_unknown;   /* engage has a look it could not publish yet: no ref, known bit clear */
+/* engage's user-font owner: its index (font_index.h) as a blob of its own, its ref in every topic (zero: none yet) */
+static struct { struct ub_bus_blob_ref ref; int have; } eng_fonts;
+static void fonts_blob(const void *b,uint32_t n){
+ if(eng_fonts.have)ub_bus_blob_drop(&eng_fonts.ref);
+ eng_fonts.have=0;memset(&eng_fonts.ref,0,sizeof eng_fonts.ref);
+ if(b){assert(!ub_bus_blob_put(b,n,&eng_fonts.ref));eng_fonts.have=1;}
+}
+/* an index of n rows (state, more) through the owner's own codec */
+static void fonts_index(unsigned state,const struct ub_font_row *rows,unsigned n,unsigned more){
+ static uint8_t b[UB_FONT_INDEX_MAX];struct ub_font_index_hdr h;unsigned i;
+ assert(n<=UB_UF_ROWS);h.state=(uint8_t)state;h.count=(uint8_t)n;h.more=(uint8_t)more;
+ ub_font_index_put_hdr(b,&h);for(i=0;i<n;i++)ub_font_index_put_row(b,i,&rows[i]);
+ assert(!ub_font_index_get(b,ub_font_index_bytes(n),&h));
+ fonts_blob(b,ub_font_index_bytes(n));
+}
+/* a row: why, its id from k (OK and SAME_AS), the font's name, the file's name as the owner composes it */
+static struct ub_font_row font_row(unsigned why,unsigned k,const char *name,const char *file,unsigned same_as){
+ struct ub_font_row r;memset(&r,0,sizeof r);r.why=(uint8_t)why;r.same_as=(uint8_t)same_as;
+ snprintf(r.id,sizeof r.id,"%016x",k);ub_font_ascii_put(r.name,sizeof r.name,name);ub_font_file_put(r.file,(const uint8_t *)file,strlen(file));
+ return r;
+}
 static void engage_doc(unsigned i,const char *path,struct ub_bus_blob_ref *out){
  char *t=slurp(path);size_t n=t?strlen(t):0;
  if(!t||!n){if(eng_doc[i].have)ub_bus_blob_drop(&eng_doc[i].ref);eng_doc[i].have=0;memset(out,0,sizeof *out);return;}
@@ -122,6 +150,8 @@ static void engage_publish(void){
  if(!ub_style_ref_zero(&t.look))t.look_hash=0x5eed0000u|(uint32_t)eng_doc[0].n;
  t.known=3;   /* engage read the stick (absent documents included) */
  if(eng_look_unknown){memset(&t.look,0,sizeof t.look);t.look_hash=0;t.known&=~1u;}
+ /* Every snapshot carries the fonts ref (the 184-byte topic; a reader refusing it would see no snapshot at all) */
+ t.fonts=eng_fonts.ref;
  for(unsigned i=0;i<UB_STYLE_C_COUNT;i++){
   t.comp[i].version=gen;t.comp[i].saved=gen?(usb?UB_STORE_SAVED_V:1u):UB_SYS_SAVED_NONE;
   t.comp[i].reason=gen&&!usb?UB_STORE_W_NO_MEDIA:0;t.comp[i].media_gen=gen&&usb?1u:0u;
@@ -336,6 +366,9 @@ static void enc_record(uint32_t seq,uint32_t flags,unsigned char k){
  r->cand[1].enc=6;ui_copy(r->cand[1].sample,"Ma m\xc3\xa8re arrive demain.",UB_ENC_SAMPLE);
  r->cand[2].enc=18;ui_copy(r->cand[2].sample,"Ma m\xd7\x98re arrive demain.",UB_ENC_SAMPLE);
 }
+static int pop_has(const char *s){unsigned k;for(k=0;k<48;k++)if(rs.w.pw[k]&&!strcmp(W_(rs.w.pw[k])->text,s))return 1;return 0;}
+/* the text of the open popup's widget of that name ("" none) */
+static const char *pop_text(const char *name){unsigned k;for(k=0;k<48;k++)if(rs.w.pw[k]&&!strcmp(W_(rs.w.pw[k])->name,name))return W_(rs.w.pw[k])->text;return "";}
 /* a window registration the CTK refuses (a build that fails after CTK_window_new) */
 static unsigned refused_regs;static int refuse_reg(Widget w){(void)w;refused_regs++;return -1;}
 /* a window that only holds the slot */
@@ -349,7 +382,7 @@ int main(void){
 #define PATH(v,n) snprintf(v,sizeof v,"%s/%s",dir,n)
  PATH(d_style,"style.cfg");PATH(d_yours,"yours.cfg");PATH(d_next,"style.next");PATH(d_ynext,"yours.next");PATH(d_status,"style.status");
  PATH(d_request,"style.request");
- PATH(d_fonts,"fonts.index");PATH(d_font,"font_");
+ PATH(d_font,"font_");
  mkdir(UB_BUS_ROOT,0700);mkdir(UB_BUS_BLOB_DIR,0700);
  {uint64_t b=0;assert(!ub_bus_proc_birth((uint32_t)getpid(),&b));engage_self.pid=(uint32_t)getpid();engage_self.birth=b;engage_self.role=UB_BUS_ROLE_ENGAGE;}
  slot_start();   /* the overlay manager: every window is a modal of its slot */
@@ -365,6 +398,20 @@ int main(void){
  {struct ub_sub_room_preview f;assert(sl.room_open&&pv_facts(&f)&&f.seq&&f.profile==UB_SUB_RP_HDR&&f.plate==0&&f.font_percent==122&&f.position==-8);}
  p=pv();assert(p&&strstr(p,"# my notes\n"));
  assert(rm_doc_parse(chk,p,(uint32_t)strlen(p))==RM_DOC_OK&&chk->problems==0);checks++;
+ if(ub_case_begin("digit_preview",0)){
+  hl.model.have_sys=1;hl.model.sys.hdr.flags=UB_SYS_F_REMOTE_KEYS|UB_SYS_F_EXTSUB|UB_SYS_F_ALT_DIGITS;
+  ub_ov_refresh(&ovm);
+  assert((ovm.policy&UB_KEY_ALT_DIGITS)&&remote_key(0x19)&&rs.open&&rs.clean);
+  key(KEY_UP);assert(!rs.clean);
+  key(0x18);assert(rs.open&&rs.tab==RT_LOOKS);
+  hl.model.have_sys=0;hl.model.sys.hdr.flags=0;ub_ov_refresh(&ovm);
+  ub_case_end(0,0);
+ }
+ if(!ub_case_begin("room_controls",0)){
+  free(chk);
+  if(ub_case_finish())return 1;
+  printf("room_ui_test passed (digit preview)\n");return 0;
+ }
  /* the footer names brightness of what is watched: HDR here, 70 % */
  assert(!strcmp(text_of(rs.w.keytext[1]),"Brightness 70%")&&!strcmp(text_of(rs.w.out_lbl),"HDR10"));
  assert(strstr(text_of(rs.w.tile_cap[0]),"\xe2\x97\x8f Classic"));checks++;
@@ -438,7 +485,12 @@ int main(void){
  key(KEY_UP);key(KEY_RIGHT);key(KEY_RIGHT);assert(rs.hsel==RH_SCOPE);key(KEY_OK);assert(rs.popup==RP_SCOPE);
  key(KEY_DOWN);key(KEY_DOWN);key(KEY_OK);assert(rs.scope==2&&!strcmp(text_of(rs.w.scope_btn),"Applies to: HDR"));
  key(KEY_LEFT);assert(rs.tab==RT_DETAILS);key(KEY_DOWN);assert(rs.focus==RF_GROUPS&&rs.grp==RG_TEXT);key(KEY_OK);
+ /* the details' scroll indicator (more rows than RO_DET_ROWS): the bar's own adjustment, as libctk draws its arrows */
+ {unsigned ids[RM_KEYS],n=ro_group_keys(rs.grp,ids);struct vs_bar *b=vs_bar(rs.w.det_scroll);
+  assert(n>RO_DET_ROWS&&rs.det_first==0&&b->shown&&b->range==b->watched&&vs_field(rs.w.det_scroll,5)==(float)n&&vs_field(rs.w.det_scroll,9)==(float)RO_DET_ROWS&&!b->up&&b->down);}
  {unsigned i;for(i=0;i<8;i++)key(KEY_DOWN);}assert(rs.det_sel==8);   /* text.brightness */
+ {unsigned ids[RM_KEYS],n=ro_group_keys(rs.grp,ids);struct vs_bar *b=vs_bar(rs.w.det_scroll);
+  assert(rs.det_first==3&&vs_field(rs.w.det_scroll,6)==3.0f&&b->shown&&b->up&&b->down==(rs.det_first+RO_DET_ROWS<n));checks++;}
  assert(strstr(text_of(rs.w.det_info),"[style.hdr]  text.brightness = 71%"));
  {unsigned r=rs.det_sel-rs.det_first;assert(W_(rs.w.det_mark[r])->shown&&W_(rs.w.det_bar[r])->shown&&W_(rs.w.det_bar[r])->progress==71);}
  key(KEY_RED);assert(rm_from(&ro_m.doc,RM_SCOPE_HDR,RMK_BRIGHTNESS)==RM_SCOPE_PRESET&&strstr(text_of(rs.w.det_info),"text.brightness = native"));checks++;
@@ -547,7 +599,7 @@ int main(void){
  tick(3);assert(!ro_m.wait&&!ro_m.refused&&ro_m.retry);   /* the same epoch: held */
  eng_epoch++;tick(1);assert(ro_m.wait&&ro_m.sent_epoch==eng_epoch);
  assert(answer_save(&what,&fp,&pos,0)&&(what&UB_STYLE_W_LOOK));tick(1);assert(!ro_m.wait);checks++;
- /* a save whose parts were saved on two attachments says so (W4), not a plain saved */
+ /* a save whose parts were saved on two attachments says so, not a plain saved */
  {char b[160],keep_notice[sizeof rs.notice];struct ub_style_topic keep=ro_topic;unsigned w=ro_m.saved_what;
   memcpy(keep_notice,rs.notice,sizeof rs.notice);rs.notice[0]=0;
   ro_m.saved_what=UB_STYLE_W_LOOK|UB_STYLE_W_CLASSIC;
@@ -555,7 +607,7 @@ int main(void){
   ro_topic.comp[UB_STYLE_C_LOOK].saved=ro_topic.comp[UB_STYLE_C_CLASSIC].saved=UB_STORE_SAVED_V;
   ro_topic.comp[UB_STYLE_C_LOOK].media_gen=1;ro_topic.comp[UB_STYLE_C_CLASSIC].media_gen=2;
   rs.usb=ro_saved_view();assert(rs.usb&&ro_notice_text(b,sizeof b)&&!strcmp(b,"Saved on different USB sticks"));
-  /* W4: a save settled SAVED on one stick says "Saved"; pending, or superseded by a newer save, says nothing */
+  /* A save settled SAVED on one stick says "Saved"; pending, or superseded by a newer save, says nothing */
   ro_topic.comp[UB_STYLE_C_CLASSIC].media_gen=1;assert(ro_notice_text(b,sizeof b)&&!strcmp(b,"Saved"));
   ro_topic.comp[UB_STYLE_C_CLASSIC].saved=UB_SYS_SAVED_NONE;rs.usb=ro_saved_view();assert(!rs.usb&&(!ro_notice_text(b,sizeof b)||strcmp(b,"Saved")));
   ro_topic.comp[UB_STYLE_C_CLASSIC].saved=UB_STORE_SAVED_V;ro_topic.comp[UB_STYLE_C_LOOK].version=ro_m.saved_gen+1;
@@ -624,7 +676,7 @@ int main(void){
  room_open(0);assert(rs.open&&ro_styles());
  {unsigned n0=fl_room.n;struct ub_sub_room_preview f0,f1;assert(pv_facts(&f0));
   tick(1);assert(fl_room.n==n0);                       /* nothing changed: nothing sent */
-  on_link(UB_BUS_LINK_READY,1);tick(1);                /* a new connection (resumed): the engine may have lost it */
+  on_link(UB_BUS_LINK_READY,1,UB_BUS_ROLE_BDPLAY);tick(1);                /* a new connection (resumed): the engine may have lost it */
   assert(fl_room.n==n0+1u&&pv_facts(&f1)&&f1.seq==f0.seq+1u);
   /* the latest picture not taken (ABANDONED: never admitted): sent again at the next tick */
   {struct ub_bus_outcome o;uint32_t t=fl_room.ticket;memset(&o,0,sizeof o);o.ticket=t;o.state=UB_BUS_M_ABANDONED;tk_note(&o);fl_room.ticket=0;
@@ -671,7 +723,7 @@ int main(void){
  tick(3);assert(answer_save(&what,&fp,&pos,0)&&(what&UB_STYLE_W_LOOK));
  p=slurp(look_doc);assert(p&&strstr(p,"# saved by GREEN")&&strstr(p,"future.key = 3")&&strstr(p,"text.brightness = 62%")&&strstr(p,"text.color = #FFE14D"));
  put(d_status,"31 1 122 -8 saved\n");tick(1);assert(!ro_m.wait&&!ro_m.dirty);checks++;
- /* CLASS-2: the room ends with a draft while a newer look was published: closed() marks the
+ /* The room ends with a draft while a newer look was published: closed() marks the
   * room closed before it saves, so the save's rebase never draws the closing room */
  assert(!rm_set_value(&ro_m.doc,RM_SCOPE_BASE,RMK_TEXT_COLOR,0xF2EEE0,0));ro_changed();
  put(d_style,"[subtitle_style]\npreset = classic\n[style.hdr]\ntext.brightness = 64%\n");put(d_status,"33 1 122 -8 saved\n");engage_publish();
@@ -795,6 +847,94 @@ int main(void){
  assert(!rm_set_text(&ro_m.doc,RM_SCOPE_HDR,RMK_AA,"full")&&ro_det_on(RMK_OUTLINE_MODE));   /* SDR, DV still Classic */
  assert(!rm_set_text(&ro_m.doc,RM_SCOPE_SDR,RMK_AA,"full")&&!rm_set_text(&ro_m.doc,RM_SCOPE_DV,RMK_AA,"full")&&!ro_det_on(RMK_OUTLINE_MODE));
  room_close();checks++;
+ {int k;for(k=0;k<3;k++){answer_save(&what,&fp,&pos,0);tick(1);}}
+ engine("sdr","text",1);put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"93 1 122 -8 saved\n");room_open(1);
+ assert(rs.open&&ro_styles());rs.adj_sel=RA_FONT;ro_render();
+ /* the stick's fonts: engage's index read when its ref changes; R1 every row's words and every state's line,
+  * R2 choosing one, R3 a look's user font not on this stick, R4 the tools, R5 an index that cannot be read, R6 the list
+  * changing under the open popup, R7 32 rows and "and N more files", R8 a UTF-8 name cut on a character boundary */
+ {
+  static const struct { unsigned why; const char *file,*words; } kinds[]={
+   {UB_FW_OK,"open.ttf",0},{UB_FW_TOO_LARGE,"big.ttf","big.ttf: larger than 16 MB"},
+   {UB_FW_OVER_BUDGET,"budget.ttf","budget.ttf: fonts over 32 MB in total"},{UB_FW_TOO_MANY,"many.ttf","many.ttf: more than 16 fonts"},
+   {UB_FW_EMPTY,"empty.ttf","empty.ttf: empty file"},{UB_FW_COLLECTION,"set.ttc","set.ttc: font collections are not supported"},
+   {UB_FW_WEBFONT,"web.woff2","web.woff2: web fonts are not supported"},{UB_FW_NAME,"bad\x1a.ttf","bad?.ttf: rename the file"},
+   {UB_FW_UNREADABLE,"gone.ttf","gone.ttf: could not be read from the stick"},{UB_FW_NOT_FONT,"junk.ttf","junk.ttf: not a font the player can use"},
+   {UB_FW_CHECK_FAILED,"crash.ttf","crash.ttf: this font failed the check"},{UB_FW_SAME_AS,"copy.ttf","copy.ttf: same font as open.ttf"},
+   {UB_FW_PENDING,"later.ttf","later.ttf: being checked..."}};
+  static const struct { unsigned state,rows; const char *line; } states[]={
+   {UB_FS_NO_STICK,0,"No USB stick."},{UB_FS_READING,0,"Reading fonts from the USB stick..."},{UB_FS_READING,1,"Checking fonts..."},
+   {UB_FS_CHECKING,1,"Checking fonts..."},{UB_FS_DONE,0,"No fonts in sub/fonts."},{UB_FS_NO_ENGINE,0,"Fonts from the USB stick need the text engine."},
+   {UB_FS_FAILED,0,"Could not read sub/fonts. Insert the stick again to retry."},{UB_FS_UNAVAILABLE,0,"Fonts from the USB stick are not available."}};
+  _Static_assert(sizeof kinds/sizeof kinds[0]==UB_FW_END,"every reason");
+  struct ub_font_row rows[UB_UF_ROWS];unsigned k;const unsigned first=UB_ST_ROM_FONTS+UB_ST_BUNDLED_FONTS;
+  const char *fam;char want[UB_FONT_FAMILY_BYTES],longname[200];
+  /* no index yet (a zero ref, never asked for): nothing offered, "Reading..." */
+  fonts_blob(0,0);tick(1);
+  assert(rs.fonts_read&&!rs.fonts_have&&!rs.fonts_bad&&rs.user_fonts==0&&!strcmp(ro_fonts_line(),"Reading fonts from the USB stick..."));checks++;
+  /* R1: a row for every reason, the stick's section under the others; each greyed row says why */
+  for(k=0;k<UB_FW_END;k++)rows[k]=font_row(kinds[k].why,!k||k==UB_FW_SAME_AS?0xfeedbeefu:k,k?"":"Open Sans SemiBold",kinds[k].file,0);
+  fonts_index(UB_FS_CHECKING,rows,UB_FW_END,0);tick(1);
+  assert(rs.user_fonts==UB_FW_END&&rs.fonts[0].ok&&!strcmp(rs.fonts[0].name,"Open Sans SemiBold")&&!strcmp(ro_fonts_line(),"Checking fonts..."));
+  for(k=1;k<UB_FW_END;k++){char t[300];snprintf(t,sizeof t,"%s: %s",rs.fonts[k].file,rs.fonts[k].reason);assert(!rs.fonts[k].ok&&!strcmp(t,kinds[k].words));}   /* R1 */
+  key(KEY_OK);assert(rs.popup==RP_FONT);
+  while(rs.pop_sel!=first)key(KEY_UP);                      /* the greyed rows are skipped */
+  assert(pop_has("On your USB stick (sub/fonts)")&&pop_has("Open Sans SemiBold")&&pop_has("big.ttf: larger than 16 MB"));key(KEY_BACK);checks++;
+  for(k=0;k<sizeof states/sizeof states[0];k++){              /* R1: every state's line, under the rows when there are some */
+   fonts_index(states[k].state,rows,states[k].rows,0);tick(1);
+   assert(!strcmp(ro_fonts_line(),states[k].line));
+   if(states[k].rows){key(KEY_OK);while(rs.pop_sel!=first)key(KEY_UP);assert(pop_has(states[k].line));key(KEY_BACK);}
+  }
+  fonts_index(UB_FS_DONE,rows,1,0);tick(1);assert(!ro_fonts_line());checks++;   /* done with rows: no line */
+  /* R2: choosing it writes user:<id> on ft213 at weight 400, a look the model reads back */
+  key(KEY_OK);while(rs.pop_sel!=first)key(KEY_UP);
+  key(KEY_OK);ub_font_family_put(want,rows[0].id);
+  rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_FAMILY,&fam,0);assert(!strcmp(fam,want)&&!strcmp(want,"user:00000000feedbeef"));
+  assert(rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_BACKEND,0,0)==2&&rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_WEIGHT,0,0)==400);
+  assert(!strcmp(text_of(rs.w.adj_boxl[RA_FONT]),"Open Sans SemiBold"));
+  p=pv();assert(p&&strstr(p,"font.family = user:00000000feedbeef")&&rm_doc_parse(chk,p,(uint32_t)strlen(p))==RM_DOC_OK&&chk->problems==0);checks++;
+  /* R3: another stick without it: the look keeps it, the Font row says so (never the bare id) */
+  fonts_index(UB_FS_DONE,rows+1,1,0);tick(1);
+  assert(!strcmp(text_of(rs.w.adj_boxl[RA_FONT]),"USB font (not on this stick)"));checks++;
+  /* R5: an index whose blob is gone, then one that does not decode: nothing offered, "Fonts list unavailable" */
+  fonts_index(UB_FS_DONE,rows,1,0);tick(1);assert(rs.user_fonts==1&&!rs.fonts_bad);
+  {struct ub_bus_blob_ref gone;fonts_index(UB_FS_DONE,rows,2,0);gone=eng_fonts.ref;ub_bus_blob_drop(&eng_fonts.ref);eng_fonts.have=0;eng_fonts.ref=gone;}
+  tick(1);assert(rs.fonts_bad&&rs.user_fonts==0&&!strcmp(ro_fonts_line(),"Fonts list unavailable"));
+  memset(&eng_fonts.ref,0,sizeof eng_fonts.ref);
+  {uint8_t junk[UB_FONT_INDEX_HDR];memset(junk,0x55,sizeof junk);fonts_blob(junk,sizeof junk);}
+  tick(1);assert(rs.fonts_bad&&rs.user_fonts==0&&!strcmp(ro_fonts_line(),"Fonts list unavailable"));checks++;
+  /* R6: the popup open on a USB font while the index changes: kept by its family when the row moves, else an enabled
+   * row; a row past the live count is never read (draw, OK) */
+  for(k=0;k<4;k++)rows[k]=font_row(UB_FW_OK,0x10+k,"Font","f.ttf",0);
+  fonts_index(UB_FS_DONE,rows,4,0);tick(1);
+  key(KEY_OK);while(rs.pop_sel!=first+3)key(KEY_DOWN);
+  rows[1]=rows[3];rows[3]=font_row(UB_FW_NOT_FONT,0,"","x.ttf",0);fonts_index(UB_FS_DONE,rows,4,0);tick(1);
+  assert(rs.popup==RP_FONT&&rs.pop_sel==first+1);           /* R6: by its family */
+  fonts_index(UB_FS_DONE,rows,1,0);tick(1);
+  assert(rs.popup==RP_FONT&&rs.pop_sel<ro_font_count()&&ro_font_ok(rs.pop_sel));   /* R6: an enabled row */
+  rs.pop_sel=first+2;assert(!ro_font_ok(rs.pop_sel)&&!strcmp(ro_font_family(rs.pop_sel),RM_CLASSIC_FAMILY));   /* a stale OK row behind */
+  rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_FAMILY,&fam,0);ui_copy(want,fam,sizeof want);
+  ro_popup_key(KEY_OK);rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_FAMILY,&fam,0);assert(!strcmp(fam,want)&&rs.popup==RP_NONE);ro_render();checks++;   /* R6 */
+  /* R7: 32 rows (the index's cap), the last one reachable; the files past them as one line */
+  for(k=0;k<UB_UF_ROWS;k++){char f[16];snprintf(f,sizeof f,"f%02u.ttf",k);rows[k]=font_row(UB_FW_OK,0x40+k,"",f,0);}
+  fonts_index(UB_FS_DONE,rows,UB_UF_ROWS,7);tick(1);
+  assert(rs.user_fonts==UB_UF_ROWS&&rs.fonts_more==7);
+  key(KEY_OK);while(rs.pop_sel!=first+UB_UF_ROWS-1u)key(KEY_UP);   /* from the top, wrapping to the last row */
+  assert(pop_has("f31.ttf")&&pop_has("and 7 more files"));key(KEY_BACK);checks++;
+  /* R8: a long Polish file name: the owner cut it on a character boundary; the facts line shows it whole */
+  {size_t n=0;while(n+8<sizeof longname){memcpy(longname+n,"\xc5\xbc\xc3\xb3\xc5\x82\x74",7);n+=7;}longname[n]=0;}
+  rows[0]=font_row(UB_FW_OK,0x99,"","x",0);ub_font_file_put(rows[0].file,(const uint8_t *)longname,strlen(longname));
+  fonts_index(UB_FS_DONE,rows,1,0);tick(1);
+  key(KEY_OK);while(rs.pop_sel!=first)key(KEY_UP);
+  assert(strlen(rows[0].file)>100&&!strcmp(rows[0].file+strlen(rows[0].file)-3,"...")&&!strcmp(pop_text("ub820_room_pop_finfo_SLBL_A_16"),rows[0].file));
+  key(KEY_BACK);checks++;
+  /* R4: the tools always five rows (engage reads the stick's fonts itself: no rescan) */
+  {const char *tr[8];assert(ro_tools(tr)==5u);}
+  key(KEY_EXIT);assert(rs.popup==RP_TOOLS&&!pop_has("Rescan fonts"));key(KEY_BACK);checks++;
+  fonts_index(UB_FS_DONE,0,0,0);tick(1);
+ }
+ {int k;for(k=0;k<3;k++){answer_save(&what,&fp,&pos,0);tick(1);}}
+ room_close();
  /* Compare does not show a look it cannot read (published meanwhile as one the room
   * refuses): back to the room */
  {int k;for(k=0;k<3;k++){answer_save(&what,&fp,&pos,0);tick(1);}}
@@ -812,9 +952,9 @@ int main(void){
  tick(1);assert(ro_m.known_gen==97u&&rm_get(&ro_m.doc,RM_SCOPE_HDR,RMK_BRIGHTNESS,0,0)==61&&rm_get(&ro_m.doc,RM_SCOPE_BASE,RMK_TEXT_COLOR,0,0)==0xFFE14D);
  tick(3);assert(answer_save(&what,&fp,&pos,0)&&(what&UB_STYLE_W_LOOK));p=slurp(look_doc);assert(p&&strstr(p,"text.brightness = 61%")&&strstr(p,"#FFE14D"));
  tick(1);room_close();checks++;
- /* ---- shape S: the room's base, its waits and its
+ /* ---- the room's base, its waits and its
   * re-sends, read from the STYLE_SAVE body the room sent (sent_save) ---- */
- /* done_then_topic (R1, R1b): DONE{101} first, its topic later: the base stays the snapshot the room read, the next
+ /* done_then_topic: DONE{101} first, its topic later: the base stays the snapshot the room read, the next
   * request waits for the topic of 101 and is then based on it */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"100 1 122 -8 saved\n");engine("hdr","text",1);
@@ -823,11 +963,11 @@ int main(void){
  {struct ub_style_save s=sent_save();assert(s.base_epoch==eng_epoch&&s.base_generation==100u);}
  assert(answer_save(&what,&fp,&pos,0));engage_answer();tick_quiet(1);   /* DONE{101}; the topic is still 100's */
  assert(!ro_m.wait&&ro_m.base==100u&&ro_m.need);
- key(KEY_DIGIT1+2);tick_quiet(3);assert(!ro_m.wait);                    /* R1b: not before the topic of 101 */
+ key(KEY_DIGIT1+2);tick_quiet(3);assert(!ro_m.wait);                    /* not before the topic of 101 */
  tick(1);assert(ro_m.wait);                                             /* the topic read, then the request */
  {struct ub_style_save s=sent_save();p=sent_look_text();assert(s.base_generation==101u&&p&&strstr(p,"preset = clean"));}
  room_settle();room_close();checks++;
- /* done_before_topic (R1, R4): a room locked on a look engage could not publish yet saves Classic; its DONE{111}
+ /* done_before_topic: a room locked on a look engage could not publish yet saves Classic; its DONE{111}
   * comes before the topic of 111, which publishes the look: that topic is new to the room, which opens */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = yellow\n");put(d_status,"110 1 122 -8 saved\n");
@@ -837,7 +977,7 @@ int main(void){
   eng_look_unknown=0;tick(1);                                           /* the topic of 111: the look readable */
   assert(!ro_m.doc_locked&&!strcmp(ro_m.doc.preset,"yellow")&&ro_m.font_percent==f0);}
  room_close();checks++;
- /* stale_reload_keeps_classic (R1, A23): a Classic save's DONE{121} before its topic: the room never reloads the
+ /* stale_reload_keeps_classic: a Classic save's DONE{121} before its topic: the room never reloads the
   * older snapshot over what engage admitted */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"120 1 122 -8 saved\n");
@@ -847,7 +987,7 @@ int main(void){
   tick_quiet(1);tick_quiet(1);assert(!ro_m.wait&&ro_m.font_percent==f0&&!ro_m.dirty);
   tick(1);assert(ro_m.font_percent==f0);}
  room_close();checks++;
- /* unknown_waits (R3) and busy_waits (T9): UNKNOWN is no answer: the request and its blobs stay, the room says it
+ /* unknown_waits and busy_waits: UNKNOWN is no answer: the request and its blobs stay, the room says it
   * waits; given up unadmitted (ABANDONED), the draft goes again as it is, on the same base */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"130 1 122 -8 saved\n");
@@ -859,7 +999,7 @@ int main(void){
   assert(ro_m.wait&&ro_m.ticket!=t);
   {struct ub_style_save s=sent_save();p=sent_look_text();assert(s.base_generation==s0.base_generation&&p&&strstr(p,"preset = soft-grey"));}}
  room_settle();room_close();checks++;
- /* conflict_keeps_before (R1c): the draft and a newly published look changed the same key: the draft's value goes out
+ /* conflict_keeps_before: the draft and a newly published look changed the same key: the draft's value goes out
   * under the older base (the stick's 60 % kept as before); after its DONE the next request stands on the result */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n[style.hdr]\ntext.brightness = 70%\n");put(d_status,"140 1 122 -8 saved\n");
@@ -872,7 +1012,7 @@ int main(void){
  assert(!rm_set_value(&ro_m.doc,RM_SCOPE_BASE,RMK_TEXT_COLOR,0xFFE14D,0));ro_changed();tick(3);
  {struct ub_style_save s=sent_save();assert(ro_m.wait&&s.base_generation==142u);}
  room_settle();room_close();checks++;
- /* stash_keeps_brightness (R1): Your style set aside and a look taken while GREEN published 60 %: the request is based
+ /* stash_keeps_brightness: Your style set aside and a look taken while GREEN published 60 %: the request is based
   * on the look it merged (GREEN's 60 % in it), although Your style still waits */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = cinema-box\n[style]\ntext.color = #F2EEE0\n");put(d_status,"150 1 122 -8 saved\n");
@@ -882,7 +1022,7 @@ int main(void){
  tick(3);assert(ro_m.wait&&(ro_m.what&UB_STYLE_W_YOURS)&&(ro_m.what&UB_STYLE_W_LOOK));
  {struct ub_style_save s=sent_save();p=sent_look_text();assert(s.base_generation==151u&&p&&strstr(p,"text.brightness = 60%")&&strstr(p,"preset = clean"));}
  room_settle();room_close();checks++;
- /* new_epoch_base (F6, R1): engage restarted at the same generation number; the room opened on the old topic (its blob
+ /* new_epoch_base: engage restarted at the same generation number; the room opened on the old topic (its blob
   * gone: locked); the new engage's topic is a new snapshot by its epoch: the room opens on it and is based on it */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"160 1 122 -8 saved\n");
@@ -894,7 +1034,7 @@ int main(void){
  key(KEY_DIGIT1+1);tick(3);
  {struct ub_style_save s=sent_save();assert(ro_m.wait&&s.base_epoch==eng_epoch&&s.base_generation==160u);}
  room_settle();room_close();checks++;
- /* unlock_dirty (R4) and wording_waiting: a look engage could not publish yet: "waiting for the helper", Classic only;
+ /* unlock_dirty and wording_waiting: a look engage could not publish yet: "waiting for the helper", Classic only;
   * the next snapshot with a readable look opens it while Classic's change is still unsaved (kept) */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = yellow\n");put(d_status,"170 1 122 -8 saved\n");
@@ -905,7 +1045,7 @@ int main(void){
   assert(!ro_m.doc_locked&&!strcmp(ro_m.doc.preset,"yellow")&&ro_m.font_percent==f0&&ro_m.dirty&&!ro_m.wait);
   tick(2);assert(ro_m.wait&&ro_m.what==UB_STYLE_W_CLASSIC&&ro_m.sent_fp==f0);}
  room_settle();room_close();checks++;
- /* tile_never_empty (R4): Your style published but its blob gone before the room read it: the tile takes nothing and
+ /* tile_never_empty: Your style published but its blob gone before the room read it: the tile takes nothing and
   * previews the look in use, never an empty preset */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = yellow\n");put(d_yours,"[subtitle_style]\npreset = cinema-box\n[style]\ntext.color = #F2EEE0\n");
@@ -915,7 +1055,7 @@ int main(void){
  key(KEY_DIGIT1+RO_YOURS);assert(!strcmp(ro_m.doc.preset,"yellow")&&!ro_m.dirty);
  rs.tab=RT_LOOKS;rs.focus=RF_BODY;rs.look_focus=RO_YOURS;ro_render();p=pv();assert(p&&strstr(p,"preset = yellow"));
  unlink(d_yours);room_settle();room_close();checks++;
- /* restart_resends_admitted (R5, X1): the look engage admitted but never saved (no stick), made from a published look
+ /* restart_resends_admitted: the look engage admitted but never saved (no stick), made from a published look
   * with GREEN's 60 % the stick never got; a new engage reads the stick's older look: the room sends its whole look
   * again under a held base (the stick's bytes kept as before), GREEN's 60 % and its own edit both in it */
  room_settle();
@@ -929,7 +1069,7 @@ int main(void){
  {struct ub_style_save s=sent_save();p=sent_look_text();
   assert(s.base_epoch==eng_epoch&&s.base_generation==0u&&(s.what&UB_STYLE_W_LOOK)&&p&&strstr(p,"text.brightness = 60%")&&strstr(p,"#FFE14D"));}
  room_settle();room_close();checks++;
- /* restart_done_after_epoch (R5): engage admitted the look and restarted before the room read the answer: the new
+ /* restart_done_after_epoch: engage admitted the look and restarted before the room read the answer: the new
   * engage's topic comes first, then the DONE: the look goes again to the new engage, whole */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n[style.hdr]\ntext.brightness = 60%\n");put(d_status,"200 0 122 -8 not saved\n");
@@ -940,7 +1080,7 @@ int main(void){
  {struct ub_style_save s=sent_save();p=sent_look_text();
   assert(s.base_epoch==eng_epoch&&s.base_generation==0u&&p&&strstr(p,"text.brightness = 60%")&&strstr(p,"#FFE14D"));}
  room_settle();room_close();checks++;
- /* restart_resends_yours (R5): Your style engage admitted but never saved; a newer generation of the same engage comes
+ /* restart_resends_yours: Your style engage admitted but never saved; a newer generation of the same engage comes
   * first (no clean reload while a part is unsaved: the room keeps its copy), then a restart: Your style goes again */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = cinema-box\n[style]\ntext.color = #F2EEE0\n");put(d_status,"210 0 122 -8 not saved\n");
@@ -953,7 +1093,7 @@ int main(void){
  {struct ub_style_save s=sent_save();assert(s.base_epoch==eng_epoch&&(s.what&UB_STYLE_W_YOURS));
   assert(answer_save(&what,&fp,&pos,0));p=slurp(yours_doc);assert(p&&strstr(p,"preset = cinema-box")&&strstr(p,"#F2EEE0"));}
  room_settle();room_close();checks++;
- /* R1b's wait ends at the topic of the admitted look even when the room cannot read that look (it locks): Classic's
+ /* The wait ends at the topic of the admitted look even when the room cannot read that look (it locks): Classic's
   * next change is still sent */
  room_settle();
  put(d_style,"[subtitle_style]\npreset = classic\n");put(d_status,"220 1 122 -8 saved\n");
@@ -971,7 +1111,9 @@ int main(void){
   assert(sp_row_state(0x7e,0,0,1)==0&&sp_row_state(0x5d,0,0,1)==0&&sp_row_state(0x4f,3,0,0)==3);
   assert(sp_row_state(0x7e,0,1,1)==3&&sp_row_state(0x5d,3,1,1)==3&&sp_row_state(0x4f,3,1,1)==2&&sp_row_state(0x5a,3,1,1)==2&&sp_row_state(0x5b,3,1,1)==2);
   assert(sp_row_state(0x7e,0,1,0)==2&&sp_row_state(0x5d,3,1,0)==2&&sp_row_state(0x4f,3,1,0)==3&&sp_row_state(0x5c,3,1,0)==0&&sp_row_state(0x5e,3,1,1)==0);
-  assert(sp_row_state(0x0b,3,1,1)==3&&sp_row_state(0x5f,3,1,0)==3&&sp_row_state(0x5f,3,0,0)==0);checks++;
+  assert(sp_row_state(0x0b,3,1,1)==3&&sp_row_state(0x5f,3,1,0)==3&&sp_row_state(0x5f,3,0,0)==0);
+  /* DVD (stock 1.82/1.85 apl_dispsrv hides Style for media kind 4): a row stock hides stays hidden, On or Off */
+  assert(sp_row_state(0x4f,0,1,1)==0&&sp_row_state(0x4f,0,1,0)==0&&sp_row_state(0x5a,0,1,1)==0&&sp_row_state(0x5b,0,1,1)==0);checks++;
   ub_get_ctx=sp_get_ctx;ub_original_row_state=sp_stock_state;ub_original_page_builder=sp_stock_builder;ub_original_refresh=sp_stock_refresh;
   ub_original_key_router=sp_stock_router;ub_page_refresh=sp_stock_page_refresh;
   /* no file: the stock page, Configurator hidden; other pages are stock */
@@ -1031,6 +1173,14 @@ int main(void){
   /* the page closed: nothing */
   *field(sp_ctx,SP_WINDOW_OFF+SP_PAGE*4u)=0;sp_helper_status(0);assert(!sp_sync());sp_helper_status(1);*field(sp_ctx,SP_WINDOW_OFF+SP_PAGE*4u)=1;
   checks++;
+  /* OK on External Subtitle while apl_meda_dvdv serves: the Helper switches it (no stock popup), the page stays;
+   * while apl_meda_bdplay serves: stock's own popup (not ours) */
+  {uint32_t r0=sl.server_role;__typeof__(sp_routed) routed0=sp_routed;ub_event=&evp;ev[12]=KEY_OK;*field(sp_ctx,SELECT_OFF+SP_PAGE*4u)=1;
+   sl.server_role=UB_BUS_ROLE_BDPLAY;assert(sp_key(KEY_OK)==-1&&sp_routed==routed0);
+   sl.server_role=UB_BUS_ROLE_DVDV;m.display_queued=0;m.notice[0]=0;
+   assert(sp_key(KEY_OK)==0&&sp_routed==routed0&&ev[12]==KEY_OK&&(m.display_queued||m.display_sent||m.notice[0]));
+   m.display_queued=0;sl.server_role=r0;}
+  checks++;
   /* OK on Synchronization without the core (not linked): the window shows what plays (the
    * player's seconds), every edit word insensitive, the edit keys do nothing, nothing kept */
   ub_event=&evp;ev[7]=2;ev[8]=0x36;ev[12]=KEY_OK;sp_routed=0;*field(sp_ctx,SP_SYNC_S_OFF)=2;core_on=0;
@@ -1086,7 +1236,7 @@ int main(void){
   assert(ts.begun&&!ts.unavailable&&!core_want_cancel&&core.ms==saved);   /* the commit kept */
   timing_key(KEY_RIGHT);assert(core_last==UB_SYNC_PREVIEW&&core.ms==saved+50);
   timing_key(KEY_BACK);assert(!ts.open&&core_last==UB_SYNC_CANCEL&&core.ms==saved);}
- /* CLASS-4: the core says the window's edit is gone: the window ends LOST, the slot is free and
+ /* The core says the window's edit is gone: the window ends LOST, the slot is free and
   * the encoding question waiting for it opens at the next tick */
  ev[12]=KEY_OK;assert(sp_key(KEY_OK)==7&&ts.open&&ts.begun);
  {int was_on=enc_on;uint32_t g=ts.gen;
@@ -1106,7 +1256,7 @@ int main(void){
   /* applied, the save's outcome unknown: "not confirmed", OK closes keeping it */
   ev[12]=KEY_OK;assert(sp_key(KEY_OK)==7&&ts.open);timing_key(KEY_UP);core_commit_unconfirmed=1;timing_key(KEY_OK);
   assert(ts.open&&strstr(text_of(ts.w[1]),", not confirmed"));timing_key(KEY_OK);assert(!ts.open&&core_last==UB_SYNC_CANCEL&&core.ms==core_saved);core_commit_unconfirmed=0;core.unconfirmed=0;
-  /* C.16 (the timing.c save seam): a Save refused with the edit still open (value lag, no engine link, given up):
+  /* The timing.c save path: a Save refused with the edit still open (value lag, no engine link, given up):
    * "save failed", the window stays editing and OK saves again (never "close keeping" an owned edit); RETURN
    * then goes back */
   {int before=core_saved;
@@ -1220,7 +1370,7 @@ int main(void){
    enc_tick();assert(es.open&&es.mode==ENC_ASK&&offer.state==ENC_OFFER_SHOWN&&offer.seq==35);   /* asked again */
    key(KEY_NETFLIX);if(m.active)close_child(0);enc_settle=1;enc_core.pending=0;memset(&offer,0,sizeof offer);}
   checks++;
-  /* CLASS-3: a "Not now" that ends without APPLIED, then the question's retry fails to build:
+  /* A "Not now" that ends without APPLIED, then the question's retry fails to build:
    * opened() fails atomically (no closed(), nothing kept), the offer stays IDLE, and the next
    * tick asks again cleanly */
   {int (*old_reg)(Widget)=ub_register_window;int b0;
@@ -1279,6 +1429,19 @@ int main(void){
   enc_record(10,0,0x11);
   assert(enc_row_state(0)==2&&!strcmp(enc_row_value(0),"-"));
   assert(enc_row_state(1)==3&&!strcmp(enc_row_value(1),"Auto"));
+  /* the Helper page while apl_meda_dvdv serves: Synchronization and Character Code after the Configurator, OK
+   * replaces the page with their window; apl_meda_bdplay: neither row. The picker's refusal before a title */
+  {unsigned hid[HELPER_ROWS],hn,kk;uint32_t r0=sl.server_role,l0=sl.link;int s0=sl.started,x0=m.extsub,k0=m.kind,e0=m.selected;char hb[64];
+   sl.started=1;sl.link=UB_BUS_LINK_READY;m.extsub=1;
+   sl.server_role=UB_BUS_ROLE_BDPLAY;hn=helper_rows(hid);for(kk=0;kk<hn;kk++)assert(hid[kk]!=H_SYNC&&hid[kk]!=H_CODE);
+   assert(!strcmp(refused_text(UB_NO_ENGINE),"Playback subtitle session is closed"));
+   sl.server_role=UB_BUS_ROLE_DVDV;hn=helper_rows(hid);
+   assert(hn>=4&&hid[0]==H_ROOM&&hid[1]==H_SYNC&&hid[2]==H_CODE&&hid[3]==H_REGION);
+   assert(!strcmp(helper_text(H_SYNC),"Synchronization")&&!strcmp(helper_text(H_CODE),"Character Code")&&!strcmp(helper_value(H_CODE,hb,sizeof hb),"Auto"));
+   m.kind=PAGE_HELPER;m.log_view=0;m.drop_kind=DROP_NONE;m.selected=1;assert(page_key(KEY_OK)==PK_SYNC);m.selected=2;assert(page_key(KEY_OK)==PK_CODE);
+   m.selected=0;assert(page_key(KEY_OK)==PK_ROOM);
+   assert(!strcmp(refused_text(UB_NO_ENGINE),"Selection is available during playback"));
+   sl.server_role=r0;sl.link=l0;sl.started=s0;m.extsub=x0;m.kind=k0;m.selected=e0;}
   enc_core.rec.chosen=6;assert(!strcmp(enc_row_value(1),"Western (Windows)"));
   ub_get_ctx=sp_get_ctx;sp_helper_status(1);v[0]=0;ub_hook_code_text(v,&k);assert(!strcmp(v,"Western (Windows)")&&k==1);ub_get_ctx=0;
   open_encoding(ENC_ROW);assert(es.open&&es.n==4&&es.sel==2&&!strcmp(es.text[0],"Auto"));
@@ -1324,6 +1487,7 @@ int main(void){
   enc_on=0;ub_get_ctx=old_ctx;fl_down();
   checks++;
  }
+ ub_case_end(0,0);
  free(chk);
  printf("room_ui_test passed (%u scenarios)\n",checks);
  return 0;

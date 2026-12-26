@@ -8,15 +8,15 @@
  *   row 3  RED Last line now   YELLOW As in file   BLUE Next line now
  *
  * D is in ms, + = subtitles earlier, ±5 min, 10 ms resolution. Entry: open_timing(), from
- * the Synchronization row of Subtitle Settings (subtitle_panel.h); a later category of the
- * Helper page can call it as it is. It is a modal of the overlay manager, as the room: keys
+ * the Synchronization row of Subtitle Settings (subtitle_panel.h). The overlay manager
+ * handles it as a modal window, like the Subtitle Configurator. Its keys
  * come over keys.sock while the key lease shows it; playback keys go to the film.
  *
  * Everything shown comes from the Helper core through links.h (ub_sync_link): the value
  * it applies, whether it edits (caps EDIT) and whether it has a cue index (caps LINES). An
  * answer is adopted only when the core gave one. A word whose key has no effect now is drawn
  * insensitive and its key does nothing:
- *  - a build without the core (item #2 not linked yet): every edit key; the value is what
+ *  - a build without the core: every edit key; the value is what
  *    plays (the player's own seconds) and OK closes as RETURN;
  *  - a linked core that stops answering: the value shows "...", no edits until it answers;
  *  - Save: OK sends COMMIT and the window waits ("...") for the core's acknowledgement; saved,
@@ -95,7 +95,7 @@ static int timing_editable(void){return ts.linked&&!ts.unavailable&&!ts.saving&&
 /* ---- the window ---- */
 static void timing_destroy(void){Widget w=ts.win;ts.win=ts.fixed=0;memset(ts.w,0,sizeof ts.w);memset(ts.word,0,sizeof ts.word);if(w){unregister_window(w);gtk_widget_destroy(w);}}
 /* The window is built once per opening (its size never changes); every later answer only
- * sets the value's text and the hints' sensitivity (decision 30: no window per key). */
+ * sets the value's text and the hints' sensitivity (reuse the window for every key). */
 static void timing_update(void){
  char v[48];int edit=timing_editable(),lines=edit&&(ts.st.caps&UB_SYNC_CAP_LINES)!=0;
  static const unsigned char on_edit[7]={1,1,1,0,2,1,2};   /* 0 always, 1 edit, 2 lines */
@@ -173,7 +173,8 @@ static void timing_key(unsigned int key);
 static void timing_key_cb(void *self,uint32_t gen,uint32_t key,struct ub_ov_action *act){(void)self;if(ts.open&&ts.gen==gen)timing_key(key);ov_want_act(gen,act);}
 static const struct ub_ov_modal sync_modal={UB_OV_KIND_SYNC,timing_opened,timing_key_cb,timing_closed,0};
 int timing_shown(void){return ts.open;}
-void open_timing(void){(void)ub_ov_open(&ovm,&sync_modal,UB_OV_REPLACE);}
+const struct ub_ov_modal *timing_modal(void){return &sync_modal;}
+void open_timing(void){(void)ub_ov_open(&ovm,timing_modal(),UB_OV_REPLACE);}
 static void timing_set(int ms){
  if(!timing_editable())return;
  if(ms>TIMING_MAX_MS)ms=TIMING_MAX_MS;

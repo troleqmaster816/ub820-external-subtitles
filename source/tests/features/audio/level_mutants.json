@@ -1,0 +1,126 @@
+{
+ "title": "PCM as loud as the player's own decoders",
+ "mutants": [
+  {
+   "name": "dialogue_level_ignored",
+   "what": "Dolby PCM ignores the track's dialogue level",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_dd"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "\"target_level\",-31,0)",
+     "new": "\"target_level\",0,0)"
+    }
+   ]
+  },
+  {
+   "name": "dialogue_level_raises",
+   "what": "a level the format does not define makes the sound louder or quieter",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_thd"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "return level && level<31 ? 31-level : 0;",
+     "new": "return 31-level;"
+    }
+   ]
+  },
+  {
+   "name": "thd_level_wrong_field",
+   "what": "six channels read the stereo presentation's level",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_thd"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "channels>2 ? v>>30&31 : v>>41&63",
+     "new": "v>>41&63"
+    }
+   ]
+  },
+  {
+   "name": "thd_level_unguarded",
+   "what": "a cut head is read past its end",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_thd"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "  if (n<30) return 0;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "dts_level_ignored",
+   "what": "DTS PCM ignores the track's dialogue level",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_dts"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " return version==7 ? p[at]&15 : version==6 ? 16+(p[at]&15) : 0;",
+     "new": " return version<0;"
+    }
+   ]
+  },
+  {
+   "name": "dts_level_any_version",
+   "what": "an encoder version without a level lowers the sound",
+   "job": "pcm_source",
+   "cases": [
+    "dialogue_level_dts"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "version==6 ? 16+(p[at]&15) : 0",
+     "new": "16+(p[at]&15)"
+    }
+   ]
+  },
+  {
+   "name": "dts_hd_level_ignored",
+   "what": "a DTS-HD track plays at its core's level",
+   "job": "flac_test",
+   "cases": [
+    "dialogue_level_exss"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "x.dialogue!=UB_EXSS_NO_LEVEL) return x.dialogue;",
+     "new": "x.dialogue>UB_EXSS_NO_LEVEL) return x.dialogue;"
+    }
+   ]
+  },
+  {
+   "name": "dts_hd_level_cut",
+   "what": "an extension header cut by the packet is read past its end",
+   "job": "flac_test",
+   "cases": [
+    "dialogue_level_exss"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " && n>=core+1+((p[core+5]<<3|p[core+6]>>5)&255) &&",
+     "new": " &&"
+    }
+   ]
+  },
+  {"name": "level_31_lowers", "what": "a track at level 31 is lowered too", "job": "pcm_source", "cases": ["dialogue_level_31_exact"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " return level && level<31 ? 31-level : 0;", "new": " return level ? 32-level : 0;"}]}
+ ]
+}

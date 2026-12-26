@@ -1,0 +1,18 @@
+{
+ "mutants": [
+  {
+   "name": "copy_size_as_offset",
+   "what": "Pass the size in the offset word of the ten-word libsdl call in st_copy",
+   "job": "audio_test",
+   "cases": ["st_copy_direct"],
+   "edits": [{"file": "hosts/bdv/audio_hooks.c", "old": "return SDL2_CopyFromUser(src, avbuf, seq, unit, 0, size, 2u, done);", "new": "return SDL2_CopyFromUser(src, avbuf, seq, unit, size, 0, 2u, done);"}]
+  },
+  {
+   "name": "copy_mode_1",
+   "what": "Use file mode 1 instead of AVBuf segment mode 2 in st_copy",
+   "job": "audio_test",
+   "cases": ["st_copy_direct"],
+   "edits": [{"file": "hosts/bdv/audio_hooks.c", "old": "return SDL2_CopyFromUser(src, avbuf, seq, unit, 0, size, 2u, done);", "new": "return SDL2_CopyFromUser(src, avbuf, seq, unit, 0, size, 1u, done);"}]
+  }
+ ]
+}

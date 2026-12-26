@@ -50,12 +50,23 @@ static inline Widget root_window(void *p){return (Widget)(uintptr_t)*field(p,ROO
  * Subtitle Settings' notes. */
 #define LOG_FILE UB_LOG_FILE
 /* The Helper page's rows. */
-enum { H_REGION, H_DVD, H_NETFLIX, H_SSH, H_LOG, H_SAVE, H_POWER, H_CPU, H_ROOM, H_PAL, H_UOP };
-#define HELPER_ROWS 11u   /* every row id at once: helper_rows() lists each at most once */
-_Static_assert(HELPER_ROWS == H_UOP + 1u, "a slot for every Helper row id");
+enum { H_REGION, H_DVD, H_NETFLIX, H_SSH, H_LOG, H_SAVE, H_POWER, H_CPU, H_ROOM, H_PAL, H_UOP, H_SFTP, H_DARK, H_SYNC, H_CODE };
+#define HELPER_ROWS 15u   /* every row id at once: helper_rows() lists each at most once */
+_Static_assert(HELPER_ROWS == H_CODE + 1u, "a slot for every Helper row id");
 
 #pragma GCC visibility push(hidden)
+void audio_ui_topic(const uint8_t *,uint16_t);
+void audio_ui_answer(uint32_t,uint8_t);
+void audio_ui_tick(void);
+void audio_ui_drop(void);
+int audio_ui_create(void);
+void audio_ui_render(void);
+int audio_ui_key(unsigned key);
+int audio_ui_offer(void *ctx);
+void sound_row_decide(void *ctx);        /* hooks.c (sound_row.h): before stock's root build */
+void sound_row_park(void *ctx);          /* after it, Helper's tiles appended */
 /* hooks.c */
+unsigned key_class(void);                /* the current key event's press class; 0 none */
 void ensure_timer(void);                 /* the slot, the loop and the link to engage, once per process */
 uint32_t ub_button_policy(const struct helper_model *md);   /* CL0 from the SYSTEM snapshot */
 /* options_page.c */
@@ -72,9 +83,17 @@ unsigned int helper_rows(unsigned int *ids);
 unsigned int helper_selected_id(void);
 void render_helper(void);
 void render_log(void);
+void render_sftp(void);
+int sftp_key(unsigned int key);
 int create_helper_widgets(int y0);
 void choose_helper(void);
 void take_drop(void);
 void helper_drop_check(void);
+/* Dark menus (dark.c): the look follows the option once no OPTIONS window is open; dark_state says whether
+ * the look is as the option says, waits for the menus to close, or could not change (until the option changes). */
+enum { DARK_IN_PLACE, DARK_WAITING, DARK_FAILED };
+void dark_tick(void);
+const char *dark_tile(unsigned id);
+int dark_state(void);
 #pragma GCC visibility pop
 #endif

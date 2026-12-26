@@ -1,14 +1,14 @@
-/* PGS (.sup) mode of the apl_meda_bdplay payload (stage 1): the PGS source of the one presenter.
+/* PGS (.sup) source for the shared presenter in apl_meda_bdplay and apl_meda_dvdv.
  *
  * While a .sup is selected the native ESL engine stays closed (its parser reads only text formats) and
- * this code prepares the subtitle pictures; the one presenter (hosts/bdplay/present/)
+ * this code prepares the subtitle pictures; the one presenter (features/subtitles/present/)
  * shows them:
  *  - the file is read through libufs, like the native SRT parser, with a 64 KB read cache per handle and
  *    no whole-file load;
  *  - a header-only index (libpgs scanner) is built incrementally by the PGS decode thread, which also
  *    decodes the display sets the presenter-side asks for (libpgs) into two LUT8 frame slots and handles
  *    seeks by restarting from the nearest epoch start / acquisition point (pgs_source.h);
- *  - the presenter-side operations (pgs_source.h) choose the set by stage 1's frozen rules and expand
+ *  - the presenter-side operations (pgs_source.h) choose the set by subtitle time and expand
  *    LUT8 to ARGB32 into the presenter's surface; the presenter alone calls X, DAVEX and UCDD 0x333.
  *
  * Threads: the decode thread owns the file, index and decoder; the index grows and is freed under
@@ -39,7 +39,6 @@
 #include "platform/log/log.h"   /* ub_log_channel: the engines' channels of the one RAM log */
 #include "features/subtitles/model/sub_present.h"
 #include "features/subtitles/engines/engines.h"   /* the platforms, struct sub_engine, the facade (engines.c) */
-#include "features/subtitles/engines/clock_rec.h"   /* UB_CLOCK_REC: the clock recording (experiment clock_rec) */
 
 #define UB_PGS_SCREEN_W UB_CANVAS_W
 #define UB_PGS_SCREEN_H UB_CANVAS_H
@@ -95,10 +94,10 @@ static int ub_pgs_sup_name(const char *s) {
         (s[n - 2] | 32) == 'u' && (s[n - 1] | 32) == 'p';
 }
 
-/* PGS's log: channel "pgs" of the one RAM log (platform/log/log.h). The legacy
- * formatter is kept byte for byte (monotonic ms, the body, at most 383 bytes with its newline), so a byte
- * demux of the channel gives back the legacy /tmp/ub820_pgs.log format (its log analysers read it);
- * the primitive gives every physical line its envelope and appends it with one write(), no lock. */
+/* Channel "pgs" of the shared RAM log (platform/log/log.h). Keep the format
+ * stable for log readers. Each message contains monotonic ms and the body,
+ * at most 383 bytes including the newline. The logger wraps each physical
+ * line and appends it with one write() without taking a lock. */
 static void ub_pgs_log(const char *fmt, ...) {
  char line[384];
  int n;
@@ -505,8 +504,8 @@ static int ub_pgs_probe(const char *path) {
 
 /* ------------------------------------------------- firmware output rate */
 /* MOC_HDMIOUT_FrameRate (key 0x9b): 1 50 Hz, 2 60 Hz (59.94 or 60), 3 23.976 Hz, 4 24.000 Hz (apl_dispsrv's own
- * log of it, switch at 0x19bdb2; names and grid rates: the host's hosts/bdplay/present/output_rate.h). Read by
- * the host's output-profile observer on its own thread (hosts/bdplay/output_observer.h), never here; PGS reads
+ * log of it, switch at 0x19bdb2; names and grid rates: the host's features/subtitles/present/output_rate.h). Read by
+ * the host's output-profile observer on its own thread (features/subtitles/present/output_observer.h), never here; PGS reads
  * its snapshot through the platform. Only a prior: completions must still fit it. */
 #define UB_PGS_MOC_FRESH_MS 3000u
 /* The current FrameRate value, 0 when unknown or older than UB_PGS_MOC_FRESH_MS (aged here, by the reader). */
@@ -596,8 +595,8 @@ static void ub_pgs_stop(const char *why) {
 }
 
 /* ------------------------------------------------------------ decode thread */
-/* A timed commit as stage 1 keeps it (the PGS source's ring): target the vsync aimed at, 0 unlocked; plan
- * its send ms. */
+/* Timed commit in the PGS ring. target is the chosen vsync (0 if unlocked),
+ * plan is the send time in ms. */
 struct ub_pgs_commit { uint32_t set, pts; int64_t due, flush, done, target, plan; };
 struct ub_pgs_session {
  uint32_t gen;

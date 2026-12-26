@@ -12,13 +12,12 @@
 #define _GNU_SOURCE
 #include <poll.h>
 #include <unistd.h>
-#include "hosts/bdplay/bdplay.h"
-#include "hosts/bdplay/media_clock.h"
+#include "features/subtitles/host/sub_host.h"
+#include "features/subtitles/host/media_clock.h"
 #include "platform/bus/clock/precision_transport.h"
 #include "platform/os/precision_wake.h"
 #include "platform/os/payload_time.h"
-#include "hosts/bdplay/present/present_rt.h"   /* ub_pres_wake: a new snapshot */
-#include "features/subtitles/engines/clock_rec.h"
+#include "features/subtitles/present/present_rt.h"   /* ub_pres_wake: a new snapshot */
 
 /* The clock thread's state: the lane's freshness (precision_*), the one estimator (struct ub_mc), the Draw
  * mailbox's cursor, the invalidations taken and whether the last step saw a live playback; written only on
@@ -46,7 +45,6 @@ static struct ub_clock_start {
 static void precision_invalidate(void) {
  uint32_t next=atomic_read(&cks.precision_generation)+1;
  atomic_write(&cks.precision_generation,next?next:1);
- UB_CLOCK_REC(UB_CREC_LANE_RESET,&next,sizeof next,ub_engines.ms());
  ck.precision_refresh_consumed=atomic_read(&ck.precision_refresh_requested);
  ck.precision_valid=ck.precision_drawn=0;
  ub_precision_wake_signal(&cks.precision_wake);
@@ -70,7 +68,7 @@ static void precision_split(uint32_t ticks,uint32_t *seconds,uint32_t *cc) {
  *seconds=sec;*cc=fraction;
 }
 /* ---- the clock thread's steps (on the clock thread; tests call them inline) ----
- * The one estimator gets what the engines got before: lane samples admitted by precision_commit, whole
+ * The estimator takes lane samples admitted by precision_commit and whole
  * seconds admitted by clock_draw. Each change of the snapshot is published once and told to the engine
  * (TEXT reads the snapshot); PGS still gets the admitted samples for its own estimator. */
 static void clock_publish(uint64_t now,int changed){
@@ -93,7 +91,7 @@ static void clock_apply_to(struct clock_to t,uint64_t ticks,uint64_t stamp,int p
  int changed=ub_mc_input(&ck.clk,ticks,stamp,precise,coarse,now);
  if(e){
   if(coarse){if(e->clock_coarse)e->clock_coarse(ticks,stamp,t.session);}else if(e->clock)e->clock(ticks,stamp,precise,t.session);
-  if(e->clock)ub_pres_wake();   /* until PGS reads the snapshot (5c), the presenter plans PGS on every sample */
+  if(e->clock)ub_pres_wake();   /* PGS uses its own estimator, so wake the presenter for each sample */
  }
  clock_publish(now,changed);
 }
@@ -110,7 +108,6 @@ static void clock_sync(uint64_t now){
  if(ck.clk.published&&ck.clk.play_gen==g)return;
  precision_invalidate();ck.precision_native_seen=0;
  ub_mc_reset(&ck.clk,g);clock_publish(now,1);
- UB_CLOCK_REC(UB_CREC_PLAYBACK,&g,sizeof g,now);
 }
 /* The Draw hook's whole second: the coarse clock when the precise one has nothing fresh (a precise value
  * already given for this second is kept); a second that does not follow the last one is a jump. */
@@ -119,7 +116,6 @@ static void clock_draw(void){
  struct clock_to t;
  if(!ub_mc_draw_take(&ck.clk_draw_seen,d))return;
  t=clock_target();   /* before the playback check: the sample goes to this session or nowhere */
- UB_CLOCK_REC(UB_CREC_DRAW,d,sizeof d,now);
  if(d[0]!=ub_life_play_gen()||d[0]!=ck.clk.play_gen)return;   /* a second of another playback */
  time=d[1];at=now-(uint32_t)((uint32_t)now-d[2]);
  if(ck.precision_native_seen && time!=ck.precision_native_seconds && time!=ck.precision_native_seconds+1)
@@ -140,7 +136,6 @@ static int precision_commit(const struct ub_pc_state *clock,uint32_t generation)
  struct clock_to t=clock_target();   /* before the playback check: the sample goes to this session or nowhere */
  if(generation!=cks.precision_generation||ck.clk.play_gen!=ub_life_play_gen())return 0;   /* asked in another playback */
  if(ub_payload_now_ms(&now)){ck.precision_valid=0;return 0;}
- ub_mc_rec_lane(clock,((uint64_t)(uint32_t)getpid()<<32)|generation,now);
  refresh=atomic_read(&ck.precision_refresh_requested);
  if(atomic_read(&ck.precision_refresh_generation)!=generation ||
     (uint32_t)((uint32_t)now-atomic_read(&ck.precision_refresh_ms))>500)
@@ -182,7 +177,6 @@ void *ub_clock_main(void *unused) {
   clock_sync(ub_engines.ms());
   active=on && ub_life_live() && ub_ctl_subtitle_live();
   if(!active && previous_active)precision_invalidate();
-  if(active!=previous_active){uint32_t ev[2]={active,!on};UB_CLOCK_REC(UB_CREC_LANE_ACTIVE,ev,sizeof ev,ub_engines.ms());}
   previous_active=active;generation=cks.precision_generation;coarse=ub_life_coarse_seconds();
   /* Datagrams carry a whole coherent sample; no unprotected ARM32 64-bit shared load */
   if(on||client.active)(void)ub_pc_client_step(&client,((uint64_t)(uint32_t)getpid()<<32)|generation,active,coarse,&ticks);

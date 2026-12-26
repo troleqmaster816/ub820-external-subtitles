@@ -1,0 +1,80 @@
+{
+ "title": "External Audio on 1.85 with verified PCE and libavd bindings",
+ "mutants": [
+  {
+   "name": "audio_plan_185_off",
+   "what": "Reject apl_bdv 1.85 when building the plan",
+   "job": "audio_owner_test",
+   "cases": [
+    "dts_plan"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/module.c",
+     "old": " static const char path[] = \"/usr/dtvrec/lib/libavd.so\";\n const struct ub_payload_variant *v",
+     "new": " static const char path[] = \"/usr/dtvrec/lib/libavd.so\";\n if (strcmp(sha,UB_SHA256_APL_BDV)) return 0;\n const struct ub_payload_variant *v"
+    }
+   ]
+  },
+  {
+   "name": "libavd_digest_185_as_182",
+   "what": "The 1.85 plan pins 1.82's libavd identity",
+   "job": "audio_owner_test",
+   "cases": [
+    "dts_plan"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/module.c",
+     "old": "!strcmp(v->firmware,\"1.85\") ? \"9e2e9a04eda8b7525bcd46c3d9a2945a08409dd7c5a597a6352db2b04a66e2b6\"",
+     "new": "!strcmp(v->firmware,\"1.85\") ? \"766fd7245412d7f960db233079096424050ea6942b6df53358c39ef3ccd402c3\""
+    }
+   ]
+  },
+  {
+   "name": "selected_182_only",
+   "what": "The selection takes only 1.82's PCE binding",
+   "job": "audio_test",
+   "cases": [
+    "selection_by_binding"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": " return b == 0x89e594u || b == 0x89e684u;",
+     "new": " return b == 0x89e594u;"
+    }
+   ]
+  },
+  {
+   "name": "selected_any",
+   "what": "Any PCE binding selects External Audio (an unverified build too)",
+   "job": "audio_test",
+   "cases": [
+    "selection_by_binding"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": " return b == 0x89e594u || b == 0x89e684u;",
+     "new": " return b != 0;"
+    }
+   ]
+  },
+  {
+   "name": "libavd_digest_typo",
+   "what": "One hex digit of the 1.85 libavd identity changed",
+   "job": "libavd_identity",
+   "cases": [
+    "digests"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/module.c",
+     "old": "\"9e2e9a04eda8b7525bcd46c3d9a2945a08409dd7c5a597a6352db2b04a66e2b6\"",
+     "new": "\"9e2e9a05eda8b7525bcd46c3d9a2945a08409dd7c5a597a6352db2b04a66e2b6\""
+    }
+   ]
+  }
+ ]
+}

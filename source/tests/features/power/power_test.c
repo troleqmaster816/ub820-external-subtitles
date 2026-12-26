@@ -36,7 +36,7 @@ static uint32_t test_expiry;   /* the next packet's expiry (0: the module's own 
 #define UB_POWER_PACKET packet_file
 #define UB_POWER_TOOL tool_file
 static unsigned seconds=1000,forks,reaps,hashes,maps,kills;
-static int fork_failure,wait_ready,wait_code,wait_missing,cohort185,wrong_manager,wrong_base,wrong_path,wrong_library,save_error;
+static int fork_failure,wait_ready,wait_code,wait_missing,cohort185,wrong_manager,wrong_base,wrong_path,wrong_library,save_error,library182;
 static pid_t virtual_child=10000;
 static void fixture_now(struct timespec *out){out->tv_sec=seconds;out->tv_nsec=0;}
 static unsigned long long fixture_now_ms(void){return (unsigned long long)seconds*1000;}
@@ -83,11 +83,20 @@ int ub_hash_file(const char *path,char sha[65]){
  if(!strncmp(path,"/proc/",6)){strcpy(sha,wrong_manager?SHA185:(cohort185?SHA185:UB_SHA256_APL_MGR));if(wrong_manager)sha[0]='x';return 0;}
  const char *name=strrchr(path,'/');assert(name);name++;
  for(unsigned i=0;i<UB_POWER_LIBRARY_GUARD_COUNT;i++)if(!strcmp(name,ub_power_library_guards[i].name)){
-  const struct ub_power_library_guard *g=&ub_power_library_guards[i];strcpy(sha,cohort185?g->sha185:g->sha182);
+  const struct ub_power_library_guard *g=&ub_power_library_guards[i];strcpy(sha,cohort185&&!library182?g->sha185:g->sha182);
   if(wrong_library)sha[0]='x';
   return 0;
  }
  assert(!"unexpected hash path");return -1;
+}
+/* the evidence of a refusal (injector.c): the pins and a line naming what was seen */
+void ub_firmware_pins(const struct ub_payload *p,const char *pinned,const char **a,const char **b){
+ (void)pinned;*a=p&&p->variant_count?p->variants[0].sha256:0;*b=p&&p->variant_count>1?p->variants[1].sha256:0;
+}
+static const char *described182,*described185;   /* the pins the last refusal named */
+void ub_firmware_describe(char *out,size_t cap,const char *path,const char *sha,const char *a,const char *b){
+ described182=a;described185=b;
+ snprintf(out,cap,"%s %s %s %s",path,sha&&*sha?sha:"unreadable",a?a:"-",b?b:"-");
 }
 uint32_t ub_map_base(int pid,const char *suffix,char *path,size_t size){
  assert(pid==77);maps++;
@@ -114,7 +123,7 @@ static void reset(void){
  remove_files();memset(&pending,0,sizeof pending);memset(&producer,0,sizeof producer);memset(&reports,0,sizeof reports);memset(token,0,sizeof token);
  memset(&parts[0].target,0,sizeof parts[0].target);parts[0].tripped=0;
  auto_off=1;effective=-1;available=blocked=initial_sent=owner_pid=0;owner_born=0;serial=0;memset(&wanted,0,sizeof wanted);
- fork_failure=wait_ready=wait_code=wait_missing=cohort185=wrong_manager=wrong_base=wrong_path=wrong_library=save_error=0;
+ fork_failure=wait_ready=wait_code=wait_missing=cohort185=wrong_manager=wrong_base=wrong_path=wrong_library=save_error=library182=0;
  forks=reaps=hashes=maps=kills=0;seconds=1000;test_expiry=0;fx_reset();
 }
 /* The manager's REPORT for (token, seq, choice) as policy.c encodes it, from a given apl_mgr
@@ -226,6 +235,10 @@ int main(void){
   prepare(&parts[0],&parts[0].target);assert(parts[0].target.failed&&!parts[0].target.state[0]&&!forks);cases++;
  }
  reset();cohort185=1;boot_ready();assert(!parts[0].target.failed&&effective==1);cases++;
+ /* a 1.85 manager with a 1.82 library: refused, and the refusal names only the pin that manager needs */
+ reset();start(&ub_module_power);parts[0].target=(struct ub_target){.pid=77,.born=99,.verified=1};cohort185=1;library182=1;described182=described185=0;
+ prepare(&parts[0],&parts[0].target);
+ assert(parts[0].target.failed&&!described182&&described185&&!strcmp(described185,ub_power_library_guards[0].sha185));cases++;
  reset();start(&ub_module_power);parts[0].target=(struct ub_target){.pid=77,.born=99,.verified=1};
  control_step(0,0);assert(!forks&&!initial_sent&&effective<0&&!fx.avail[UB_SYS_O_AUTO_OFF]);cases++;
  reset();boot_ready();parts[0].target.failed=1;control_step(0,0);
@@ -247,7 +260,7 @@ int main(void){
  assert(packet_now().target_pid==77&&pending.target_born==101);
  native_ack(token,pending.serial,1,UB_POWER_OK);wait_ready=1;control_step(0,0);wait_ready=0;
  assert(!blocked&&effective==1&&!pending.active&&!saves);cases++;
- /* the previous wedge: deadline elapsed (unknown), then the manager restarts and gets the policy again */
+ /* deadline elapsed (unknown), then the manager restarts and gets the policy again */
  reset();boot_ready();assert(!request(14,0,seconds+2));control_step(0,0);seconds+=3;control_step(0,0);
  assert(blocked&&pending.unknown&&pending.active&&kills==1);
  test_expiry=0;parts[0].target.pid=78;parts[0].target.born=102;control_step(0,0);assert(!blocked&&!pending.active&&effective<0);
@@ -296,7 +309,7 @@ int main(void){
  assert(!pending.active&&effective==0&&saves==1&&effect_of(63,UB_SYS_E_OK)&&fx.eff[UB_SYS_O_AUTO_OFF].calls>=2);
  assert(!strstr(fx.opt_note[UB_SYS_O_AUTO_OFF],"after its deadline"));   /* in time: never unknown in between */
  cases++;
- /* m5: a duplicate is the last settled packet from its own target, all four fields */
+ /* a duplicate is the last settled packet from its own target, all four fields */
  {unsigned seq=reports.settled,d=reports.duplicates,x=reports.strays;
   native_ack(token,seq,1,UB_POWER_OK);report_from(77,98,token,seq,0,UB_POWER_OK,UB_POWER_REPORT_BYTES);report_from(76,99,token,seq,0,UB_POWER_OK,UB_POWER_REPORT_BYTES);
   assert(reports.duplicates==d&&reports.strays==x+3);

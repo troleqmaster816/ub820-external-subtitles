@@ -35,7 +35,7 @@ static void clusters(const char *what,struct hook *h,unsigned n,const struct ub_
  uint32_t t[16],l[16];struct ub_cluster c[8];unsigned count,i,j;
  for(i=0;i<n;i++)for(j=i+1;j<n;j++)if(h[j].target<h[i].target){struct hook x=h[i];h[i]=h[j];h[j]=x;}
  for(i=0;i<n;i++){t[i]=h[i].target;l[i]=h[i].length;}
- /* one page for the whole process (the first design) */
+ /* one page for the whole process */
  {struct ub_cluster all={t[0],t[n-1],0,n,0};int ok=0;for(i=0;i<nm&&!ok;i++)ok=gateway_reaches((maps[i].hi+4095u)&~4095u,&all);CHECK(expect==1?ok:!ok);}
  count=gateway_clusters(t,l,n,c,8);CHECK(count==expect);
  for(i=0;i<count&&i<8;i++){uint32_t cand[8];unsigned k=gateway_candidates(&c[i],0,maps,nm,cand,8);
@@ -60,7 +60,7 @@ static void subtract_cases(void){
 }
 int main(int argc,char **argv){
  const struct ub_payload *all[]={&ub_payload_native_events_launch,&ub_payload_native_events_mgr_launch,&ub_payload_ui_menu,&ub_payload_ui_settings,
-  &ub_payload_external_subtitles_precision_source,&ub_payload_external_subtitles_engine,&ub_payload_external_subtitles_native_text,&ub_payload_power_policy,&ub_payload_remote_keys};
+  &ub_payload_external_subtitles_precision_source,&ub_payload_external_subtitles_disc,&ub_payload_external_subtitles_engine,&ub_payload_external_subtitles_dvd_engine,&ub_payload_external_subtitles_native_text,&ub_payload_power_policy,&ub_payload_remote_keys};
  subtract_cases();
  for(unsigned i=0;i<sizeof all/sizeof *all;i++)equivalence(all[i]);
  {struct elf e;uint32_t span;const char *missing=0;

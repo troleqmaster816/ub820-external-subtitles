@@ -1,5 +1,4 @@
-/* Helper-side subtitle memory without I/O: play_dat observation (arming,
- * stock resets A/B/C, manual zero values, stability, ranges), the memory
+/* Disc memory without I/O: the memory
  * file (parse, format, merge, untrusted lines), the folder of a chosen file,
  * and the RAM record validators (saving is the SUBMEM store domain). */
 #define _GNU_SOURCE
@@ -8,50 +7,6 @@
 #include <string.h>
 #include "features/subtitles/helper/subtitle_memory.h"
 
-static unsigned run(struct prefs_obs *o,const unsigned char s[8],int loaded,unsigned times){
- unsigned mask=0;for(unsigned i=0;i<times;i++)mask|=prefs_sample(o,s,loaded);return mask;
-}
-static void prefs_tests(unsigned *cases){
- struct prefs_obs o;
- const unsigned char start[8]={(unsigned char)-8,0,0,0,0,1,7,9};
- unsigned char s[8];
- /* not armed: nothing is ever a choice */
- prefs_disarm(&o);memcpy(s,start,8);s[0]=(unsigned char)-16;assert(!run(&o,s,1,5));(*cases)++;
- /* a manual change counts after three stable readings, once */
- prefs_arm(&o,start);memcpy(s,start,8);s[0]=(unsigned char)-16;
- assert(!prefs_sample(&o,s,1)&&!prefs_sample(&o,s,1));
- assert(prefs_sample(&o,s,1)==1u<<PREF_POSITION&&(signed char)o.base[0]==-16);
- assert(!run(&o,s,1,5));(*cases)++;
- /* manual position 0 and sync back to 0 are choices, not resets */
- prefs_arm(&o,start);memcpy(s,start,8);s[0]=(unsigned char)-1;assert(run(&o,s,1,3)==1u<<PREF_POSITION);
- s[0]=0;assert(run(&o,s,1,3)==1u<<PREF_POSITION&&o.base[0]==0);
- s[3]=1;assert(run(&o,s,1,3)==1u<<PREF_SYNC);s[3]=0;assert(run(&o,s,1,3)==1u<<PREF_SYNC);(*cases)++;
- /* reset A/B (dispsrv: all six bytes 0, byte5 included) is never saved */
- prefs_arm(&o,start);memcpy(s,start,8);s[0]=(unsigned char)-16;prefs_sample(&o,s,1);
- memset(s,0,6);assert(!run(&o,s,1,5));assert(!memcmp(o.base,s,6));(*cases)++;
- /* reset C (apl_bdv discEjectAck: byte0 and byte1) from a far position */
- prefs_arm(&o,start);memcpy(s,start,8);s[0]=0;s[1]=0;assert(!run(&o,s,1,5)&&o.base[0]==0);
- {unsigned char k[8];memcpy(k,start,8);k[0]=(unsigned char)-1;k[1]=(unsigned char)-4;prefs_arm(&o,k);
-  memcpy(s,k,8);s[0]=0;s[1]=0;assert(!run(&o,s,1,5));}(*cases)++;
- /* half-written stock series (one field at a time) never accumulates into a save */
- prefs_arm(&o,start);memcpy(s,start,8);s[2]=2;prefs_sample(&o,s,1);s[5]=0;assert(!run(&o,s,1,4));(*cases)++;
- /* engine not loaded / playback ending: pending candidates are dropped */
- prefs_arm(&o,start);memcpy(s,start,8);s[2]=2;prefs_sample(&o,s,1);prefs_sample(&o,s,1);
- assert(!prefs_sample(&o,s,0));assert(!prefs_sample(&o,s,1)&&!prefs_sample(&o,s,1)&&prefs_sample(&o,s,1)==1u<<PREF_SIZE);(*cases)++;
- /* a value that keeps changing is not taken until it settles */
- prefs_arm(&o,start);memcpy(s,start,8);
- for(int v=-9;v>=-14;v--){s[0]=(unsigned char)(signed char)v;assert(!prefs_sample(&o,s,1));}
- assert(run(&o,s,1,2)==1u<<PREF_POSITION&&(signed char)o.base[0]==-14);(*cases)++;
- /* out-of-range values are followed as the reference but not reported */
- prefs_arm(&o,start);memcpy(s,start,8);s[2]=7;assert(!run(&o,s,1,3)&&o.base[2]==7);
- s[0]=(unsigned char)40;assert(!run(&o,s,1,3));
- s[0]=(unsigned char)-32;assert(run(&o,s,1,3)==1u<<PREF_POSITION);
- s[0]=32;assert(run(&o,s,1,3)==1u<<PREF_POSITION);(*cases)++;
- /* two fields at once (position then size within one second) both count */
- prefs_arm(&o,start);memcpy(s,start,8);s[0]=(unsigned char)-10;s[2]=1;assert(run(&o,s,1,3)==((1u<<PREF_POSITION)|(1u<<PREF_SIZE)));(*cases)++;
- /* luminance (byte1), byte5 and bytes 6/7 are never reported */
- prefs_arm(&o,start);memcpy(s,start,8);s[1]=(unsigned char)-4;s[6]=1;s[7]=2;assert(!run(&o,s,1,4));(*cases)++;
-}
 static void memory_tests(unsigned *cases){
  static struct sub_memory m,file;static char out[96*1024];size_t n;char dir[256];
  const char *text=
@@ -282,7 +237,7 @@ static void delta_tests(unsigned *cases){
  sub_unsaved_note(&u,&ram,X,SUB_CHG_FILE);
  sub_memory_compose(&out,&b,&u);x=sub_memory_find(&out,X);
  assert(x>=0&&out.disc[x].sync_ms==-700);
- /* F.5: X with the user's D frozen into a flush; then Y, then X again (no D); the flush fails: the
+ /* X with the user's D frozen into a flush; then Y, then X again (no D); the flush fails: the
   * merge never takes the old D back (the payload reset it at the switch), so B keeps its own */
  {struct sub_unsaved frozen=u,now;static struct sub_memory b2;memset(&now,0,sizeof now);
   assert(disc_learn_selection(&ram,X,UB_SUB_KIND_CHOSEN,"/mnt/usb/a/q2.srt")==1);sub_unsaved_note(&now,&ram,X,SUB_CHG_FILE);
@@ -296,7 +251,7 @@ static void delta_tests(unsigned *cases){
 int main(void){
  unsigned cases=0;
  delta_tests(&cases);
- prefs_tests(&cases);memory_tests(&cases);record_tests(&cases);disc_tests(&cases);display_tests(&cases);second_stick_tests(&cases);
- printf("subtitle_memory_test passed: %u cases; arming, stock resets A/B/C, manual zero values, stability and ranges; memory file; scheduling; records (the disc id grammar, sync save); disc LRU, learning, D in ms, 0.3.1 migration and downgrade\n",cases);
+ memory_tests(&cases);record_tests(&cases);disc_tests(&cases);display_tests(&cases);second_stick_tests(&cases);
+ printf("subtitle_memory_test passed: %u cases; memory file; scheduling; records (the disc id grammar, sync save); disc LRU, learning, D in ms, 0.3.1 migration and downgrade\n",cases);
  return 0;
 }

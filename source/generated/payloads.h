@@ -2,6 +2,8 @@
 #ifndef UB_PAYLOADS_H
 #define UB_PAYLOADS_H
 #include "platform/delivery/injector.h"
+#define UB_CTK_182 "f4b0d75f37f49880c45a9bdd1be113d172c922df58d8b2e3c437abfc214fe991"
+#define UB_CTK_185 "1ac31bbdde463ea755684d5f4995040ffa2e496accc3a6f6841b6005a34f25e5"
 #define UB_SHA256_APL_BDV "0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d"
 #define UB_SHA256_APL_DISPSRV "3ca762ac044acba426c45be240075f2644fc9f645a0fbbb1aabc4c8656dcec1d"
 #define UB_SHA256_APL_MEDA_BDPLAY "a07b82bc4a3a50594ee97ce9ad6937f8f63b129da0779c15576691e06da9789b"
@@ -14,12 +16,16 @@ extern const struct ub_payload ub_payload_native_events_mgr_launch;
 extern const struct ub_payload ub_payload_ui_menu;
 extern const struct ub_payload ub_payload_ui_settings;
 extern const struct ub_payload ub_payload_external_subtitles_precision_source;
+extern const struct ub_payload ub_payload_external_subtitles_disc;
 extern const struct ub_payload ub_payload_external_subtitles_engine;
+extern const struct ub_payload ub_payload_external_subtitles_dvd_engine;
 extern const struct ub_payload ub_payload_external_subtitles_native_text;
+extern const struct ub_payload ub_payload_external_audio_libavd;
 extern const struct ub_payload ub_payload_power_policy;
 extern const struct ub_payload ub_payload_dvd_pal_gate;
 extern const struct ub_payload ub_payload_dvd_pal_navi;
 extern const struct ub_payload ub_payload_remote_keys;
+extern const struct ub_patch_set ub_patches_external_subtitles_mm_guard;
 extern const struct ub_patch_set ub_patches_region_bd_source;
 extern const struct ub_patch_set ub_patches_region_dvd;
 extern const struct ub_patch_set ub_patches_uop_bd;

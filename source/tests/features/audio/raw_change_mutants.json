@@ -1,0 +1,64 @@
+{
+ "title": "a change to another raw file deep in the film",
+ "mutants": [
+  {"name": "scan_never_leaves", "what": "the reserve stays silent for the whole scan", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  ub_ac_bridge(&a->host.core,ub_ah_back(h));\n", "new": "  (void)0;\n"}]},
+  {"name": "jump_drops_pick", "what": "a jump in the silent part ends the pick", "job": "audio_test", "cases": ["keep_sounds"], "edits": [{"file": "hosts/bdv/audio_ctl.c", "old": "  if (a->from.epoch == c->life.epoch", "new": "  if (a->action != AC_PICK && a->from.epoch == c->life.epoch"}]},
+  {"name": "bridge_drops_candidate", "what": "the scan is thrown away at the select", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && !c->a.bridge) release_candidate", "new": ") release_candidate"}]},
+  {
+   "name": "bridge_keeps_old_pick",
+   "what": "a newer pick waits behind the old one",
+   "job": "audio_test",
+   "cases": [
+    "scan_newer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "c->a.revision != h->last_rev || h->ack || ",
+     "new": ""
+    }
+   ]
+  },
+  {"name": "bridge_ends_pick", "what": "the pick ends on the disc", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "|| !ub_ac_land(c)", "new": "|| 1"}]},
+  {"name": "resume_scan_silent", "what": "a resumed film stays silent for the whole scan", "job": "flac_test", "cases": ["scan_resumed"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (!heard(a,1) && ", "new": " if (h->core.life.binding && !heard(a,1) && "}]},
+  {"name": "bridge_in_pause", "what": "a paused film goes to the disc although its scan ends before Play", "job": "flac_test", "cases": ["scan_resumed_paused"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && h->core.view.play && h->core.view.clock_valid)", "new": " && h->core.view.clock_valid)"}]},
+  {
+   "name": "bridge_ignores_audio",
+   "what": "the pick survives the AUDIO key pressed while the select to the disc runs",
+   "job": "audio_test",
+   "cases": [
+    "scan_audio_in_select"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " || h->reason == UB_AI_DEPARTED || !ub_ac_land",
+     "new": " || !ub_ac_land"
+    }
+   ]
+  },
+  {
+   "name": "bridge_after_stock_left",
+   "what": "a pick is lost when stock goes to the disc by itself first",
+   "job": "audio_test",
+   "cases": [
+    "scan_stock_leaves"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": " if (ub_ac_land(c)) return e;",
+     "new": ""
+    }
+   ]
+  },
+  {"name": "waits_unstated", "what": "the worker does not say that a child waits for the index", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  waits_set(r,at,pct);\n", "new": "  waits_set(r,at,0);\n"}]},
+  {"name": "off_waits_for_scan", "what": "Off does not end a pick whose file is still scanned", "job": "audio_test", "cases": ["keep_off"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (!c->a.claim) ub_ac_finish(c,AC_SUPERSEDED);\n return 1;", "new": " if (!c->a.claim && !h->candidate) ub_ac_finish(c,AC_SUPERSEDED);\n return 1;"}]},
+  {"name": "scan_error_is_end", "what": "a file that cannot be read during the scan is said to have ended", "job": "audio_test", "cases": ["late_failure"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "p->res.broken ? UB_AI_LOST : UB_AI_ENDED;", "new": "UB_AI_ENDED;"}]},
+  {"name": "disc_jump_ends_pick", "what": "a jump while the disc plays ends the waiting pick", "job": "audio_test", "cases": ["scan_disc_jump"], "edits": [{"file": "hosts/bdv/audio_ctl.c", "old": " if (a->id && !a->claim && a->from.stream != stream && stream != a->stream) {\n  if (follows(c,id)) depart(c);\n  else ub_ac_finish", "new": " if (a->id && !a->claim && stream != a->stream) {\n  if (follows(c,id) && a->from.stream != stream) depart(c);\n  else ub_ac_finish"}]},
+  {"name": "child_index_unseen", "what": "a PCM track that waits for its index counts as a slow decoder", "job": "audio_test", "cases": ["scan_child_index"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "   scan=waits(a,pct);\n", "new": "   scan=waits(a,0);\n"}]},
+  {"name": "settled_ignores_audio", "what": "the AUDIO key as the disc settles does not end the pick", "job": "audio_test", "cases": ["scan_audio_settled"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "h->external && s.pending != UB_AI_OFF) {", "new": "h->external && !s.pending) {"}]},
+  {"name": "refused_select_stays_open", "what": "a refused select to the disc keeps the pick from ever starting", "job": "audio_test", "cases": ["scan_stock_leaves"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "(h->dispatch_attempt != c->a.id || c->a.stage == AC_POSITION)", "new": "(h->dispatch_attempt != c->a.id)"}]},
+  {"name": "lands_on_no_stream", "what": "a pick lands before any stream is known", "job": "audio_ctl", "cases": ["land_needs_disc"], "edits": [{"file": "hosts/bdv/audio_ctl.c", "old": " || !c->life.stream || c->life.stream > c->load.discs) return 0;\n revoke(c);\n a->bridge", "new": " || c->life.stream > c->load.discs) return 0;\n revoke(c);\n a->bridge"}]}
+ ]
+}

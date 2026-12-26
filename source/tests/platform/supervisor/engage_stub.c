@@ -13,6 +13,7 @@ int ub_engage_submit(struct ub_store_job_spec *spec, struct ub_engage_job *job, 
 int ub_engage_domain(const struct ub_store_domain *d, void (*on_event)(void *, const struct ub_store_event *)) { (void)d; (void)on_event; return -1; }
 void ub_engage_changed(uint8_t domain, unsigned urgency) { (void)domain; (void)urgency; }
 int ub_engage_write_enabled(void) { return 0; }
+uint32_t ub_storage_set_running(void) { return 0; }   /* no storage set in these tests: SFTP writes stay off */
 void ub_engage_status(struct ub_store_state_hdr *out) { memset(out, 0, sizeof *out); }
 int ub_engage_in_store_event(void) { return 0; }
 void ub_engage_vitals(struct ub_engage_vitals *out) { out->media = "unavailable"; out->media_gen = 0; out->sessions = 0; }

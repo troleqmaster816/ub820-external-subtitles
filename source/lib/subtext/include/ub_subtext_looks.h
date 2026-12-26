@@ -72,6 +72,14 @@
  * helper's reads, the room's words, bdplay's picker listings (they neither show nor walk it, any case) and
  * vendor_fonts.py (which places the files there). */
 #define UB_ST_BUNDLED_FONT_DIR "sub/helper-fonts"
+/* The user's own fonts on the stick, from its root: a folder Helper lists and reads and never writes (the
+ * store's user folder, platform/store/ufs_abi.h UB_UFS_USER_DIRS; equal by store_abi_check). */
+#define UB_ST_USER_FONT_DIR "sub/fonts"
+/* Their RAM directory (0700, engage's): each font that passed the font checker, named by the first 16
+ * lower-case hex digits of its SHA-256 (the look's family user:<those digits>), renamed into place
+ * complete and never written again; TEXT opens only such names. Everything else there is engage's
+ * user-font owner's (features/subtitles/helper/user_fonts.h). */
+#define UB_ST_USER_FONT_RAM_DIR "/tmp/.ub820_fonts"
 #ifndef UB_ST_BUNDLED_FONT_PREFIX
 #define UB_ST_BUNDLED_FONT_PREFIX "/tmp/ub820_font_"
 #endif

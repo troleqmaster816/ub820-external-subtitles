@@ -44,14 +44,14 @@ static void write_case(int mem,const char *fault_spec,int expect_ok){
 }
 int main(void){
  char *env[8],a[]="HOME=/root",b[96],c[]="UB820_PREMAIN=v1",d[]="OTHER=1",*bp;
- /* F5: our token leaves LD_PRELOAD in its own string; others keep order */
+ /* remove Helper's token from LD_PRELOAD in place and preserve the order of the rest */
  int was=snprintf(b,sizeof b,"LD_PRELOAD=first.so:%s second.so\tthird.so",UB_PREMAIN_LOADER);bp=b;
  env[0]=a;env[1]=b;env[2]=c;env[3]=d;env[4]=0;environ=env;
  environment_restore();
  CHECK(!strcmp(getenv("LD_PRELOAD"),"first.so second.so third.so"));CHECK(env[1]==bp);CHECK(!getenv("UB820_PREMAIN")&&!strcmp(getenv("OTHER"),"1"));
  /* the tail the compaction freed holds no part of the old value */
  {int zero=1;for(int k=(int)strlen(b);k<was;k++)zero&=b[k]==0;CHECK(zero);}
- /* the dropped strings are blanked in the block itself (/proc/<pid>/environ, device M1) */
+ /* the dropped strings are blanked in the block itself (/proc/<pid>/environ) */
  {int zero=1;for(size_t k=0;k<sizeof c-1;k++)zero&=c[k]==0;CHECK(zero);}
  strcpy(c,"UB820_PREMAIN=v1");
  was=snprintf(b,sizeof b,"LD_PRELOAD=%s",UB_PREMAIN_LOADER);env[0]=a;env[1]=b;env[2]=c;env[3]=0;environ=env;
@@ -60,7 +60,7 @@ int main(void){
  strcpy(c,"UB820_PREMAIN=v1");
  snprintf(b,sizeof b,"LD_PRELOAD=::%s::",UB_PREMAIN_LOADER);env[0]=b;env[1]=0;environ=env;
  environment_restore();CHECK(!getenv("LD_PRELOAD"));
- /* F1: both primitives, clean and with faults; never a page left without X */
+ /* both primitives, clean and with faults; never a page left without X */
  write_case(0,0,1);
  write_case(0,"mprotect-partial:1",0);   /* kernel stopped after the first VMA */
  write_case(0,"mprotect-fail:2",0);      /* the restore after the copy failed */

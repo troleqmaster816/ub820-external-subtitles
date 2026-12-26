@@ -1,0 +1,95 @@
+{
+ "title": "the page's questions end with what they are about",
+ "mutants": [
+  {
+   "name": "question_outlives_track",
+   "what": "the PCM question stays when ours ends, and is drawn without a card",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question_end"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " if(EA.dialog==EA_PCM && (!ea_ours() || !ea_card(&c)))ea_close_dialog();",
+     "new": " (void)c;"
+    }
+   ]
+  },
+  {
+   "name": "question_outlives_file",
+   "what": "the same when the file is lost or the stick is pulled",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question_lost"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " if(EA.dialog==EA_PCM && (!ea_ours() || !ea_card(&c)))ea_close_dialog();",
+     "new": " (void)c;"
+    }
+   ]
+  },
+  {
+   "name": "question_by_card_only",
+   "what": "a remembered file keeps the question of a track that ended",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question_remembered"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "(!ea_ours() || !ea_card(&c))",
+     "new": "!ea_card(&c)"
+    }
+   ]
+  },
+  {
+   "name": "question_by_state_only",
+   "what": "a new pick without a card keeps the question, and it is drawn",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question_no_card"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "(!ea_ours() || !ea_card(&c))",
+     "new": "((void)c,!ea_ours())"
+    }
+   ]
+  },
+  {
+   "name": "question_gone_while_applying",
+   "what": "an edit being applied takes the question away",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question_applying"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " if(EA.dialog==EA_PCM && (!ea_ours() || !ea_card(&c)))ea_close_dialog();",
+     "new": " if(EA.dialog==EA_PCM && (!ea_editable() || !ea_card(&c)))ea_close_dialog();"
+    }
+   ]
+  },
+  {
+   "name": "cancel_once_for_ever",
+   "what": "a choice taken back on one playlist keeps the next one's CANCEL",
+   "job": "audio_ui_test",
+   "cases": [
+    "cancel_new_load"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "EA.go_now=1;EA.cancelled=0;}",
+     "new": "EA.go_now=1;}"
+    }
+   ]
+  }
+ ]
+}

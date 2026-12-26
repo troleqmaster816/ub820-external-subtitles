@@ -12,6 +12,8 @@
  *   P5  a new engage incarnation: its epoch, generation 1 again, handed (another key)
  *   P6  TEXT installs the newest pair at its producer's step, Classic's size with it (never one generation's look
  *       with another's size)
+ *   W2  a snapshot that changes only the fonts ref (the user's fonts, same epoch and generation) hands nothing;
+ *       W3: the 184-byte snapshot with a fonts ref is understood
  * Time is real; every wait is a predicate with a bound. */
 #define _GNU_SOURCE
 #define UB_HOST_TEST 1
@@ -101,6 +103,15 @@ int main(void){
  s0=in_seq();
  {uint8_t b[UB_STYLE_TOPIC_BYTES];ub_test_ctl_lock();ub_style_topic_put(b,&bd.style.t);style_event(UB_STYLE_TOPIC,b,sizeof b);style_step();ub_test_ctl_unlock();}
  CHECK(in_seq()==s0&&!waiting());
+ /* W2, W3: the 184-byte snapshot with a fonts ref is understood (taken as the snapshot); a change of the fonts ref
+  * alone (same epoch and generation) hands TEXT nothing */
+ CASE("W2");
+ s0=in_seq();
+ {struct ub_style_topic t;uint8_t b[UB_STYLE_TOPIC_BYTES];
+  ub_test_ctl_lock();t=bd.style.t;t.fonts.size=UB_FONT_INDEX_HDR+UB_FONT_INDEX_ENTRY;t.fonts.sha256[0]^=0x77u;ub_style_topic_put(b,&t);
+  style_event(UB_STYLE_TOPIC,b,sizeof b);CHECK(bd.style.t.fonts.size==UB_FONT_INDEX_HDR+UB_FONT_INDEX_ENTRY&&bd.style.t.fonts.sha256[0]==t.fonts.sha256[0]);
+  style_step();ub_test_ctl_unlock();}
+ CHECK(in_seq()==s0&&!waiting());
  /* P5: a new engage incarnation: generation 1 of another epoch, handed */
  CASE("P5");
  ef_restart();CHECK(wait_until(link_ready,5000));
@@ -146,5 +157,5 @@ int main(void){
  unlink(play_path);unlink(lock_path);rmdir(dir);
  return bus_test_end("text_style_pair_test","P1 a look read from engage's blob and handed as one pair, P2 no look (Classic), P3 a replaced "
                      "snapshot's blob gone: the pair TEXT has stays and the newer one is handed, P4 the same key not handed twice, P5 a new "
-                     "engage incarnation's generation 1 handed, P6 the producer installs the newest pair whole, P7 a new engage's snapshot before its look was read keeps the pair, P8 a pending snapshot read from its own publisher");
+                     "engage incarnation's generation 1 handed, P6 the producer installs the newest pair whole, P7 a new engage's snapshot before its look was read keeps the pair, P8 a pending snapshot read from its own publisher, W2 a fonts-only change hands nothing, W3 the 184-byte topic understood");
 }

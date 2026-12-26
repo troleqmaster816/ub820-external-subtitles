@@ -1,0 +1,82 @@
+{
+ "mutants": [
+  {
+   "name": "private_rule_skips_tests",
+   "what": "The private rule does not scan tests/ (a test naming the private folder would survive a release cut)",
+   "job": "boundaries",
+   "cases": [],
+   "edits": [
+    {
+     "file": "boundaries.py",
+     "old": "if f.startswith((PRIVATE_DIR + '/', 'decisions/', 'generated/')) or f == 'boundaries.py':",
+     "new": "if f.startswith((PRIVATE_DIR + '/', 'decisions/', 'generated/', 'tests/')) or f == 'boundaries.py':"
+    }
+   ]
+  },
+  {
+   "name": "private_rule_no_registry",
+   "what": "The private rule ignores the registry's defines (only the fixed switch and the experiment prefix)",
+   "job": "boundaries",
+   "cases": [],
+   "edits": [
+    {
+     "file": "boundaries.py",
+     "old": "        defines |= {e['define'] for e in",
+     "new": "        defines |= set() if reg else {e['define'] for e in"
+    }
+   ]
+  },
+  {
+   "name": "private_rule_some_extensions",
+   "what": "Limit the scan to selected extensions so an .inc fragment can hide a switch",
+   "job": "boundaries",
+   "cases": [],
+   "edits": [
+    {
+     "file": "boundaries.py",
+     "old": "or f == 'boundaries.py':\n            continue\n        try:",
+     "new": "or f == 'boundaries.py' or not f.endswith(('.c', '.h', '.py', '.json')):\n            continue\n        try:"
+    }
+   ]
+  },
+  {
+   "name": "private_rule_slash_only",
+   "what": "Match the folder only before a slash, missing Path(...) joins",
+   "job": "boundaries",
+   "cases": [],
+   "edits": [
+    {
+     "file": "boundaries.py",
+     "old": "+ PRIVATE_DIR + '(?:[QD/]|$)')",
+     "new": "+ PRIVATE_DIR + '(?:/)')"
+    }
+   ]
+  },
+  {
+   "name": "private_rule_legacy_exempt",
+   "what": "Exempt whole files listed in private_legacy",
+   "job": "boundaries",
+   "cases": [],
+   "edits": [
+    {
+     "file": "boundaries.py",
+     "old": "or f == 'boundaries.py':\n            continue\n        try:",
+     "new": "or f == 'boundaries.py' or f in {e['file'] for e in cfg.get('private_legacy', [])}:\n            continue\n        try:"
+    }
+   ]
+  },
+  {
+   "name": "cut_reads_private",
+   "what": "build.py reads the private registry unconditionally (a release tree no longer builds)",
+   "job": "release_cut",
+   "cases": [],
+   "edits": [
+    {
+     "file": "build.py",
+     "old": "if (PRIVATE/'experiments.json').is_file() else {}",
+     "new": "if True else {}"
+    }
+   ]
+  }
+ ]
+}

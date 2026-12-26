@@ -5,11 +5,11 @@
  * settings_hooks.json (1.82 addresses below).
  *
  * System gets one more tile, "UB820 Helper", appended to its right column by
- * the record builder, before the native window builder runs. A stock GTK
- * timer repairs a view which was already built when we were installed.
- * OK on it opens our submenu (a CTK
- * window over the right area): Blu-ray and DVD region, Netflix button, idle auto power-off, SSH,
- * Helper log, Save log to USB, the same rows as OPTIONS > UB820 Helper. They come from engage on
+ * the record builder, before the native window builder runs. The stock GTK
+ * timer repairs an already built view when needed. OK opens a CTK submenu over
+ * the right area. sub_rows() selects the available controls, including region,
+ * playback, remote, power, dark menus, CPU, SSH, SFTP and log settings.
+ * As on the OPTIONS Helper page, row values come from engage on
  * engage.sock (role SETTING; platform/ui/helper_link.h, the same model and words as the Helper
  * page, helper_choices.h) through the one GTK loop adapter (platform/ui/ui_loop.h), started at the
  * first of the render and tick hooks; its 100 ms tick is this payload's only timer. When the stock
@@ -51,6 +51,8 @@
 #include "platform/ui/helper_link.h"
 #include "platform/ui/helper_choices.h"
 #include "platform/ui/ui_loop.h"
+#include "platform/ui/vscroll.h"
+#include "platform/ui/theme.h"
 #include "platform/bus/ops.h"
 #include "platform/log/log.h"
 #include "generated/build_info.h"
@@ -79,6 +81,8 @@ void (*ub_original_render)(int *,void *,void *,void *);
 void (*ub_original_entry_table)(int);
 void (*ub_original_build_record)(uint32_t *,uint32_t *,int);
 int (*ub_original_ui_tick)(void *);
+void (*ub_original_settings_start)(void);
+uint32_t ub_dark_menus;   /* launch plan binding, fixed for this process */
 void (*ub_build_column)(uint32_t *,int);
 int *ub_view;
 void **ub_key_table;
@@ -328,8 +332,12 @@ void ub_hook_entry_table(int id){
 #define ROWS 9u   /* row slots shown at once; more rows scroll with the focus (scroll_sub) */
 #define LOG_BYTES 8192u
 #define LOG_LINES 120u
-enum { S_REGION, S_DVD, S_NETFLIX, S_SSH, S_LOG, S_SAVE, S_POWER, S_CPU, S_PAL, S_UOP };
-enum { LIST_NONE, LIST_REGION, LIST_NETFLIX, LIST_DVD, LIST_POWER, LIST_CPU, LIST_PAL, LIST_UOP };
+enum { S_REGION, S_DVD, S_NETFLIX, S_SSH, S_LOG, S_SAVE, S_POWER, S_CPU, S_PAL, S_UOP, S_SFTP, S_DARK };
+enum { LIST_NONE, LIST_REGION, LIST_NETFLIX, LIST_DVD, LIST_POWER, LIST_CPU, LIST_PAL, LIST_UOP, LIST_SFTP, LIST_DARK };
+/* The SFTP view: SFTP On/Off and New password, then the login data from row slot 3 (name and value
+ * labels), then one line about what is wrong, only when the module states something. */
+#define SFTP_ACT_ROWS 2u
+#define SFTP_INFO_ROW 3u
 #define DROP_ROWS 11u
 /* The submenu window (std_main geometry) and the value list beside it. */
 #define SUB_X 0x132
@@ -339,9 +347,16 @@ enum { LIST_NONE, LIST_REGION, LIST_NETFLIX, LIST_DVD, LIST_POWER, LIST_CPU, LIS
 #define LIST_PAD 10
 #define LIST_ROW_W 250
 #define LIST_W (LIST_ROW_W+2*LIST_PAD)
+/* The submenu's scroll indicator (vscroll.h), right of the rows and as high as ROWS rows; *_ScrB_18
+ * (scroll_B, #E0E0E0): scroll_A's #909090 is the submenu's own grey. Rows, values and log lines end
+ * 4 px before it. */
+#define SCROLL_X 570
+#define SCROLL_W 10
+#define ROW_END (SCROLL_X-4)
+#define VALUE_X 322
 /* listing: which value list (LIST_*) is open in its own framed window beside
  * its row (OK takes the highlighted value, RETURN keeps the old one) */
-static struct { Widget window,fixed,title,footer,rows[ROWS],values[ROWS],list,list_fixed,drop[DROP_ROWS]; int open,log_view,timer,listing; unsigned int selected,row_first,log_first,log_count,drop_sel; char *log_lines[LOG_LINES]; } s;
+static struct { struct ub_theme theme; struct ub_skins skins; Widget window,fixed,title,footer,rows[ROWS],values[ROWS],scroll,list,list_fixed,drop[DROP_ROWS],sname[3],snote; int open,log_view,sftp_view,timer,listing; unsigned int selected,row_first,log_first,log_count,drop_sel,sftp_sel; char *log_lines[LOG_LINES]; } s;
 /* Registered by stock gtk_timeout_add(1000, callback, app) before gtk_main.
  * This callback is already on the UI thread, even when no keys or renders
  * follow payload installation. Run stock first: it may close or rebuild UI.
@@ -351,6 +366,16 @@ static uint32_t identity_said;
 static void payload_identity(void){
  if(!__atomic_load_n(&identity_said,__ATOMIC_ACQUIRE)&&!__atomic_exchange_n(&identity_said,1,__ATOMIC_ACQ_REL))
   (void)ub_log_payload_identity("setting","ui_settings",UB_HELPER_VERSION,(unsigned)UB_BUILD_ID);
+}
+/* Stock 1.82 0x1d568 -> 0x9a188, 1.85 0x1d5a0 -> 0x9a1c0. Only this call
+ * precedes every screen. The SYSTEM topic changes the row, never live windows. */
+void ub_hook_settings_start(void){
+ payload_identity();
+ if(ub_dark_menus==1){
+  int rc=ub_theme_switch(&s.theme,&s.skins,UB_THEME_DIR "set","/usr/dtvrec/pixmaps/apl_setting/apl_set_style.rc",1,0);
+  ub_log_line("setting","dark menus: param=1 %s",rc?"failed, staying light":"on");
+ }else ub_log_line("setting","dark menus: param=0 stock");
+ ub_original_settings_start();
 }
 int ub_hook_ui_tick(void *app){
  int keep=ub_original_ui_tick(app),at;uint32_t *rec;Widget button=0;void *keys;
@@ -388,14 +413,16 @@ static unsigned int sub_rows(unsigned int *ids){
  if(f&UB_SYS_F_POWER_READY)ids[n++]=S_POWER;
  if(f&UB_SYS_F_CPU_ENABLED)ids[n++]=S_CPU;
  if(f&UB_SYS_F_SSH_ENABLED)ids[n++]=S_SSH;
+ if(offered(UB_SYS_O_SFTP))ids[n++]=S_SFTP;   /* one row; OK opens the SFTP view */
+ if(offered(UB_SYS_O_DARK_MENUS))ids[n++]=S_DARK;
  ids[n++]=S_LOG;
  if(log!=UB_SYS_LOG_OFF)ids[n++]=S_SAVE;
  return n;
 }
-#define SUB_ROWS_MAX 10u   /* every row id at once: sub_rows() lists each at most once */
-_Static_assert(SUB_ROWS_MAX == S_UOP + 1u, "a slot for every Setup row id");
-static unsigned list_of(int listing){return listing==LIST_DVD?HM_LIST_DVD:listing==LIST_NETFLIX?HM_LIST_NETFLIX:listing==LIST_POWER||listing==LIST_CPU||listing==LIST_PAL||listing==LIST_UOP?HM_LIST_ONOFF:HM_LIST_REGION;}
-static uint16_t option_of(int listing){return listing==LIST_DVD?UB_SYS_O_DVD_REGION:listing==LIST_PAL?UB_SYS_O_DVD_PAL:listing==LIST_UOP?UB_SYS_O_UOP:listing==LIST_NETFLIX?UB_SYS_O_NETFLIX_KEY:listing==LIST_POWER?UB_SYS_O_AUTO_OFF:listing==LIST_CPU?UB_SYS_O_CPU_OPTIMIZE:UB_SYS_O_BD_REGION;}
+#define SUB_ROWS_MAX 12u   /* every row id at once: sub_rows() lists each at most once */
+_Static_assert(SUB_ROWS_MAX == S_DARK + 1u, "a slot for every Setup row id");
+static unsigned list_of(int listing){return listing==LIST_DVD?HM_LIST_DVD:listing==LIST_NETFLIX?HM_LIST_NETFLIX:listing==LIST_POWER||listing==LIST_CPU||listing==LIST_PAL||listing==LIST_UOP||listing==LIST_SFTP||listing==LIST_DARK?HM_LIST_ONOFF:HM_LIST_REGION;}
+static uint16_t option_of(int listing){return listing==LIST_DVD?UB_SYS_O_DVD_REGION:listing==LIST_PAL?UB_SYS_O_DVD_PAL:listing==LIST_DARK?UB_SYS_O_DARK_MENUS:listing==LIST_UOP?UB_SYS_O_UOP:listing==LIST_SFTP?UB_SYS_O_SFTP:listing==LIST_NETFLIX?UB_SYS_O_NETFLIX_KEY:listing==LIST_POWER?UB_SYS_O_AUTO_OFF:listing==LIST_CPU?UB_SYS_O_CPU_OPTIMIZE:UB_SYS_O_BD_REGION;}
 static unsigned int list_count(void){unsigned n;(void)hm_choices(list_of(s.listing),&n);return n;}
 static const char *list_label(unsigned int k){unsigned n;const struct hm_choice *c=hm_choices(list_of(s.listing),&n);return k<n?c[k].label:"";}
 static Widget label(const char *name,int x,int y,int w,int h){
@@ -426,13 +453,44 @@ static void load_log(void){
 static void close_list(void);
 static int create_list(void);
 /* The rows follow the focus as the OPTIONS Helper page's do (scroll_rows): ROWS of them from
- * row_first, the focused row always among them. Ten rows (an NTSC-only unit with PAL DVD, Unlock
- * disc controls and every module) do not fit the window above the footer. */
+ * row_first, the focused row always among them. With all optional rows visible, the list can
+ * exceed the space above the footer. */
 static void scroll_sub(unsigned int n){
  if(s.selected<s.row_first)s.row_first=s.selected;
  if(s.selected>=s.row_first+ROWS)s.row_first=s.selected-ROWS+1;
  if(n<=ROWS)s.row_first=0;
  else if(s.row_first>n-ROWS)s.row_first=n-ROWS;
+}
+static void render_sftp_view(void){
+ static const char *const names[3]={"Address","Login","Password"};
+ char said[256],addr[40],pass[UB_SYS_NOTE_MAX+1],prob[96];const char *values[3],*problem;unsigned int i;
+ gtk_label_set_text(cast(s.title,gtk_label_get_type()),"SFTP");
+ values[0]=hm_sftp_address(&hl.model,addr,sizeof addr);values[1]=HM_SFTP_LOGIN;values[2]=hm_sftp_password(&hl.model,pass,sizeof pass);
+ for(i=0;i<ROWS;i++){
+  if(i<SFTP_ACT_ROWS){
+   CTK_button_set_text(cast(s.rows[i],CTK_button_get_type()),i?"New password":"SFTP");gtk_widget_set_usize(s.rows[i],300,30);
+   gtk_widget_set_state(s.rows[i],i==s.sftp_sel?2:0);gtk_widget_show(s.rows[i]);
+  }else gtk_widget_hide(s.rows[i]);
+  if(i==0){gtk_label_set_text(cast(s.values[i],gtk_label_get_type()),s.listing==LIST_SFTP?"":hm_onoff_value(&hl.model,UB_SYS_O_SFTP,"Off","-"));gtk_widget_show(s.values[i]);}
+  else if(i>=SFTP_INFO_ROW&&i<SFTP_INFO_ROW+3){gtk_label_set_text(cast(s.values[i],gtk_label_get_type()),values[i-SFTP_INFO_ROW]);gtk_widget_show(s.values[i]);}
+  else gtk_widget_hide(s.values[i]);
+ }
+ for(i=0;i<3;i++){gtk_label_set_text(cast(s.sname[i],gtk_label_get_type()),names[i]);gtk_widget_show(s.sname[i]);}
+ problem=hm_sftp_problem(&hl.model,prob,sizeof prob);
+ gtk_label_set_text(cast(s.snote,gtk_label_get_type()),problem);if(problem[0])gtk_widget_show(s.snote);else gtk_widget_hide(s.snote);
+ if(s.listing&&!s.list&&create_list()!=0){close_list();s.listing=LIST_NONE;}
+ if(s.listing){
+  int h=LIST_PAD+(int)list_count()*34+LIST_PAD-4,y=SUB_Y+46+(int)s.sftp_sel*34-LIST_PAD;
+  gtk_widget_set_uposition(s.list,SUB_X+SUB_W-LIST_W,y);gtk_widget_set_usize(s.list,LIST_W,h);gtk_widget_set_usize(s.list_fixed,LIST_W,h);
+  for(i=0;i<DROP_ROWS;i++){
+   if(i<list_count()){CTK_button_set_text(cast(s.drop[i],CTK_button_get_type()),list_label(i));gtk_widget_set_state(s.drop[i],i==s.drop_sel?2:0);gtk_widget_show(s.drop[i]);}
+   else gtk_widget_hide(s.drop[i]);
+  }
+  gtk_widget_show(s.list);
+ }else close_list();
+ hm_said(&hl.model,said_option,said_action,said,sizeof said);
+ if(!said[0]&&hl.started&&(!hl.model.link_up||!(hl.model.fresh&HM_FRESH_SYS)))ui_copy(said,hm_text(hl.model.link_up?HM_T_WAITING:HM_T_NOT_RESPONDING),sizeof said);
+ gtk_label_set_text(cast(s.footer,gtk_label_get_type()),s.listing?"OK: take   RETURN: keep as it was":said[0]?said:"OK: select   RETURN: back");
 }
 static void render_sub(void){
  unsigned int ids[SUB_ROWS_MAX],n,i;char text[200],line[200],said[256];
@@ -442,15 +500,20 @@ static void render_sub(void){
   gtk_label_set_text(cast(s.title,gtk_label_get_type()),"Helper log");
   for(i=0;i<ROWS;i++){
    unsigned int k=s.log_first+i;
-   if(k<s.log_count){CTK_button_set_text(cast(s.rows[i],CTK_button_get_type()),ui_display(line,sizeof line,s.log_lines[k],UI_TEXT_CHARS));gtk_widget_set_usize(s.rows[i],560,30);gtk_widget_set_state(s.rows[i],0);gtk_widget_show(s.rows[i]);}
+   if(k<s.log_count){CTK_button_set_text(cast(s.rows[i],CTK_button_get_type()),ui_display(line,sizeof line,s.log_lines[k],UI_TEXT_CHARS));gtk_widget_set_usize(s.rows[i],ROW_END-12,30);gtk_widget_set_state(s.rows[i],0);gtk_widget_show(s.rows[i]);}
    else gtk_widget_hide(s.rows[i]);
    gtk_widget_hide(s.values[i]);
   }
   snprintf(text,sizeof text,"%s%u-%u of %u   Up/Down: scroll   RETURN: back",s.log_count?"Lines ":"",s.log_count?s.log_first+1:0,s.log_first+ROWS<s.log_count?s.log_first+ROWS:s.log_count,s.log_count);
   gtk_label_set_text(cast(s.footer,gtk_label_get_type()),s.log_count?text:"The log is empty or cannot be read");
+  ui_vscroll_set(s.scroll,s.log_first,s.log_count,ROWS);
   close_list();
   return;
  }
+ for(i=0;i<3;i++)if(s.sname[i])gtk_widget_hide(s.sname[i]);
+ if(s.snote)gtk_widget_hide(s.snote);
+ if(s.sftp_view&&!offered(UB_SYS_O_SFTP)){s.sftp_view=0;if(s.listing==LIST_SFTP){close_list();s.listing=LIST_NONE;}}
+ if(s.sftp_view){ui_vscroll_set(s.scroll,0,0,ROWS);render_sftp_view();return;}   /* the SFTP page does not scroll: no bar */
  gtk_label_set_text(cast(s.title,gtk_label_get_type()),"UB820 Helper");
  n=sub_rows(ids);if(s.selected>=n)s.selected=n-1;
  scroll_sub(n);
@@ -465,9 +528,11 @@ static void render_sub(void){
    case S_PAL:name="PAL DVD";value=s.listing==LIST_PAL?"":hm_onoff_value(&hl.model,UB_SYS_O_DVD_PAL,"Off","Off");break;
    case S_NETFLIX:name="Netflix button";value=s.listing==LIST_NETFLIX?"":hm_list_value(&hl.model,UB_SYS_O_NETFLIX_KEY,HM_LIST_NETFLIX);break;
    case S_POWER:name="Auto power-off";value=s.listing==LIST_POWER?"":hm_onoff_value(&hl.model,UB_SYS_O_AUTO_OFF,"not available","not confirmed");break;
+   case S_DARK:name="Dark menus";value=s.listing==LIST_DARK?"":hm_onoff_value(&hl.model,UB_SYS_O_DARK_MENUS,"Off","-");break;
    case S_UOP:name="Unlock disc controls";value=s.listing==LIST_UOP?"":hm_onoff_value(&hl.model,UB_SYS_O_UOP,"Off","Off");break;
    case S_CPU:name="CPU optimization";value=s.listing==LIST_CPU?"":hm_onoff_value(&hl.model,UB_SYS_O_CPU_OPTIMIZE,"unavailable","unknown");break;
    case S_SSH:name="SSH";value=hl.model.sys.facts.ssh_running?"On":"Off";break;
+   case S_SFTP:name="SFTP";value=hm_onoff_value(&hl.model,UB_SYS_O_SFTP,"Off","-");break;
    case S_LOG:name="Helper log";value="";break;
    default:name="Save log to USB";value=hl.model.sys.hdr.log_mode==UB_SYS_LOG_ALWAYS?"Automatic":"";break;
    }
@@ -478,10 +543,11 @@ static void render_sub(void){
    gtk_label_set_text(cast(s.values[i],gtk_label_get_type()),value);gtk_widget_show(s.values[i]);
   }else{gtk_widget_hide(s.rows[i]);gtk_widget_hide(s.values[i]);}
  }
+ ui_vscroll_set(s.scroll,s.row_first,n,ROWS);
  if(s.listing&&!s.list&&create_list()!=0){close_list();s.listing=LIST_NONE;}
  if(s.listing){
   /* right-aligned to the submenu, the first value level with the row */
-  int h=LIST_PAD+(int)list_count()*34+LIST_PAD-4,y=SUB_Y+46+(int)(s.selected-s.row_first)*34-LIST_PAD;
+  int h=LIST_PAD+(int)list_count()*34+LIST_PAD-4,y=SUB_Y+46+(int)(s.sftp_view?s.sftp_sel:s.selected-s.row_first)*34-LIST_PAD;
   if(y+h>SUB_Y+SUB_H)y=SUB_Y+SUB_H-h;
   gtk_widget_set_uposition(s.list,SUB_X+SUB_W-LIST_W,y);gtk_widget_set_usize(s.list,LIST_W,h);gtk_widget_set_usize(s.list_fixed,LIST_W,h);
   for(i=0;i<DROP_ROWS;i++){
@@ -491,41 +557,54 @@ static void render_sub(void){
   gtk_widget_show(s.list);
  }else close_list();
  hm_said(&hl.model,said_option,said_action,said,sizeof said);
+ if(s.selected<n&&ids[s.selected]==S_DARK){
+  struct hm_row r;
+  if(hm_row_known(&hl.model,UB_SYS_O_DARK_MENUS,&r)&&!r.stale&&r.value!=s.theme.dark&&
+     (!said[0]||(said_option==UB_SYS_O_DARK_MENUS&&hm_dark_timing(r.status))))
+   ui_copy(said,r.note[0]?r.note:"Applies the next time Player Settings opens",sizeof said);
+ }
  if(!said[0]&&hl.started&&(!hl.model.link_up||!(hl.model.fresh&HM_FRESH_SYS)))ui_copy(said,hm_text(hl.model.link_up?HM_T_WAITING:HM_T_NOT_RESPONDING),sizeof said);
  gtk_label_set_text(cast(s.footer,gtk_label_get_type()),s.listing?"OK: take   RETURN: keep as it was":said[0]?said:"OK: change   RETURN: back");
 }
 static void close_sub(void){
  Widget w=s.window;
  close_list();
- s.open=0;s.log_view=0;s.listing=LIST_NONE;s.window=0;
+ s.open=0;s.log_view=0;s.sftp_view=0;s.listing=LIST_NONE;s.window=0;s.scroll=0;memset(s.sname,0,sizeof s.sname);s.snote=0;   /* the bar goes with its window */
  if(w)gtk_widget_destroy(w);
  if(ub_key_table)*ub_key_table=tile_keys;
 }
-static int sub_up(void){if(s.listing){s.drop_sel=s.drop_sel?s.drop_sel-1:list_count()-1;}else if(s.log_view){if(s.log_first)s.log_first--;}else{unsigned int ids[SUB_ROWS_MAX],n=sub_rows(ids);s.selected=s.selected?s.selected-1:n-1;}render_sub();return 1;}
-static int sub_down(void){if(s.listing){s.drop_sel=s.drop_sel+1<list_count()?s.drop_sel+1:0;}else if(s.log_view){if(s.log_first+ROWS<s.log_count)s.log_first++;}else{unsigned int ids[SUB_ROWS_MAX],n=sub_rows(ids);s.selected=s.selected+1<n?s.selected+1:0;}render_sub();return 1;}
-static int sub_back(void){if(s.listing){s.listing=LIST_NONE;render_sub();}else if(s.log_view){s.log_view=0;render_sub();}else close_sub();return 1;}
+static int sub_up(void){if(s.listing){s.drop_sel=s.drop_sel?s.drop_sel-1:list_count()-1;}else if(s.log_view){if(s.log_first)s.log_first--;}else if(s.sftp_view){s.sftp_sel=s.sftp_sel?0u:1u;}else{unsigned int ids[SUB_ROWS_MAX],n=sub_rows(ids);s.selected=s.selected?s.selected-1:n-1;}render_sub();return 1;}
+static int sub_down(void){if(s.listing){s.drop_sel=s.drop_sel+1<list_count()?s.drop_sel+1:0;}else if(s.log_view){if(s.log_first+ROWS<s.log_count)s.log_first++;}else if(s.sftp_view){s.sftp_sel=s.sftp_sel?0u:1u;}else{unsigned int ids[SUB_ROWS_MAX],n=sub_rows(ids);s.selected=s.selected+1<n?s.selected+1:0;}render_sub();return 1;}
+static int sub_back(void){if(s.listing){s.listing=LIST_NONE;render_sub();}else if(s.log_view){s.log_view=0;render_sub();}else if(s.sftp_view){s.sftp_view=0;said_option=said_action=0;render_sub();}else close_sub();return 1;}
 static int sub_ok(void){
  unsigned int ids[SUB_ROWS_MAX],n=sub_rows(ids);
- if(s.listing){ /* only a different value (or one not saved) is sent */
+ if(s.listing){ /* only a different value (or one not saved) is sent, and only while the row is offered */
   unsigned cnt;const struct hm_choice *c=hm_choices(list_of(s.listing),&cnt);uint16_t o=option_of(s.listing);struct hm_row r;
-  if(s.drop_sel<cnt&&hm_row_known(&hl.model,o,&r)&&(r.value!=c[s.drop_sel].value||r.status==HM_T_NOT_SAVED||r.status==HM_T_APPLIED_ONLY)){
+  if(s.drop_sel<cnt&&hm_row_known(&hl.model,o,&r)&&r.avail&&!r.stale&&(r.value!=c[s.drop_sel].value||r.status==HM_T_NOT_SAVED||r.status==HM_T_APPLIED_ONLY)){
    said_option=o;said_action=0;(void)helper_link_set(&hl,o,c[s.drop_sel].value);
   }
   s.listing=LIST_NONE;render_sub();return 1;
  }
  if(s.log_view){s.log_view=0;render_sub();return 1;}
+ if(s.sftp_view){
+  struct hm_row r;
+  if(s.sftp_sel){said_action=UB_SYS_A_SFTP_NEW_PASS;said_option=0;(void)helper_link_action(&hl,said_action);}
+  else if(hm_row_known(&hl.model,UB_SYS_O_SFTP,&r)&&r.avail&&!r.stale){s.listing=LIST_SFTP;s.drop_sel=hm_choice_index(HM_LIST_ONOFF,r.value<0?UB_SYS_OFF:r.value);}
+  render_sub();return 1;
+ }
  if(s.selected>=n)return 1;
  switch(ids[s.selected]){
- case S_REGION:case S_DVD:case S_PAL:case S_NETFLIX:case S_POWER:case S_CPU:case S_UOP:{
-  int listing=ids[s.selected]==S_REGION?LIST_REGION:ids[s.selected]==S_DVD?LIST_DVD:ids[s.selected]==S_PAL?LIST_PAL:ids[s.selected]==S_UOP?LIST_UOP:ids[s.selected]==S_NETFLIX?LIST_NETFLIX:ids[s.selected]==S_POWER?LIST_POWER:LIST_CPU;
+ case S_REGION:case S_DVD:case S_PAL:case S_NETFLIX:case S_POWER:case S_CPU:case S_UOP:case S_DARK:{
+  int listing=ids[s.selected]==S_REGION?LIST_REGION:ids[s.selected]==S_DVD?LIST_DVD:ids[s.selected]==S_PAL?LIST_PAL:ids[s.selected]==S_DARK?LIST_DARK:ids[s.selected]==S_UOP?LIST_UOP:ids[s.selected]==S_NETFLIX?LIST_NETFLIX:ids[s.selected]==S_POWER?LIST_POWER:LIST_CPU;
   struct hm_row r;
   if(!hm_row_known(&hl.model,option_of(listing),&r)||!r.avail||r.stale)break;   /* not offered now: the line says why */
   s.listing=listing;
-  s.drop_sel=hm_choice_index(list_of(listing),r.value<0?(listing==LIST_CPU||listing==LIST_POWER||listing==LIST_PAL||listing==LIST_UOP?UB_SYS_OFF:-1):r.value);
+  s.drop_sel=hm_choice_index(list_of(listing),r.value<0?(listing==LIST_CPU||listing==LIST_POWER||listing==LIST_PAL||listing==LIST_UOP||listing==LIST_DARK?UB_SYS_OFF:-1):r.value);
   break;
  }
  case S_SSH:said_action=hl.model.sys.facts.ssh_running?UB_SYS_A_SSH_STOP:UB_SYS_A_SSH_START;said_option=0;(void)helper_link_action(&hl,said_action);break;
  case S_LOG:load_log();s.log_view=1;break;
+ case S_SFTP:s.sftp_view=1;s.sftp_sel=0;said_option=said_action=0;break;
  default:if(hl.model.sys.hdr.log_mode==UB_SYS_LOG_MENU){said_action=UB_SYS_A_LOG_SAVE;said_option=0;(void)helper_link_action(&hl,UB_SYS_A_LOG_SAVE);}break;
  }
  render_sub();return 1;
@@ -583,9 +662,14 @@ static int tile_ok(void){
   Widget b=CTK_stock_button_new(1,"");
   s.rows[i]=b;
   if(b){snprintf(name,sizeof name,"UB820_Helper%u_btn_B_BtnB_18",i);gtk_widget_set_name(b,name);gtk_fixed_put(cast(s.fixed,gtk_fixed_get_type()),b,12,46+(int)i*34);gtk_widget_set_uposition(b,12,46+(int)i*34);gtk_widget_set_usize(b,300,30);gtk_widget_show(b);}
-  snprintf(name,sizeof name,"UB820_Helper%u_val_lbl_CmnB_18",i);s.values[i]=label(name,322,46+(int)i*34,250,30);
+  snprintf(name,sizeof name,"UB820_Helper%u_val_lbl_CmnB_18",i);s.values[i]=label(name,VALUE_X,46+(int)i*34,ROW_END-VALUE_X,30);
  }
  s.footer=label("UB820_Helper_msg_lbl_CmnB_18",12,46+(int)ROWS*34+4,560,56);
+ for(i=0;i<3;i++){snprintf(name,sizeof name,"UB820_Helper_sftp%u_lbl_CmnB_18",i);s.sname[i]=label(name,12,46+(int)(SFTP_INFO_ROW+i)*34,300,30);if(s.sname[i])gtk_widget_hide(s.sname[i]);}
+ s.snote=label("UB820_Helper_sftp_note_lbl_CmnB_18",12,46+(int)(SFTP_INFO_ROW+3)*34+6,560,30);if(s.snote)gtk_widget_hide(s.snote);
+ for(i=0;i<3;i++)if(!s.sname[i]){close_sub();return 1;}
+ if(!s.snote){close_sub();return 1;}
+ s.scroll=ui_vscroll_new(s.fixed,"UB820_Helper_scroll_ScrB_18",SCROLL_X,46,SCROLL_W,(int)ROWS*34-4);   /* 0: no indicator, the rows work */
  for(i=0;i<ROWS;i++)if(!s.rows[i]||!s.values[i]){close_sub();return 1;}
  if(!s.title||!s.footer){close_sub();return 1;}
  gtk_widget_show(s.window);

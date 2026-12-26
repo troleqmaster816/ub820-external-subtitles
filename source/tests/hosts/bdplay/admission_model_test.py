@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""admission_model_test: the bdplay controller's waiting records as an exhaustive model (hosts/bdplay/controller.c with
-Helper's modules). Pure Python, no build, no device. Run by tests/run_tests.py (job
-admission_model_test).
+"""Bounded state exploration of the subtitle controller's outstanding requests.
+The model follows features/subtitles/host/controller.c with Helper. Run it through
+tests/run_tests.py (admission_model_test). It uses pure Python and requires no device.
 
-What it covers, honestly: it executes a model, not the C code. The model is built from the controller's seam inventory at
-the code's own granularity: a controller step is atomic only between interleaving points (a blocking call, a separate
-read of the life record); E1, a new Open, the Open hook's deadline, the clock, io, the engines, TEXT and engage act at
-each of them. Every way a waiting record ends, forward or terminal, must be decided at one moment against its playback and
-its due, with nothing blocking between the decision and its effect; a playback's end settles its records once, through
-K5 only; parts held elsewhere (a late sync save's unit, a row edit for a file still read) live and die with their
-request. The proposed policy (every flag on) is the fixed controller's; the code before the fixes ("today") must show
-exactly its known gaps; each mutant (one rule removed) is caught by the invariant it targets; a refuse-everything policy
-misses its goals. The C code's agreement is tests/hosts/bdplay/admission_test.c's business (one case per rule, each with its
-mutant). Every run is explored breadth first and bounded: a run that reaches MAX_STATES is cut and fails, never passes.
+A controller step is atomic only between blocking calls and separate reads of the
+life record. At each boundary the model allows a session end (E1), a new Open,
+the Open deadline, clock changes, I/O, engine activity and replies from engage.
+A decision must check both the playback and the deadline. Nothing may block before
+its effect. K5 denotes ctl_settle, which settles each record once at playback end.
+A late sync save or a row edit during loading stays bound to its request.
+
+The "proposed" policy enables all checks. The "today" policy is the negative control
+with known gaps. Each mutant disables one rule. Refusing everything must miss a goal.
+admission_test.c checks the C implementation. Breadth-first exploration fails at MAX_STATES.
 
 Invariants: END (an effect for a playback not live then), DL (an effect or an applied receipt at or after its true due),
 K5 (a receipt of a controller- or engine-authority record after E1 given by anything but K5), DUP (a second settlement
@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 
 MAX_STATES = 500000   # per run; the largest (COMMIT, with A1 and A1b) needs about 435 000
 T = 5          # horizon (clock ticks)
-INF = 99       # a due fabricated from a failed clock read (ctl_child :420, ctl_open :2806): never late in practice
+INF = 99       # a due fabricated from a failed clock read (ctl_child, ctl_open): never late in practice
 DISC = {1: 'A', 2: 'B', 3: 'C'}
 
 
@@ -55,7 +55,7 @@ class S:
     cg: int = 1       # bd.gen
     cd: int = 0       # bd.gen_done
     job: str = 'none'
-    cf: int = 0       # the binding's clock read fails (ctl_open :2806, ctl_child :420)
+    cf: int = 0       # the binding's clock read fails (ctl_open, ctl_child)
     r: tuple = ()
     x: tuple = ()     # kind state (SUBMEM slots, row edit)
 
@@ -124,7 +124,7 @@ class Kind:
         if 'OPEN' in self.ENVS and s.ls == 'I' and s.lg < self.MAXGEN:
             add('OPEN', replace(s, lg=s.lg + 1, ls='A'))
 
-    def life(self, s, add):                       # ctl_life :2884 (K5 ctl_settle :2763, adopt :2779)
+    def life(self, s, add):                       # ctl_life (K5 ctl_settle, adopt)
         if self.busy(s):
             return
         settle_ = s.cg and not s.cd and not live(s, s.cg)
@@ -162,7 +162,7 @@ class Kind:
         return False
 
 
-# ---- LINE: EDIT_LINE (sync_line_ask :1346, sync_line_poll :1374, line_apply :1361; K5 line_end :2767) -------------
+# ---- LINE: EDIT_LINE (sync_line_ask, sync_line_poll, line_apply; K5 line_end) -------------
 class LINE(Kind):
     NAME = 'LINE'
     FLAGS = ('decide_first', 'ended_before_late')
@@ -175,16 +175,16 @@ class LINE(Kind):
         r = s.r[0]
         if r.ph == 'asked' and not r.rem:
             add('ANS_OK', put(s, 0, replace(r, rem='ok')))       # the engine's answer, identity as asked
-            add('ANS_BAD', put(s, 0, replace(r, rem='bad')))     # D, the edit, the file or the session moved (:1384-1386)
+            add('ANS_BAD', put(s, 0, replace(r, rem='bad')))     # D, the edit, the file or the session moved
         if r.ph == 'asked' and not r.a:
-            add('ENG_CHG', put(s, 0, replace(r, a='chg')))       # another engine bound (:1377 same == 0)
+            add('ENG_CHG', put(s, 0, replace(r, a='chg')))       # another engine bound (same == 0)
 
     def ctl(self, s, add):
         r, p = s.r[0], self.p
         if r.ph == 'idle':
             add('REQ', put(s, 0, replace(r, ph='queued')))
             return
-        if r.ph == 'queued':                                     # ctl_admit :2343 (one life view, the clock)
+        if r.ph == 'queued':                                     # ctl_admit (one life view, the clock)
             if p.get('refuse_all') or s.cd or not live(s, s.cg):
                 add('HANDLE', put(s, 0, replace(r, ph='refused')))
             else:
@@ -194,7 +194,7 @@ class LINE(Kind):
             return
         lv, late = live(s, r.gen), s.t >= r.due
         v, g = [], []
-        if not self.f('decide_first'):                           # today: :1379-1387 settle before any check
+        if not self.f('decide_first'):                           # negative control: settle before any check
             if not r.rem:
                 if r.a == 'chg' or late:
                     add('POLL', end(s, 0, 'STALE', v), v, ['late' if late else 'changed'])
@@ -202,7 +202,7 @@ class LINE(Kind):
             if r.rem == 'bad':
                 add('POLL', end(s, 0, 'STALE', v), v, ['changed'])
                 return
-            if not lv:                                           # line_apply :1362 ENDED: K5's
+            if not lv:                                           # line_apply ENDED: K5's
                 return
             if late:
                 add('POLL', put(s, 0, replace(settle(s, 0, 'STALE', v).r[0], ph='done')), v, ['late'])
@@ -210,7 +210,7 @@ class LINE(Kind):
             fwd(s, r.gen, r.tdue, v)
             add('POLL', put(s, 0, replace(settle(s, 0, 'APPLIED', v, applied=True).r[0], ph='done')), v, ['applied'])
             return
-        # proposed: one ctl_check first (ENDED before LATE), then the branch on what was read
+        # all checks: one ctl_check first (ENDED before LATE), then the branch on what was read
         if self.f('ended_before_late'):
             if not lv:
                 return
@@ -241,8 +241,8 @@ class LINE(Kind):
         return s
 
 
-# ---- ENC: SET_ENCODING (encoding_request :2110, encoding_tick :2129, enc_supersede :2101; TEXT text_mode.h
-#      ub_text_parse :1115, ub_text_choice_done_locked :1486; forced :1144, :1180) ------------------------------------
+# ---- ENC: SET_ENCODING (encoding_request, encoding_tick, enc_supersede; TEXT text_mode.h
+#      ub_text_parse, ub_text_choice_done_locked; forced) ------------------------------------
 class ENC(Kind):
     NAME = 'ENC'
     FLAGS = ('decide_first', 'forced_on_applied')
@@ -261,7 +261,7 @@ class ENC(Kind):
             return
         if r.a == 'P':
             for res in ('A', 'R'):
-                b = r.b if self.f('forced_on_applied') else 'new'    # today :1180 forced = po.encoding before completion
+                b = r.b if self.f('forced_on_applied') else 'new'    # negative control: forced = po.encoding before completion
                 add('PARSE' + res, put(s, 0, replace(r, a='p' + res, b=b)))
         if r.a in ('pA', 'pR'):                                  # done_locked: the one liveness read (pub_live_gen)
             out = r.a[1] if live(s, r.gen) else 'G'
@@ -269,7 +269,7 @@ class ENC(Kind):
             b = 'new' if (out == 'A' or r.b == 'new') else r.b
             add('DONE', put(s, 0, replace(r, a=out, n=inst, b=b)))
 
-    def charcode(self, s, add):                                  # a later unticketed reparse (:1579-1580) uses forced
+    def charcode(self, s, add):                                  # a later unticketed reparse uses forced
         r = s.r[0]
         if r.a in ('A', 'R', 'G') and r.b == 'new' and not r.n and r.ph in ('pend', 'done'):
             add('CHARCODE', s, ['FORCED'])
@@ -288,14 +288,14 @@ class ENC(Kind):
             return
         if r.ph != 'pend':
             return
-        if self.f('decide_first') and not live(s, r.gen):        # proposed: ENDED is K5's (enc_supersede)
+        if self.f('decide_first') and not live(s, r.gen):        # all checks: ENDED is K5's (enc_supersede)
             return
         o = r.a if r.a in ('A', 'R', 'G') else 'P'
         a = r.a
         if o == 'P':
             if s.t < r.due:
                 return
-            a = 'G'                                              # :2137 choice_cancel: nothing installs; then the truth
+            a = 'G'                                              # choice_cancel: nothing installs; then the truth
             o = 'G'
         v = []
         ns = put(s, 0, replace(r, a=a))
@@ -317,8 +317,8 @@ class ENC(Kind):
         return s
 
 
-# ---- START: SELECT's candidate (engine_select :1972, probe_results :1882, cand_start :1849 -> start_engine :1613,
-#      cand_tick :1993, cand_commit :1720, cand_end :1781, cand_drop :1701) -----------------------------------------
+# ---- START: SELECT's candidate (engine_select, probe_results, cand_start -> start_engine,
+#      cand_tick, cand_commit, cand_end, cand_drop) -----------------------------------------
 class START(Kind):
     NAME = 'START'
     MID = frozenset({'b5', 'stop', 'start', 'commitlog', 'endlog'})
@@ -341,7 +341,7 @@ class START(Kind):
         r = s.r[0]
         if self.f('settle_before_log'):
             return put(s, 0, replace(settle(s, 0, why, v).r[0], ph='done'))
-        return put(s, 0, replace(r, ph='endlog', b=why))         # today: :1785 log line before :1818 the receipt
+        return put(s, 0, replace(r, ph='endlog', b=why))         # negative control: log line before the receipt
 
     def ctl(self, s, add):
         r, p = s.r[0], self.p
@@ -349,13 +349,13 @@ class START(Kind):
         if r.ph == 'idle':
             add('REQ', put(s, 0, replace(r, ph='queued')))
             return
-        if r.ph == 'queued':                                     # ctl_admit, then engine_select: b5 :1983 (slow)
+        if r.ph == 'queued':                                     # ctl_admit, then engine_select: b5 (slow)
             if p.get('refuse_all') or s.cd or not live(s, s.cg):
                 add('HANDLE', put(s, 0, replace(r, ph='refused')))
             else:
                 add('HANDLE', put(s, 0, replace(r, ph='b5', gen=s.cg, due=s.t + 2, tdue=s.t + 2)))
             return
-        if r.ph == 'b5':                                         # :1986 cand_probe after the b5 write
+        if r.ph == 'b5':                                         # cand_probe after the b5 write
             if self.f('post_checked'):
                 if not live(s, r.gen):
                     add('POST', put(s, 0, replace(r, ph='held')))
@@ -368,7 +368,7 @@ class START(Kind):
             return
         if r.ph == 'probing' and r.rem:                          # probe_results: cand_start / cand_refuse_result
             if not live(s, r.gen):
-                add('RES', put(s, 0, replace(r, ph='held', rem='')))     # ENDED: K5's (cand_verdict :1749)
+                add('RES', put(s, 0, replace(r, ph='held', rem='')))     # ENDED: K5's (cand_verdict)
                 return
             if s.t >= r.due:
                 add('RES', self.t1(s, v), v, ['timeout'])
@@ -376,13 +376,13 @@ class START(Kind):
             if r.rem == 'fail':
                 add('RES', self.t1(s, v, 'REFUSED'), v, ['refused'])
                 return
-            fwd(s, r.gen, r.tdue, v)                             # CP1: the switch (own_stop :1618) right after the check
+            fwd(s, r.gen, r.tdue, v)                             # the switch (own_stop) right after the check
             add('RES', put(s, 0, replace(r, ph='stop', rem='')), v)
             return
         if r.ph == 'stop':                                       # own_stop, settings_resolve (play_dat), e->start: slow
             add('STARTENG', put(s, 0, replace(r, ph='start')))
             return
-        if r.ph == 'start':                                      # CP2: :1631 ub_life_set_loaded, pres_bind, LOADING
+        if r.ph == 'start':                                      # ub_life_set_loaded, pres_bind, LOADING
             if self.f('publish_checked'):
                 if not live(s, r.gen):
                     add('PUB', put(s, 0, replace(r, ph='held')))         # own_stop; K5's
@@ -393,10 +393,10 @@ class START(Kind):
                 fwd(s, r.gen, r.tdue, v)
                 add('PUB', put(s, 0, replace(r, ph='loading')), v)
                 return
-            if live(s, r.gen):                                   # today: set_loaded checks liveness only
+            if live(s, r.gen):                                   # negative control: set_loaded checks liveness only
                 fwd(s, r.gen, r.tdue, v)
                 add('PUB', put(s, 0, replace(r, ph='loading')), v)
-            else:                                                # :1855 UB_STALE: the receipt ABORTED here, not by K5
+            else:                                                # UB_STALE: the receipt ABORTED here, not by K5
                 v.append('DUP')                                  # the same value K5 gives: a second path, not a wrong one
                 add('PUB', put(s, 0, replace(settle(s, 0, 'ABORTED', v, k5=True).r[0], ph='done')), v)
             return
@@ -411,7 +411,7 @@ class START(Kind):
                     fwd(s, r.gen, r.tdue, v)
                     add('TCK', put(s, 0, replace(settle(s, 0, 'APPLIED', v, applied=True).r[0], ph='done')), v, ['applied'])
                 else:
-                    add('TCK', put(s, 0, replace(r, ph='commitlog')))   # :1725 the log line between check and effect
+                    add('TCK', put(s, 0, replace(r, ph='commitlog')))   # the log line between check and effect
                 return
             if r.rem == 'failed':
                 add('TCK', self.t1(s, v, 'REFUSED'), v, ['refused'])
@@ -432,7 +432,7 @@ class START(Kind):
         return s
 
 
-# ---- A1: a SELECT overtaking a candidate whose file was read (cand_overtake :1947 -> cand_commit :1720) ----------------
+# ---- A1: a SELECT overtaking a candidate whose file was read (cand_overtake -> cand_commit) ----------------
 class A1(Kind):
     NAME = 'A1'
     MID = frozenset({'a1', 'a1log', 'commitlog'})
@@ -465,9 +465,9 @@ class A1(Kind):
                     ns = put(ns, 0, replace(settle(ns, 0, 'PREEMPTED', v).r[0], ph='done'))
                     add('HANDLE', ns, v, ['a2'])
             else:
-                add('HANDLE', put(s, 1, replace(r1, ph='a1', gen=s.cg)))   # today: a second life read follows
+                add('HANDLE', put(s, 1, replace(r1, ph='a1', gen=s.cg)))   # negative control: a second life read follows
             return
-        if r1.ph == 'a1':                                        # cand_commit(old) :1721 own ctl_check
+        if r1.ph == 'a1':                                        # cand_commit(old) own ctl_check
             if live(s, r0.gen) and s.t < r0.due:
                 if self.f('settle_before_log') or not self.f('logs_slow'):
                     fwd(s, r0.gen, r0.tdue, v)
@@ -475,7 +475,7 @@ class A1(Kind):
                     add('A1', put(ns, 1, replace(r1, ph='new')), v, ['a1_commit'])
                 else:
                     add('A1', put(s, 1, replace(r1, ph='a1log')))
-            else:                                                # :1955-1962 every non-GO is A2 (PREEMPTED)
+            else:                                                # every non-GO is A2 (PREEMPTED)
                 ns = put(s, 0, replace(settle(s, 0, 'PREEMPTED', v).r[0], ph='done'))
                 add('A1', put(ns, 1, replace(r1, ph='new')), v, ['a2'])
             return
@@ -510,7 +510,7 @@ class A1(Kind):
         return s
 
 
-# ---- A6: the committed engine's one silent retry (engine_failure_tick :2058, ctl_bind :407, cand_probe :1691) --------
+# ---- A6: the committed engine's one silent retry (engine_failure_tick, ctl_bind, cand_probe) --------
 class A6(Kind):
     NAME = 'A6'
     MID = frozenset({'a6log'})
@@ -534,7 +534,7 @@ class A6(Kind):
                 fwd(s, r.gen, s.t + 2, v)
                 add('EFT', put(ns, 0, replace(ns.r[0], ph='probing')), v, ['retry_posted'])
             else:
-                add('EFT', put(ns, 0, replace(ns.r[0], ph='a6log')))     # :2072 log, :2073 zero, :2075 cand_probe
+                add('EFT', put(ns, 0, replace(ns.r[0], ph='a6log')))     # log, zero, cand_probe
             return
         if r.ph == 'a6log':
             fwd(s, r.gen, r.tdue, v)
@@ -547,8 +547,8 @@ class A6(Kind):
         return s
 
 
-# ---- NATURAL: the firmware's Open (ctl_open :2801, hint_open_step :2816, open_decide :2864, open_inputs :2829,
-#      cand_start -> start_engine -> ub_life_decide_open lifecycle.c:158) ---------------------------------------------
+# ---- NATURAL: the firmware's Open (ctl_open, hint_open_step, open_decide, open_inputs,
+#      cand_start -> start_engine -> ub_life_decide_open in life_record.c) ---------------------------------------------
 class NATURAL(Kind):
     NAME = 'NATURAL'
     MID = frozenset({'inputs', 'starting'})
@@ -561,7 +561,7 @@ class NATURAL(Kind):
     def env(self, s, add):
         super().env(s, add)
         r = s.r[0]
-        if s.job == 'claimed' and s.t >= r.tpdue:               # the hook's own deadline (lifecycle.c:458-462)
+        if s.job == 'claimed' and s.t >= r.tpdue:               # the hook's own deadline (life_record.c, O3's abandonment)
             add('ABANDON', replace(s, job='abandoned'))
 
     def remote(self, s, add):
@@ -585,8 +585,8 @@ class NATURAL(Kind):
                 child = s.t + 1
                 cand = s.t + 3
                 if cf:
-                    child = s.t if self.f('child_fail_late') else INF   # :420 due = now(0)
-                    cand = s.t + 2 if self.f('claim_fail_closed') else INF   # :2806 claim 0, :1860 claim + 10 s
+                    child = s.t if self.f('child_fail_late') else INF   # due = now(0)
+                    cand = s.t + 2 if self.f('claim_fail_closed') else INF   # claim 0, claim + 10 s
                 add('CLAIM', replace(put(s, 0, R(ph='wait', gen=s.cg, due=child, tdue=s.t + 1, pdue=s.t + 2,
                                                    tpdue=s.t + 2, cdue=cand, tcdue=s.t + 3)), job='claimed', cf=0))
             return
@@ -603,7 +603,7 @@ class NATURAL(Kind):
             elif r.rem == 'hint':
                 add('HOS', put(s, 0, replace(r, ph='inputs', b='with')), [], ['decided_with'])
             return
-        if r.ph == 'inputs':                                     # open_inputs: play_dat, the log line; :2878 cand_probe
+        if r.ph == 'inputs':                                     # open_inputs: play_dat, the log line; cand_probe
             if self.f('post_checked') and not self.job_ok(s, r):
                 add('POST', put(s, 0, replace(r, ph='done')), [], ['dropped'])
                 return
@@ -641,8 +641,8 @@ class NATURAL(Kind):
         return s
 
 
-# ---- LOOKUP: CP_ENC, the candidate's child (cand_enc_begin :1907, eget_send :1915, eget_answer :1928,
-#      cand_enc_use :1899, cand_tick CP_ENC :1999) ----------------------------------------------------------------------
+# ---- LOOKUP: CP_ENC, the candidate's child (cand_enc_begin, eget_send, eget_answer,
+#      cand_enc_use, cand_tick CP_ENC) ----------------------------------------------------------------------
 class LOOKUP(Kind):
     NAME = 'LOOKUP'
     MID = frozenset({'anslog'})
@@ -662,7 +662,7 @@ class LOOKUP(Kind):
     def parent(self, s, r):
         return live(s, r.gen), s.t >= r.pdue
 
-    def auto(self, s, r, v, label, add):                        # cand_enc_use(0) :1899: the parent checked, Auto, start
+    def auto(self, s, r, v, label, add):                        # cand_enc_use(0): the parent checked, Auto, start
         lv, plate = self.parent(s, r)
         if not lv:
             add(label, put(s, 0, replace(r, ph='held')))         # ENDED: K5's
@@ -704,7 +704,7 @@ class LOOKUP(Kind):
             r2 = replace(r, due=due, tdue=min(r.tpdue, s.t + 1))
             self.send(replace(s, cf=0), r2, 'BEGIN', add, checked=True)
             return
-        if r.ph == 'enc' and r.b == 'freed':                     # eget_answer orphan :1932 -> eget_send
+        if r.ph == 'enc' and r.b == 'freed':                     # eget_answer orphan -> eget_send
             self.send(s, replace(r, b=''), 'OANS', add, checked=self.f('send_checked'))
             return
         if r.ph == 'enc' and r.rem == 'ans':                     # eget_answer for this candidate
@@ -720,7 +720,7 @@ class LOOKUP(Kind):
                     fwd(s, r.gen, r.tdue, v)
                     add('ANS', put(s, 0, replace(r, ph='done', a='used')), v, ['used'])
                 return
-            if s.t >= r.due:                                     # :1933 the child's due, then :1938 log, then use
+            if s.t >= r.due:                                     # the child's due, then log, then use
                 self.auto(s, r, v, 'ANS', add)
             elif self.f('logs_slow'):
                 add('ANS', put(s, 0, replace(r, ph='anslog')))
@@ -730,7 +730,7 @@ class LOOKUP(Kind):
         if r.ph == 'anslog':
             self.use(s, r, 'USE', add)
             return
-        if r.ph == 'enc':                                        # cand_tick CP_ENC :1999-2004 (parent checked first)
+        if r.ph == 'enc':                                        # cand_tick CP_ENC (parent checked first)
             lv, plate = self.parent(s, r)
             if not lv:
                 return
@@ -743,7 +743,7 @@ class LOOKUP(Kind):
             elif s.t >= r.tdue and not r.n:
                 add('TCK', put(s, 0, replace(r, n=1)))           # looked: the child's true due passed, the code waits
 
-    def use(self, s, r, label, add):                             # cand_enc_use :1900 checks the parent only
+    def use(self, s, r, label, add):                             # cand_enc_use checks the parent only
         v = []
         lv, plate = self.parent(s, r)
         if not lv:
@@ -761,9 +761,9 @@ class LOOKUP(Kind):
         return s
 
 
-# ---- COMMIT: the user's sync save, the SUBMEM slots, a second save and a newer fact (sync_commit_stage_for :1181,
-#      :1192-1194 the occupied-slot path, prod_sends :960, prod_submit_commit :865, sm_commit_restage :878, sm_disc :731,
-#      fact_select :769 / fact_sync :785, sync_tick P3 :1273, prod_outcome :981) ------------------------------------
+# ---- COMMIT: the user's sync save, the SUBMEM slots, a second save and a newer fact (sync_commit_stage_for,
+#      the occupied-slot path, prod_sends, prod_submit_commit, sm_commit_restage, sm_disc,
+#      fact_select / fact_sync, sync_tick P3, prod_outcome) ------------------------------------
 #  x = (all, prev, stage, adm, drops, sup, nrec): all/prev = (disc, units, pend) frozensets; stage = (disc, units) or ();
 #  adm = the (disc, unit) engage admitted, in order; sup = late_superseded; nrec = a newer unit for disc A was recorded.
 #  Units: x (an older disc X's fact), O (an older SEL of the save's own file for A, recorded before the save),
@@ -788,13 +788,13 @@ class COMMIT(Kind):
             out.append(S(r=(R(), R(n=1)), x=(('A', u, u), prev, (), (), 0, 0, 0)))
         return out
 
-    def adopt(self, s):                                          # ctl_adopt -> open_inputs -> sm_disc :731 (unchanged)
+    def adopt(self, s):                                          # ctl_adopt -> open_inputs -> sm_disc
         allr, prev, stage, adm, drops, sup, nrec = s.x
         new = self.DISCS[s.cg]
         if allr[0] != new:
             if allr[2]:
                 if prev[2]:
-                    drops += 1                                   # :739 "two discs since" (logged)
+                    drops += 1                                   # "two discs since" (logged)
                 prev = allr
             elif not prev[2]:
                 prev = allr
@@ -832,7 +832,7 @@ class COMMIT(Kind):
         if r.ph == 'saving' and r.a == 'saved' and not r.rv:     # commit_adopt: TIME only (engage's truth)
             if s.t < r.due:
                 add('ADOPT', put(s, 0, replace(settle(s, 0, 'SAVED', v, engage=True).r[0], ph='done')), v, ['saved'])
-        if r.ph == 'saving' and not r.rv and s.t >= r.due:      # P3 :1273: UNKNOWN; never submitted: restaged
+        if r.ph == 'saving' and not r.rv and s.t >= r.due:      # P3: UNKNOWN; never submitted: restaged
             ns = settle(s, 0, 'UNKNOWN', v, engage=True)
             ns = put(ns, 0, replace(ns.r[0], ph='done'))
             if r.a == 'want':
@@ -844,7 +844,7 @@ class COMMIT(Kind):
             if self.occupied(r) and not self.f('second_save_staged'):
                 ns = put(s, 0, replace(r, a='', b=''))           # mutant: the new save takes sm.commit over
             else:
-                ns = s                                           # :1192-1194 extended: staged as a fact, UNKNOWN now
+                ns = s                                           # extended: staged as a fact, UNKNOWN now
             na = (allr[0], (allr[1] - {'S'}) | {u}, (allr[2] - {'S'}) | {u})
             nsup = sup
             if u == 'N' and self.f('sup_at_record') and self.occupied(ns.r[0]):
@@ -859,7 +859,7 @@ class COMMIT(Kind):
             nsup = 1 if self.f('sup_at_record') else sup
             add('SELNEW', replace(s, x=(na, prev, stage, adm, drops, nsup, True)))
         # A1b: the remembered file reopened for disc A while sm.commit's unit is unsent and A's record holds no SYNC (A came
-        # back after another disc); engage moves recency only (subtitle_memory.h:247-255): unit M, never newer
+        # back after another disc); engage moves recency only (subtitle_memory.h): unit M, never newer
         # (A back in the third playback; M is kept in the record's set only: recency is no fact any invariant reads)
         if (s.cg == 3 and r.ph in ('saving', 'done') and self.occupied(r) and allr[0] == 'A' and 'S' not in allr[1]
                 and 'M' not in allr[1] and live(s, s.cg) and not s.cd and not p.get('refuse_all')):
@@ -868,24 +868,24 @@ class COMMIT(Kind):
                 [], ['remembered_reopen'])
         if stage:
             return
-        if prev[2]:                                              # prod_sends :964: the previous disc's facts first
+        if prev[2]:                                              # prod_sends: the previous disc's facts first
             nsup = sup
             if (self.f('late_superseded') and not self.f('sup_at_record') and prev[0] == 'A' and r.b == 'late'
                     and prev[2] & {'O', 'N', 'S'}):
                 nsup = 1                                         # the at-send variant (mutant)
             add('SEND', replace(s, x=(allr, (prev[0], prev[1], self.E), (prev[0], prev[2]), adm, drops, nsup, nrec)))
-        elif r.b == 'late':                                      # proposed: the late unit from sm.commit, before cur
+        elif r.b == 'late':                                      # all checks: the late unit from sm.commit, before cur
             if sup and self.f('late_superseded'):
                 add('SEND', put(s, 0, replace(r, b='dropped')), [], ['superseded'])   # one log line
             else:
                 add('SEND', replace(put(s, 0, replace(r, b='')), x=(allr, prev, ('A', frozenset({'S'})), adm, drops, sup,
                                                                     nrec)), [], ['unknown_restaged'])
         elif r.a == 'want' and r.ph == 'saving':
-            if s.t >= r.due:                                     # prod_submit_commit :868 checked: late -> restaged
+            if s.t >= r.due:                                     # prod_submit_commit checked: late -> restaged
                 add('SEND', self.restage(put(s, 0, replace(r, a=''))))
             elif sup and self.f('submit_sup'):                   # A1: superseded: never sent; P3 ends it UNKNOWN
                 add('SEND', put(s, 0, replace(r, a='')), [], ['sel_superseded'])
-            else:                                                # the client is stop-and-wait, one seq space (:958-960):
+            else:                                                # the client is stop-and-wait, one seq space:
                 add('SEND', replace(put(s, 0, replace(r, a='sub')),   # engage takes it in send order
                                     x=(allr, prev, stage, adm + (('A', 'S'),), drops, sup, nrec)))
         elif allr[2]:
@@ -895,7 +895,7 @@ class COMMIT(Kind):
                 nsup = 1
             add('SEND', replace(s, x=((allr[0], allr[1], self.E), prev, (allr[0], allr[2]), adm, drops, nsup, nrec)))
 
-    def restage(self, s):                                        # sm_commit_restage :878 (today) / the late flag (proposed)
+    def restage(self, s):                                        # sm_commit_restage in the negative control, late flag with all checks
         r = s.r[0]
         allr, prev, stage, adm, drops, sup, nrec = s.x
         if self.f('own_unit'):
@@ -905,7 +905,7 @@ class COMMIT(Kind):
         elif prev[0] == 'A' and 'S' in prev[1]:
             prev = (prev[0], prev[1], prev[2] | {'S'})
         else:
-            return put(s, 0, replace(r, a='', b='dropped'))     # :883 "not staged" (logged)
+            return put(s, 0, replace(r, a='', b='dropped'))     # "not staged" (logged)
         return replace(put(s, 0, replace(r, a='')), x=(allr, prev, stage, adm, drops, sup, nrec))
 
     def final(self, s):
@@ -919,8 +919,8 @@ class COMMIT(Kind):
         return v
 
 
-# ---- ROW: the player's own Synchronization row while the chosen file is still loading (attr_apply :2925,
-#      sync_row_edit :1204, sync_commit_stage_for :1184 STALE; cand_commit :1720) --------------------------------------
+# ---- ROW: the player's own Synchronization row while the chosen file is still loading (attr_apply,
+#      sync_row_edit, sync_commit_stage_for STALE; cand_commit) --------------------------------------
 class ROW(Kind):
     NAME = 'ROW'
     FLAGS = ('park_row', 'park_log')
@@ -956,7 +956,7 @@ class ROW(Kind):
             elif self.f('park_row'):
                 add('HD', replace(s, x=('parked',)))            # parked on the candidate: lives and dies with it
             else:
-                add('HD', replace(s, x=('silent',)))            # :1184 STALE, not saved, no log line
+                add('HD', replace(s, x=('silent',)))            # STALE, not saved, no log line
             return
         if r.ph == 'loading' and r.rem and live(s, r.gen):
             ns = put(s, 0, replace(r, ph='done'))
@@ -970,7 +970,7 @@ class ROW(Kind):
         if r.gen == g and r.ph == 'loading':
             s = self.drop_parked(put(s, 0, replace(r, ph='done')), goals, v)
             if s.x[0] == 'post':
-                s = replace(s, x=('gone',))                      # a post of an ended playback: dropped (hook_drain :2948)
+                s = replace(s, x=('gone',))                      # a post of an ended playback: dropped (hook_drain)
         return s
 
     def final(self, s):
@@ -979,14 +979,14 @@ class ROW(Kind):
 
 KINDS = [LINE, ENC, START, A1, A6, NATURAL, LOOKUP, COMMIT, ROW]
 
-# Written before its first run. Two TODAY runs: log writes as fast code (the class instances:
-# blocking calls, second life reads, terminal paths) and log writes as gaps (adds the log-discipline instances only).
-# r1's EXPECTED_TODAY (log writes always gaps) is kept in explore_model_r1.py.
+# The negative control must fail on exactly these invariants.
+# One run treats logging as immediate. The other lets events intervene
+# at each log write, exposing decisions separated from their effects.
 EXPECTED_TODAY = {
     'LINE': {'K5'},                          # no-answer and identity branches settle STALE without a check
     'ENC': {'K5', 'FORCED'},                 # GONE after E1 settled STALE; forced set before completion
     'START': {'END', 'DL', 'K5', 'DUP'},     # SELECT's probe after the b5 flock (END, DL); a publish after the due (DL);
-                                             # C4's receipt after own_stop (K5); :1855 a second ABORTED path (DUP)
+                                             # C4's receipt after own_stop (K5); a second ABORTED path (DUP)
     'A1': {'K5'},                            # A1's second life read, ENDED settled PREEMPTED
     'A6': set(),                             # only a log write before the post: discipline, not class
     'NATURAL': {'END', 'DL', 'STUCK'},       # the first probe after open_inputs' play_dat I/O; claim, child
@@ -996,7 +996,7 @@ EXPECTED_TODAY = {
     'COMMIT': {'LOST', 'OVERWRITE'},         # the rollover drops the waiting COMMIT's unit; A1: the in-time COMMIT sent over a newer SEL in prev
     'ROW': {'SILENT'},                       # decision: a row edit while the chosen file loads is lost silently
 }
-EXPECTED_TODAY_LOGS = {                      # log writes as gaps: the discipline rows (7 rows L1-L5)
+EXPECTED_TODAY_LOGS = {                      # log writes as gaps: the discipline rows
     'LINE': {'K5'}, 'ENC': {'K5', 'FORCED'}, 'START': {'END', 'DL', 'K5', 'DUP'}, 'A1': {'K5', 'DL', 'END'},
     'A6': {'END', 'DL'}, 'NATURAL': {'END', 'DL', 'STUCK'}, 'LOOKUP': {'END', 'DL', 'STUCK'}, 'COMMIT': {'LOST', 'OVERWRITE'},
     'ROW': {'SILENT'},
@@ -1105,7 +1105,7 @@ def main():
                 n, viol, reach = explore(K(policy(K, 'today', logs_slow=logs))); total += n
                 if set(viol) != table[K.NAME]:
                     ok = False
-                    print(f'before the fixes {K.NAME} (log writes {"as gaps" if logs else "fast"}): {sorted(viol)} != {sorted(table[K.NAME])}')
+                    print(f'negative control {K.NAME} (log writes {"as gaps" if logs else "fast"}): {sorted(viol)} != {sorted(table[K.NAME])}')
         for name, kn, flag, want in MUTANTS:
             K = byname[kn]
             n, viol, reach = explore(K(policy(K, 'proposed', flag))); total += n
@@ -1123,7 +1123,7 @@ def main():
     if not ok:
         print('admission_model_test FAILED')
         return 1
-    print(f'admission_model_test passed: {len(KINDS)} kinds clean with every goal, the code before the fixes shows exactly its '
+    print(f'admission_model_test passed: {len(KINDS)} kinds clean with every goal, the negative control shows exactly its '
           f'gaps (both log readings), {len(MUTANTS)} of {len(MUTANTS)} mutants caught, refuse-all misses goals ({total} states)')
     return 0
 

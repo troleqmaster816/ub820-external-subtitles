@@ -11,7 +11,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static const uint16_t action_ids[UB_SYS_TOPIC_ACTIONS] = {UB_SYS_A_LOG_SAVE, UB_SYS_A_SSH_START, UB_SYS_A_SSH_STOP, UB_SYS_A_CPU_REFRESH};
 static struct {
  uint8_t avail, effect;
  int32_t requested, effective;
@@ -21,7 +20,7 @@ static struct {
 } opt[UB_SYS_O_LAST + 1];
 static struct ub_sys_action_rec act[UB_SYS_A_LAST + 1];
 static struct ub_sys_note act_note[UB_SYS_A_LAST + 1];
-static struct ub_sys_facts facts = {0, 0, 0, 0xffu, 0, {0, 0}};
+static struct ub_sys_facts facts = {0, 0, 0, 0xffu, 0, {0, 0, 0, 0}, 0, 0, 0};
 static uint32_t epoch, flags;
 static uint8_t log_mode;
 static int dirty;
@@ -105,6 +104,12 @@ void ub_sys_facts_region(uint8_t disc, uint8_t player) {
 void ub_sys_facts_ssh(uint8_t running, int32_t code) {
  running = running ? 1 : 0;
  if (facts.ssh_running != running || facts.ssh_code != code) { facts.ssh_running = running; facts.ssh_code = code; dirty = 1; }
+}
+void ub_sys_facts_sftp(const uint8_t ip[4], uint16_t port, uint8_t flags) {
+ flags &= (uint8_t)UB_SYS_SFTP_F_ALL;
+ if (memcmp(facts.sftp_ip, ip, 4) || facts.sftp_port != port || facts.sftp_flags != flags) {
+  memcpy(facts.sftp_ip, ip, 4); facts.sftp_port = port; facts.sftp_flags = flags; dirty = 1;
+ }
 }
 void ub_sys_facts_cpu(uint8_t effective) {
  if (effective > 1) effective = 0xffu;
@@ -206,8 +211,7 @@ static unsigned build(struct ub_sys_snapshot *s, unsigned *actions) {
   s->opt_note[n] = opt[id].note;
   n++;
  }
- for (unsigned i = 0; i < UB_SYS_TOPIC_ACTIONS; i++) {
-  uint16_t id = action_ids[i];
+ for (uint16_t id = 1; id <= UB_SYS_A_LAST; id++) {   /* every action id, in order: no list to keep in step */
   if (!action_owner(id)) continue;
   s->act[k] = act[id]; s->act[k].id = id; s->act[k].reserved = 0;
   s->act_note[k] = act_note[id];
@@ -252,6 +256,8 @@ void ub_sys_dump(struct ub_bus_json *j) {
   ub_bus_json_u32(j, "act_chg", a->act_chg); ub_bus_json_u32(j, "done_chg", a->done_chg);
   ub_bus_json_u32(j, "saved", a->saved); ub_bus_json_u32(j, "reason", a->reason); ub_bus_json_u32(j, "code", a->code);
   memcpy(text, s.act_note[i].text, s.act_note[i].len); text[s.act_note[i].len] = 0;
+  /* the New password note is the SFTP password: keep it out of diagnostic dumps */
+  if (a->id == UB_SYS_A_SFTP_NEW_PASS && s.act_note[i].len) snprintf(text, sizeof text, "(%u characters)", (unsigned)s.act_note[i].len);
   ub_bus_json_str(j, "note", text);
   ub_bus_json_end(j);
  }
@@ -261,4 +267,8 @@ void ub_sys_dump(struct ub_bus_json *j) {
  ub_bus_json_u32(j, "ssh_running", s.facts.ssh_running);
  ub_bus_json_i32(j, "ssh_code", s.facts.ssh_code);
  ub_bus_json_u32(j, "cpu_effective", s.facts.cpu_effective);
+ snprintf(text, sizeof text, "%u.%u.%u.%u", s.facts.sftp_ip[0], s.facts.sftp_ip[1], s.facts.sftp_ip[2], s.facts.sftp_ip[3]);
+ ub_bus_json_str(j, "sftp_ip", text);
+ ub_bus_json_u32(j, "sftp_port", s.facts.sftp_port);
+ ub_bus_json_u32(j, "sftp_flags", s.facts.sftp_flags);
 }

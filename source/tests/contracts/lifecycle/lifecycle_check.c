@@ -1,7 +1,7 @@
-/* The lifecycle contract's frozen headers (hosts/bdplay/lifecycle.h, features/subtitles/model/subtitle_ops.h).
+/* The lifecycle contract's frozen headers (features/subtitles/host/lifecycle.h, features/subtitles/model/subtitle_ops.h).
  * Run by tests/run_tests.py: host unit lifecycle_check (sanitizers), ARM under qemu and payload-style PIC with
  * -DUB_FREESTANDING (job lifecycle_headers). */
-#include "hosts/bdplay/lifecycle.h"
+#include "features/subtitles/host/lifecycle.h"
 #include "features/subtitles/model/subtitle_ops.h"
 #ifndef UB_FREESTANDING
 #include <stdio.h>

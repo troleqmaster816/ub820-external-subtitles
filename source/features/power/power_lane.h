@@ -1,4 +1,4 @@
-/* The native power EV wake lane (an exception to one mechanism per concern): the only way to run code on apl_mgr's
+/* The native power EV wake lane: the only way to run code on apl_mgr's
  * own event thread. engage writes one 40-byte packet into RAM and runs the producer tools/events,
  * which reads it and posts it as one EV message to apl_mgr's existing queue; the policy payload
  * (hosts/mgr/policy.c) takes it in apl_mgr's message classifier and applies it there. The lane

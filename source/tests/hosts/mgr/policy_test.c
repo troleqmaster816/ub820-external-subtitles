@@ -6,7 +6,7 @@
  *   C  a packet for another process (target_pid), a wrong message slot or
  *      queue word: a CONTEXT report and no effect, also for a packet whose result is cached
  *   A  a valid packet: one apply on this thread, its result reported (cached 0) with the observations
- *   Q  (Q5, E7) the same packet again, also after its expiry: the cached result re-sent
+ *   Q  the same packet again, also after its expiry: the cached result re-sent
  *      (cached 1), no second apply; an older seq, or the same seq with the other choice: nothing
  *   E  a new packet past its expiry: EXPIRED, no apply; then a fresh one applies
  *   F  a native Off the hooks do not confirm: FPC_ERROR, the software policy restored

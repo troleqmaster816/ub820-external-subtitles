@@ -8,19 +8,18 @@
  *   GetMM_PlayerConfig (0x49148) hands it to the engine, and
  *   BDROM_PCE_LB_SetPlayerConfigPSR (0xa3e14) copies it into PSR20
  *   (0x00b35b6c), which the disc's HDMV or BD-J program reads. A verified
- *   launcher hook in apl_medm adds a private preloader only to future BD
+ *   launcher hook in apl_medm adds the pre-main loader to subsequent BD
  *   launches. Its normal ELF constructor changes those three immediates
  *   before native main and region initialization. The watcher's PSR20
  *   correction is a best-effort fallback if the launcher cannot arm.
  *   bd_region: stock leave the player alone (default)
- *              auto  only with bd_auto=1 (off by default, experimental):
- *                    keep the player's region unless the disc's HDMV
- *                    program only accepts other regions; then use one it
- *                    accepts. Discs that check their region in Java (BD-J)
- *                    keep the player's region. With bd_auto=0, auto is
- *                    treated as stock and the menu does not offer it.
  *              A, B, C, ABC  use that region for every BD (ABC = 7, all
  *                    three bits; accepted by discs that test a bit mask).
+ *              Value 0 is the CONFIG word "auto" of the SYSTEM numbering
+ *              (system_wire.h, numbers never reused): no longer a choice.
+ *              A saved "auto" reads as stock (logged once at start), a
+ *              SYS_SET_OPTION for it is refused (R_VALUE). The old key
+ *              bd_auto is gone: config.c logs it as an unknown option.
  * DVD (apl_meda_dvdv + libnavi_api.so, prelinked at 0x2a340000). The player
  *   region mask SPRM20 (u16 at 0x2a3b48c8) is set in dvd_nv_start from
  *   0x2a3748f4, which asks the drive (SDL_GetRegionInfo). On the first
@@ -40,8 +39,9 @@
  *   the next disc on, and the running disc's SPRM20 at once (data, no stop).
  *   The drive keeps its own region: whether it still refuses an encrypted
  *   (CSS) foreign disc is not known.
- * Disc files: index.bdmv (First Play HDMV or BD-J), the HDMV commands in
- *   MovieObject.bdmv that read PSR20, and the prohibited-region mask in
+ * Disc files (diagnostics, and DVD auto): index.bdmv (First Play HDMV or
+ *   BD-J), the HDMV commands in MovieObject.bdmv that read PSR20 (logged with
+ *   the regions they test, never acted on), and the prohibited-region mask in
  *   VIDEO_TS.IFO (byte 0x23).
  * Menus: bd_region and dvd_region are SYSTEM options (BD_REGION,
  *   DVD_REGION) of class RAM: SYS_SET_OPTION applies and saves the
@@ -94,9 +94,11 @@
 #define UB_REGION_MOUNTS "/proc/mounts" /* tests use a fixture */
 #endif
 
-enum { BD_AUTO, BD_STOCK, BD_A, BD_B, BD_C, BD_ABC };
+/* The SYSTEM numbering (value = index of UB_SYS_VALUES_BD_REGION). BD_RETIRED is
+ * the former "auto": the option's minimum stays 0 so that the bus value
+ * (value - min) and the CONFIG word keep their numbers; it is never held. */
+enum { BD_RETIRED, BD_STOCK, BD_A, BD_B, BD_C, BD_ABC };
 static int bd_region=BD_STOCK;
-static int bd_auto=0;   /* allows bd_region=auto */
 static const char *const bd_region_names[]={UB_SYS_VALUES_BD_REGION(UB_SYS_VALUE_NAME) 0};
 static const uint32_t bd_region_value[]={0,0,1,2,4,7};
 /* 1..8 are the regions themselves, so dvd_region=3 means region 3 */
@@ -111,9 +113,9 @@ static void mask_letters(unsigned mask,char *out,size_t size){
  snprintf(out,size,"%s%s%s",mask&1?"A":"",mask&2?"B":"",mask&4?"C":"");
 }
 
-/* The decision for the BD in the drive: 0 none, 'K' keep the player's
- * region, 'F' fixed value, 'M' mask of regions the disc tests (keep the
- * player's region if it is in the mask, else the first one). */
+/* The decision for the BD in the drive, taken when it is found: 0 none
+ * (stock), 'F' the fixed region of the choice then (a later choice applies
+ * from the next disc on). */
 static char decision_mode;
 static unsigned decision_value;
 /* For the menu: is a BD in the drive, and the player's own region (from
@@ -152,43 +154,26 @@ static long since_ms(const struct timespec *from){
  struct timespec now;ub_now(&now);
  return (long)(now.tv_sec-from->tv_sec)*1000+(now.tv_nsec-from->tv_nsec)/1000000;
 }
-/* The disc files the current decision was made from: auto's guards in the
- * launch plan (a child that starts with another disc skips the unit). */
-static int disc_path(char *out,size_t size,const char *root,const char *tail);
-static int loaded_as(const char *path,const struct ub_stat *now,char sha[65]);
-static struct { char index[512],movie[512]; struct ub_plan_identity index_id,movie_id; char index_sha[65],movie_sha[65]; int ok; } decision_files;
-static void decide_clear(void){decision_mode=0;bd_psr=0;decision_files.ok=0;}
-static void decide_files(const char *root){
- struct ub_stat a,b;
- decision_files.ok=0;
- if(disc_path(decision_files.index,sizeof decision_files.index,root,"/BDMV/index.bdmv")||
-    disc_path(decision_files.movie,sizeof decision_files.movie,root,"/BDMV/MovieObject.bdmv")||
-    ub_stat(decision_files.index,&a)||ub_stat(decision_files.movie,&b)||a.size<=0||b.size<=0||
-    !loaded_as(decision_files.index,&a,decision_files.index_sha)||!loaded_as(decision_files.movie,&b,decision_files.movie_sha)||
-    !decision_files.index_sha[0]||!decision_files.movie_sha[0])return;  /* replaced since it was read */
- decision_files.index_id=(struct ub_plan_identity){a.dev,a.ino,(uint64_t)a.size};
- decision_files.movie_id=(struct ub_plan_identity){b.dev,b.ino,(uint64_t)b.size};
- decision_files.ok=1;
-}
+static void decide_clear(void){decision_mode=0;bd_psr=0;}
+/* The fixed region of the current choice (1, 2, 4 or 7), 0 for stock and
+ * for any value that is not a choice (the retired 0 included). */
+static uint32_t bd_fixed(void){return bd_region>=BD_A&&bd_region<=BD_ABC?bd_region_value[bd_region]:0;}
 /* apl_bdv's launch plan: the three movs of 0x4a5b8 for the current
- * choice (bd_source_patches.json); auto only for the disc it decided on. */
+ * choice (bd_source_patches.json); none for stock. */
 static int bd_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
- const struct ub_patch_variant *v;unsigned char choice[3];char mode;unsigned value,i;int changed=0,u;
+ const struct ub_patch_variant *v;unsigned char choice[3];unsigned value=bd_fixed(),i;int changed=0;
  (void)p;
- if(!bdv_file.ok||bd_region==BD_STOCK)return 1;
- if(bd_region!=BD_AUTO){mode='F';value=bd_region_value[bd_region];}
- else{if(!decision_files.ok||(decision_mode!='M'&&decision_mode!='F'))return 1;mode=decision_mode;value=decision_value;}
+ if(!bdv_file.ok||!value)return 1;
  v=ub_patch_variant(&ub_patches_region_bd_source,sha);
  if(!v||v->site_count!=3)return 1;
  for(i=0;i<3;i++){
-  char name[4];unsigned stock=v->sites[i].expected[0],want=ub_bd_region_for(mode,value,stock);int c;
+  char name[4];unsigned stock=v->sites[i].expected[0],want=ub_bd_region_for('F',value,stock);int c;
   snprintf(name,sizeof name,"%u",want);c=ub_patch_choice(&v->sites[i],name);
   if(c<0)return 1;
   choice[i]=(unsigned char)c;changed|=want!=stock;
  }
  if(!changed)return 1;
- u=ub_plan_add_patch(b,"region_bd_source",v,choice);
- if(u>=0&&bd_region==BD_AUTO){ub_plan_add_guard_digest(b,u,decision_files.index,decision_files.index_id,decision_files.index_sha);ub_plan_add_guard_digest(b,u,decision_files.movie,decision_files.movie_id,decision_files.movie_sha);}
+ ub_plan_add_patch(b,"region_bd_source",v,choice);
  return 1;
 }
 
@@ -202,11 +187,8 @@ static void close_inherited(void){
  if(ub_close_inherited())_exit(126);
 }
 static void decide_set(char mode,unsigned value,const char *why){
- char letters[8];
  decision_mode=mode;decision_value=value;
- if(mode=='F')ub_log(ID,UB_INFO,"BD region for this disc: %s (%s)",bd_letters(value),why);
- else if(mode=='M'){mask_letters(value,letters,sizeof letters);ub_log(ID,UB_INFO,"BD region for this disc: player's region if it is one of %s, else the first of them (%s)",letters,why);}
- else ub_log(ID,UB_INFO,"BD region for this disc: player's region (%s)",why);
+ ub_log(ID,UB_INFO,"BD region for this disc: %s (%s)",bd_letters(value),why);
 }
 
 /* 1 when the three movs of 0x4a5b8 in pid are the stock ones, so the
@@ -228,7 +210,7 @@ static void bd_step(struct ub_part *p,struct ub_target *t){
  if(stock&&(player==1||player==2||player==4))bd_player=player;
  if(!ub_mem_read(t->pid,bdv_psr20_addr,&psr,4))bd_psr=psr;
  if(!t->state[0]&&player){t->state[0]=1;ub_log(ID,UB_INFO,stock?"BD player region from the drive in apl_bdv PID%d: 0x%x (%s)":"BD region in apl_bdv PID%d: 0x%x (%s), set at the source",t->pid,player,bd_letters(player));}
- if(!decision_mode||decision_mode=='K'||!psr)return;
+ if(!decision_mode||!psr)return;
  want=region_for(decision_mode,decision_value,player);
  if(psr==want||ub_mem_write(t->pid,bdv_psr20_addr,&want,4))return;
  bd_psr=want;
@@ -258,6 +240,7 @@ static unsigned dvd_mask(void){
 static int source_ours(const unsigned char *b){return b[0]&&!(b[0]&(b[0]-1))&&b[1]==0x20&&b[2]==0x70&&b[3]==0x47;}
 /* The VIDEO_TS.IFO an auto decision was made from: the guard of its unit. */
 static int disc_path(char *out,size_t size,const char *root,const char *tail);
+static int loaded_as(const char *path,const struct ub_stat *now,char sha[65]);
 static struct { char path[512]; struct ub_plan_identity id; char sha[65]; int ok; } dvd_decision;
 static void dvd_decision_files(const char *root){
  struct ub_stat a;
@@ -401,21 +384,19 @@ static void object_text(const unsigned char *o,char *out,size_t size){
  else if(type==2)snprintf(out,size,"BD-J %.5s",(const char *)o+6);
  else snprintf(out,size,"type %u",type);
 }
-/* Returns 1 when First Play is a BD-J title. */
-static int bd_index(const char *root){
+/* Logs what the disc starts with (diagnostics). */
+static void bd_index(const char *root){
  char path[512],first[32],top[32];size_t size;unsigned char *b;uint32_t at;unsigned titles,hdmv=0,bdj=0,i;
- if(disc_path(path,sizeof path,root,"/BDMV/index.bdmv"))return 0;
- if(!(b=load(path,&size))){ub_log(ID,UB_INFO,"cannot read %s",path);return 0;}
- if(size<12||memcmp(b,"INDX",4)){ub_log(ID,UB_INFO,"%s: not an index.bdmv",path);free(b);return 0;}
+ if(disc_path(path,sizeof path,root,"/BDMV/index.bdmv"))return;
+ if(!(b=load(path,&size))){ub_log(ID,UB_INFO,"cannot read %s",path);return;}
+ if(size<12||memcmp(b,"INDX",4)){ub_log(ID,UB_INFO,"%s: not an index.bdmv",path);free(b);return;}
  at=be32(b+8);
- if(at>size||size-at<4+12+12+2){ub_log(ID,UB_INFO,"%s: index out of range",path);free(b);return 0;}
+ if(at>size||size-at<4+12+12+2){ub_log(ID,UB_INFO,"%s: index out of range",path);free(b);return;}
  object_text(b+at+4,first,sizeof first);object_text(b+at+16,top,sizeof top);
  titles=be16(b+at+28);
  for(i=0;i<titles&&at+30+12*(i+1)<=size;i++){unsigned type=b[at+30+12*i]>>6;if(type==1)hdmv++;else if(type==2)bdj++;}
  ub_log(ID,UB_INFO,"BD %.4s: First Play %s, Top Menu %s, %u titles (%u HDMV, %u BD-J)",b+4,first,top,titles,hdmv,bdj);
- i=(b[at+4]>>6)==2;
  free(b);
- return (int)i;
 }
 static void operand(int immediate,uint32_t v,char *out,size_t size){
  if(immediate)snprintf(out,size,"0x%x",v);
@@ -439,15 +420,15 @@ static int reads_psr20(const unsigned char *c){
 }
 /* Region bits an HDMV program tests PSR20 against: a register loaded from
  * PSR20 (MOVE rX, PSR20, or copied on with MOVE rY, rX), or PSR20 itself,
- * compared (BC/EQ/NE) or ANDed with an immediate of 1..7. A heuristic: the
- * values a disc compares its player region with are the regions it plays in. */
+ * compared (BC/EQ/NE) or ANDed with an immediate of 1..7. A heuristic for the
+ * log only (which region a disc seems to want); nothing is chosen from it. */
 #define hdmv_mask_of_object ub_bd_hdmv_mask
-/* Logs the PSR20 commands and returns the region mask (0 = no HDMV check). */
-static unsigned bd_movie_objects(const char *root){
+/* Logs the PSR20 commands and the regions they seem to test (diagnostics). */
+static void bd_movie_objects(const char *root){
  char path[512],text[80];size_t size,at;unsigned char *b;unsigned objects,o,logged=0,found=0,mask=0;
- if(disc_path(path,sizeof path,root,"/BDMV/MovieObject.bdmv"))return 0;
- if(!(b=load(path,&size))){ub_log(ID,UB_INFO,"cannot read %s",path);return 0;}
- if(size<50||memcmp(b,"MOBJ",4)){ub_log(ID,UB_INFO,"%s: not a MovieObject.bdmv",path);free(b);return 0;}
+ if(disc_path(path,sizeof path,root,"/BDMV/MovieObject.bdmv"))return;
+ if(!(b=load(path,&size))){ub_log(ID,UB_INFO,"cannot read %s",path);return;}
+ if(size<50||memcmp(b,"MOBJ",4)){ub_log(ID,UB_INFO,"%s: not a MovieObject.bdmv",path);free(b);return;}
  objects=be16(b+48);at=50;
  for(o=0;o<objects;o++){
   if(at+4>size){mask=0;break;}
@@ -469,78 +450,51 @@ static unsigned bd_movie_objects(const char *root){
  if(mask){char letters[8];mask_letters(mask,letters,sizeof letters);ub_log(ID,UB_INFO,"HDMV: %u movie objects, %u commands read PSR20; tested regions: %s",objects,found,letters);}
  else ub_log(ID,UB_INFO,"HDMV: %u movie objects, %u commands read PSR20%s",objects,found,found?" (no region value found)":" (region not checked in HDMV)");
  free(b);
- return mask;
 }
-/* The decision for a BD: 0 stock (leave the player alone), 'F' fixed
- * value, 'M' mask the disc's HDMV program tests, 'K' keep the player's. */
-static char bd_decide(unsigned hdmv_mask,int first_play_bdj,unsigned *value,const char **why){
- *value=0;
- if(bd_region==BD_STOCK){*why="bd_region=stock";return 0;}
- if(bd_region!=BD_AUTO){*value=bd_region_value[bd_region];*why="bd_region setting";return 'F';}
- if(hdmv_mask){*value=hdmv_mask;*why="auto: the disc's HDMV program tests these regions";return 'M';}
- *why=first_play_bdj?"auto: the disc starts in BD-J, whose region check Helper does not read":"auto: no region check found";
- return 'K';
+/* The decision for a BD: 0 stock (leave the player alone), 'F' the fixed
+ * region of the choice. */
+static char bd_decide(unsigned *value,const char **why){
+ *value=bd_fixed();
+ if(!*value){*why="bd_region=stock";return 0;}
+ *why="bd_region setting";return 'F';
 }
 /* The decision for a newly inserted BD (menu and main loop). */
-static void decide_bd(unsigned hdmv_mask,int first_play_bdj){
- unsigned value;const char *why;char mode=bd_decide(hdmv_mask,first_play_bdj,&value,&why);
+static void decide_bd(void){
+ unsigned value;const char *why;char mode=bd_decide(&value,&why);
  if(mode)decide_set(mode,value,why);
 }
 
-/* ---- BD region at the source ----
- * The watcher, a child running while bd_region is not stock, catches each
- * new apl_bdv: inotify reports the program file being opened by its exec,
- * and /proc is also checked every 20 ms in case that report does not come.
- * It stops the process (ptrace, all threads), checks that its region slot
- * is still 0 (an early-start heuristic), sets the
- * three movs of 0x4a5b8 so that the drive's answer becomes the chosen
- * region, and lets it go on. Auto disc analysis is prepared before stopping.
- * A zero slot cannot rule out a value already computed in a register. Afterwards it checks PSR20; only if it was too
- * late to change the source does it set PSR20 instead.
- * Every catch is logged with how it went. */
+/* ---- BD region fallback for new apl_bdv processes ----
+ * Only the launch plan changes code, before main. If that path is
+ * unavailable, the watcher can still correct PSR20 once it is nonzero.
+ * It never stops apl_bdv or changes its instructions.
+ *
+ * The watcher polls /proc every WATCH_POLL_MS. An inotify event for
+ * the executable temporarily shortens the interval to 1 ms. The event
+ * only speeds up the scan. watch_scan checks the process name and
+ * executable identity before handing a new pid to watcher_handle.
+ * The first scan establishes a baseline so a disc already playing
+ * keeps its original region choice. */
 #define WATCH_POLL_MS 20
 #define WATCH_BURST_MS 500     /* checks every 1 ms after an exec report */
 #define WATCH_YOUNG_MS 3000    /* a process is looked at this long */
-#define WATCH_DISC_WAIT_MS 1000
-/* Tests may add a disc root to look at first. */
-static const char *bd_test_root;
-/* The mounted BD: /mnt/odd or a UDF/ISO 9660 mount with BDMV/index.bdmv. */
-static int bd_root(char *out,size_t size){
- static char text[16384];char path[512],*buf,*save,dev[200],dir[200],type[40];struct ub_stat st;
- if(bd_test_root&&!disc_path(path,sizeof path,bd_test_root,"/BDMV/index.bdmv")&&!ub_stat(path,&st)){snprintf(out,size,"%s",bd_test_root);return 1;}
- if(!disc_path(path,sizeof path,"/mnt/odd","/BDMV/index.bdmv")&&!ub_stat(path,&st)){snprintf(out,size,"/mnt/odd");return 1;}
- if(ub_read_file(UB_REGION_MOUNTS,text,sizeof text)<0)return 0;
- for(buf=strtok_r(text,"\n",&save);buf;buf=strtok_r(0,"\n",&save)){
-  if(sscanf(buf,"%199s %199s %39s",dev,dir,type)!=3||(strcmp(type,"udf")&&strcmp(type,"iso9660")))continue;
-  if(!disc_path(path,sizeof path,dir,"/BDMV/index.bdmv")&&!ub_stat(path,&st)){snprintf(out,size,"%s",dir);return 1;}
- }
- return 0;
-}
 static volatile sig_atomic_t watcher_cancel;
 static void watcher_cancelled(int sig){(void)sig;watcher_cancel=1;}
 struct bd_catch {
  char mode; unsigned value; const char *why;
- uint32_t slot; int early,patched,no_disc,waited_ms; unsigned char bytes[3];
+ uint32_t slot; int early,patched; unsigned char bytes[3];
 };
-/* One new apl_bdv: change the source, then check (or, if too late, set)
- * PSR20 for the life of the process or GUARD_SECONDS. */
+/* Check PSR20 for up to GUARD_SECONDS. A zero value means there is
+ * nothing to correct yet. Stop on cancellation or a failed process read. */
 static void watcher_handle(int pid,unsigned long long started_ms,const char *how){
  struct bd_catch c;int told=0;unsigned long long until;uint32_t slot,psr,want;
  memset(&c,0,sizeof c);
- if(bd_region==BD_AUTO){
-  char root[200];
-  while(!bd_root(root,sizeof root)){
-   if(watcher_cancel)return;
-   if(c.waited_ms>=WATCH_DISC_WAIT_MS){ub_log(ID,UB_ALWAYS,"BD region: no Blu-ray files within %d ms of apl_bdv PID%d starting; auto decides on the main loop",WATCH_DISC_WAIT_MS,pid);return;}
-   ub_sleep_ms(10);c.waited_ms+=10;
-  }
-  {int bdj=bd_index(root);unsigned mask=bd_movie_objects(root);c.mode=bd_decide(mask,bdj,&c.value,&c.why);}
- }else c.mode=bd_decide(0,0,&c.value,&c.why);
+ c.mode=bd_decide(&c.value,&c.why);
  if(watcher_cancel)return;
  /* apl_bdv is never stopped (pre-main delivery): its source is set before
   * main by the launch plan, or not at all; this fallback only keeps PSR20. */
  (void)started_ms;(void)how;
- if(!c.mode||c.mode=='K'){ub_log(ID,UB_INFO,"BD region for apl_bdv PID%d: the player's own (%s)",pid,c.why);return;}
+ if(!c.mode){ub_log(ID,UB_INFO,"BD region for apl_bdv PID%d: the player's own (%s)",pid,c.why);return;}
  ub_log(ID,UB_ALWAYS,"BD region: apl_bdv PID%d started without the pre-main source change; PSR20 is set when the engine fills it (%s)",pid,c.why);
  if(!c.mode)return;
  for(until=ub_now_ms()+GUARD_SECONDS*1000ull;!watcher_cancel&&ub_now_ms()<until;ub_sleep_ms(GUARD_POLL_MS)){
@@ -552,7 +506,7 @@ static void watcher_handle(int pid,unsigned long long started_ms,const char *how
    ub_log(ID,UB_ALWAYS,"PSR20 in apl_bdv PID%d was %s; set to %s",pid,bd_letters(psr),bd_letters(want));
   }else if(!told){
    told=1;ub_log(ID,UB_ALWAYS,"BD disc in apl_bdv PID%d sees region %s (PSR20)",pid,bd_letters(psr));
-   if(c.early&&c.patched>=0)break;   /* set at the source: the engine keeps it */
+   if(c.early&&c.patched>=0)break;   /* early remains zero on the PSR20-only path */
   }
  }
 }
@@ -641,10 +595,10 @@ static void watcher_start(void){
  watcher_wanted=1;
  if(!watcher_stop())return;
  watcher_wanted=0;
- /* Never race a pending/installed native launcher. Even unavailable assets
-  * use only the PSR20 fallback once a hook might exist. Source polling is
-  * retained solely when exact verification or installation failed, or the
-  * long-lived launcher process ended and its part tripped. */
+ /* Leave a pending or installed launcher alone. Only use the watcher
+  * when the launcher is absent, unverified after a failed check, failed
+  * to install, or tripped. Even then a previous installation may still
+  * be active in the same process, so check changed_code below. */
  if(bd_launch_part&&!bd_launch_part->tripped&&bd_launch_part->target.verified!=-1&&!bd_launch_part->target.failed)return;
  /* Already changed media-manager code (normally the launcher of an earlier
   * helper run this boot) may still launch apl_bdv with the pre-main loader,
@@ -679,7 +633,7 @@ static void watcher_start(void){
  * policy rather than silently launching with the previous selection. */
 /* The policy the launcher should use now, and the one ready describes. A
  * choice applied by any route but not yet published clears ready (disc_step). */
-static int32_t bd_launch_policy(void){return bd_region==BD_AUTO?-1:(int32_t)bd_region_value[bd_region];}
+static int32_t bd_launch_policy(void){return (int32_t)bd_fixed();}
 static int32_t bd_launch_published;
 static int bd_launch_failed; /* logged once per failure streak; retries stay periodic */
 /* A Blu-ray choice whose next-disc policy is not published yet (a failed publish is retried by
@@ -719,12 +673,12 @@ static uint32_t disc_sees(void){
 }
 /* The menus' facts: what the Blu-ray in the drive sees and the player's own region (PSR20 values). */
 static void region_facts(void){ub_sys_facts_region((uint8_t)disc_sees(),(uint8_t)bd_player);}
-/* SYS_SET_OPTION: Blu-ray auto only with bd_auto=1; busy while the previous
- * choice's watcher is still being stopped. */
+/* SYS_SET_OPTION: the retired Blu-ray value 0 is not a value (nothing staged);
+ * busy while the previous choice's watcher is still being stopped. */
 static int bd_followup,dvd_followup;
 static int check(const struct ub_option *o,int value,uint32_t *retry_ms){
  if(!strcmp(o->key,"bd_region")){
-  if(value==BD_AUTO&&!bd_auto)return UB_SYS_R_UNAVAILABLE;
+  if(value==BD_RETIRED)return UB_SYS_R_VALUE;
   if(bd_followup&&watcher_pid>0){*retry_ms=1000;return -1;}
  }
  return 0;
@@ -791,25 +745,25 @@ static const struct disc_state *disc_elsewhere(const struct disc_state *self,int
 }
 /* The disc that was seen here is gone (ejected, or its root vanished). A DVD
  * still mounted elsewhere gets its own analysed regions back. */
-/* An auto decision is carried by a launch plan (apl_bdv, apl_meda_dvdv):
- * published in the tick that made it, not one tick later in native_events. */
+/* A DVD auto decision is carried by apl_meda_dvdv's launch plan: published in
+ * the tick that made it, not one tick later in native_events. */
 static unsigned decision_publications;
-static void decision_publish(int dvd){
- if(dvd?dvd_region!=DVD_AUTO:bd_region!=BD_AUTO)return;
+static void decision_publish(void){
+ if(dvd_region!=DVD_AUTO)return;
  decision_publications++;ub_native_plans_refresh();
 }
 static unsigned dvd_roots(void){unsigned n=0;for(unsigned i=0;i<disc_count;i++)n+=disc_roots[i].seen&&!(disc_roots[i].seen&DISC_BD);return n;}
 static void disc_gone(struct disc_state *d){
- const struct disc_state *other;unsigned long long was=d->seen;int publish=-1;
+ const struct disc_state *other;unsigned long long was=d->seen;int publish=0;
  /* this root no longer counts (dvd_roots) before the plans are rebuilt */
- if(was&DISC_BD){if(!disc_elsewhere(d,1)){decide_clear();bd_present=0;publish=0;}}
+ if(was&DISC_BD){if(!disc_elsewhere(d,1)){decide_clear();bd_present=0;}}
  else if(was){
   if(!(other=disc_elsewhere(d,0))){dvd_allowed=0;dvd_decision_files(0);publish=1;}
   else{if(dvd_allowed!=other->dvd_mask){dvd_allowed=other->dvd_mask;ub_log(ID,UB_INFO,"DVD at %s: its own regions apply again",other->path);}
    dvd_decision_files(other->path);publish=1;}
  }
  d->seen=0;d->dvd_mask=0;
- if(publish>=0)decision_publish(publish);
+ if(publish)decision_publish();
 }
 static void disc_root(const char *root,struct disc_state *d){
  unsigned long long *seen=&d->seen;
@@ -822,7 +776,7 @@ static void disc_root(const char *root,struct disc_state *d){
   *seen=id;bd_present=1;ub_log(ID,UB_INFO,"Blu-ray found at %s",root);
   /* a new disc starts from no decision: in stock mode decide_bd sets none, and
    * the previous disc's must not reach this one's PSR20 (bd_step) */
-  {int bdj=bd_index(root);unsigned mask=bd_movie_objects(root);decide_clear();decide_bd(mask,bdj);decide_files(root);decision_publish(0);}
+  bd_index(root);bd_movie_objects(root);decide_clear();decide_bd();
   if(disc_path(path,sizeof path,root,"/BDMV/JAR"))return;
   ub_log(ID,UB_INFO,"BD-J: %u entries in BDMV/JAR",count_dir(path));
   return;
@@ -833,7 +787,7 @@ static void disc_root(const char *root,struct disc_state *d){
   if(id==*seen)return;
   if(*seen&DISC_BD)disc_gone(d);              /* a BD here before: its removal first */
   *seen=id;ub_log(ID,UB_INFO,"DVD found at %s",root);dvd_ifo(root);d->dvd_mask=dvd_allowed;
-  dvd_decision_files(dvd_allowed?root:0);decision_publish(1);
+  dvd_decision_files(dvd_allowed?root:0);decision_publish();
   return;
  }
  disc_gone(d);
@@ -913,8 +867,7 @@ static void disc_step(struct ub_part *p,struct ub_target *t){
 }
 
 static const struct ub_option options[]={
- {"bd_region",BD_AUTO,BD_ABC,&bd_region,bd_region_names,UB_SYS_O_BD_REGION},
- {"bd_auto",0,1,&bd_auto,0,0},
+ {"bd_region",BD_RETIRED,BD_ABC,&bd_region,bd_region_names,UB_SYS_O_BD_REGION},
  {"dvd_region",DVD_STOCK,DVD_FREE,&dvd_region,dvd_region_names,UB_SYS_O_DVD_REGION},
  {0,0,0,0,0,0}
 };
@@ -932,7 +885,8 @@ static void start(struct ub_module *m){
  char h[65];struct ub_stat st;
  (void)m;
  bd_launch_part=ub_native_bd_part();
- if(bd_region==BD_AUTO&&!bd_auto){bd_region=BD_STOCK;ub_log(ID,UB_ALWAYS,"bd_region=auto needs bd_auto=1; the Blu-ray region is left to the player (stock)");}
+ /* a saved "auto" (modules.cfg or the menu file): stock in RAM, the file left as it is */
+ if(bd_region==BD_RETIRED){bd_region=BD_STOCK;ub_log(ID,UB_ALWAYS,"bd_region=auto is no longer offered; the Blu-ray region is left to the player (stock)");}
  if(ub_hash_file(DVDV_PATH,h)||!ub_firmware_match(h,DVDV_SHA256)||ub_stat(DVDV_PATH,&st))ub_log(ID,UB_ALWAYS,DVDV_PATH " differs from 1.82 and 1.85 or is missing; DVD region off");
  else REMEMBER(dvdv_file,st);
  if(ub_hash_file(NAVI_PATH,h)||!ub_firmware_match(h,NAVI_SHA256)||ub_stat(NAVI_PATH,&st))ub_log(ID,UB_ALWAYS,NAVI_PATH " differs from 1.82 and 1.85 or is missing; DVD region off");

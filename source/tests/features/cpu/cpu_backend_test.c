@@ -122,19 +122,19 @@ ssize_t ub_read_file(const char *path,char *out,size_t cap){
  }else{int fd=open(path,O_RDONLY);if(fd<0)return -1;ssize_t got=read(fd,out,cap-1);close(fd);if(got<0)return -1;out[got]=0;return got;}
  assert((size_t)n<cap);memcpy(out,text,(size_t)n+1);return n;
 }
-/* Unused parent/IPC dependencies are section-collected; these retain enough
- * implementations to run isolated parent completion fixtures later. */
+/* The linker discards unused sections. These stubs supply the dependencies
+ * needed to exercise parent completion in isolation. */
 int ub_dir_open(struct ub_dir *d,const char *p){(void)d;(void)p;return -1;}
 const char *ub_dir_next(struct ub_dir *d){(void)d;return 0;}
 void ub_dir_close(struct ub_dir *d){(void)d;}
 void ub_log(const char *m,int l,const char *f,...){(void)m;(void)l;(void)f;}
 int ub_child_sanitize(unsigned keep){(void)keep;return 0;}
-/* The parent paths now come through SYS_SET_OPTION(CPU_OPTIMIZE) and SYS_ACTION(CPU_REFRESH):
- * the old request-file calls of these cases map onto them. */
+/* Exercise the parent through the two operations it handles,
+ * SYS_SET_OPTION(CPU_OPTIMIZE) and SYS_ACTION(CPU_REFRESH). */
 static unsigned stages_of(const struct ub_option *o,int value){unsigned n=0;for(unsigned i=0;i<fx.stages&&i<FX_STAGES;i++)if(fx.stage[i].o==o&&(value<0||fx.stage[i].value==value))n++;return n;}
 #define save_calls stages_of(&options[0],-1)
 #define arm_calls stages_of(&options[1],-1)
-/* F.6: the arm withdrawn with no write of its own (ub_config_unstage of the marker, nothing staged) */
+/* the arm withdrawn with no write of its own (ub_config_unstage of the marker, nothing staged) */
 static int arm_withdrawn(void){return fx.unstages==1&&fx.unstaged[0]==&options[1]&&arm_calls==1;}
 static int begin_legacy(int op,int manual,unsigned seq,uint32_t expires){
  int rc=begin_until(op,manual,(uint64_t)expires*1000u);
@@ -211,7 +211,7 @@ static void parent_tests(void){
  reset_fixture();module_enabled=0;optimize=1;assert(!begin(CPU_RECONCILE,0,0,0,0));completed(0,CPU_OK,0);poll_worker();assert(!pending.active&&optimize==1&&!save_calls&&forks==1);puts("PASS disabled lifecycle verifies Off without changing independent saved On");
  reset_fixture();assert(!begin(CPU_ON,1,1,"./reply.1",110));handle_request(CPU_OFF,2,"./reply.2",112);assert(pending.deferred_off&&pending.expected==0&&!owner.desired);completed(0,CPU_OK,0);poll_worker();assert(!pending.active&&save_calls==1&&!optimize&&effective==0&&forks==1);puts("PASS superseding Off uses the existing worker acknowledgement and saves Off");
  reset_fixture();optimize=1;assert(!begin(CPU_QUERY,0,1,"./reply.1",110));handle_request(CPU_OFF,2,"./reply.2",112);completed(1,CPU_OK,0);poll_worker();assert(pending.active&&pending.operation==CPU_OFF&&forks==2);completed(0,CPU_OK,0);poll_worker();assert(!pending.active&&save_calls==1&&!optimize);puts("PASS Off following a busy read gets one explicit Off, never On");
- /* E8: the result maps to the change's effect; OK only when it fulfils the request and stages it */
+ /* the result maps to the change's effect; OK only when it fulfils the request and stages it */
  reset_fixture();assert(!begin(CPU_ON,1,7,"./reply.1",110));completed(1,CPU_OK,0);poll_worker();
  assert(fx.eff[UB_SYS_O_CPU_OPTIMIZE].chg==7&&fx.eff[UB_SYS_O_CPU_OPTIMIZE].effect==UB_SYS_E_OK&&fx.stage[0].chg==7&&fx.stage[0].value==1);
  reset_fixture();assert(!begin(CPU_ON,1,8,"./reply.1",110));completed(0,CPU_OK,0);poll_worker();
@@ -219,7 +219,7 @@ static void parent_tests(void){
  reset_fixture();assert(!begin(CPU_ON,1,9,"./reply.1",110));completed(-1,CPU_UNCERTAIN,1);poll_worker();
  assert(fx.eff[UB_SYS_O_CPU_OPTIMIZE].effect==UB_SYS_E_UNKNOWN&&fx.eff[UB_SYS_O_CPU_OPTIMIZE].value==-1&&!save_calls);
  puts("PASS a result is OK (and saved) only when it fulfils the change; a known other value FAILED, unknown UNKNOWN");
- /* E8: a running refresh that an admitted Off supersedes settles at once */
+ /* a running refresh that an admitted Off supersedes settles at once */
  reset_fixture();handle_request(CPU_QUERY,11,0,0);assert(pending.active&&pending.refresh==11);
  handle_request(CPU_ON,12,0,0);assert(busy_refusals==1&&!want.op);   /* On while a worker runs: busy */
  handle_request(CPU_OFF,13,0,0);assert(pending.deferred_off&&!pending.refresh&&fx.act[UB_SYS_A_CPU_REFRESH].act==11&&fx.act[UB_SYS_A_CPU_REFRESH].outcome==UB_SYS_OC_SUPERSEDED);
@@ -336,13 +336,13 @@ static void busy_reply_test(void){
  completed(1,CPU_OK,0);poll_worker();assert(!pending.active&&effective==1);
  puts("PASS a busy refusal leaves the effective state and message alone");
 }
-/* Disabled (default): no worker and no /proc/kcore read when nothing is resident. */
+/* Module disabled: no worker and no /proc/kcore read when nothing is resident. */
 static void disabled_start_test(void){
  reset_fixture();started=0;module_enabled=1;disabled_step(0);assert(!pending.active&&forks==0);
  reset_fixture();owned_inert();started=0;module_enabled=1;disabled_step(0);assert(pending.active&&pending.operation==CPU_RECONCILE&&forks==1);
  reset_fixture();puts("PASS disabled start forks no worker unless a module is resident or an activation is latched");
 }
-/* The USB breaker across boots for the automatic On (test E9): the attempt
+/* The USB breaker across boots for the automatic On: the attempt
  * stages the marker with its own id; only that stage's own SAVED, re-checked right before the
  * launch, starts it. */
 static void settle_marker(uint8_t saved){fx_settle(&options[1],attempt_id,saved,saved==UB_STORE_APPLIED_ONLY?UB_STORE_W_GATE:0,saved==UB_STORE_SAVED?5u:0u);}
@@ -356,7 +356,7 @@ static void armed_test(void){
  /* At the end of the interval a fresh query decides, not the last result. */
  now_ms+=2;step(0,0);assert(armed==marker_token()&&pending.active&&pending.operation==CPU_QUERY&&forks==3);
  completed(1,CPU_OK,0);poll_worker();assert(armed==0&&arm_calls==2&&!healthy_at);   /* cleared (staged 0) after a healthy interval */
- /* F.3: the arm and that clear are compare-and-set stages: the arm only where the stick holds no
+ /* the arm and that clear are compare-and-set stages: the arm only where the stick holds no
   * breaker, the clear only where it holds this run's token (another stick's breaker is never touched) */
  assert(fx.stage[0].cas&&fx.stage[0].expect==0&&fx.stage[0].value==marker_token()&&marker_token()>=2);
  assert(fx.stage[fx.stages-1].cas&&fx.stage[fx.stages-1].value==0&&fx.stage[fx.stages-1].expect==marker_token());
@@ -366,7 +366,7 @@ static void armed_test(void){
  fx_settle(&options[1],attempt_id,UB_STORE_NOT_SAVED,UB_STORE_W_COMPOSE,0);step(0,0);
  assert(!pending.active&&forks==1&&!armed_here&&strstr(message,"holds another safety marker"));
  assert(arm_withdrawn()&&!armed);
- /* F.6: an UNKNOWN arm (its token may be on the stick in now, whose modules.cfg may hold a breaker
+ /* an UNKNOWN arm (its token may be on the stick in now, whose modules.cfg may hold a breaker
   * written by hand) is withdrawn with no write: no clear is staged, so no explicit 0 in
   * ub820_menu.cfg can win over modules.cfg; the token stays this run's belief, and only a verified
   * Off clears it, by compare-and-set on that token */
@@ -375,7 +375,7 @@ static void armed_test(void){
  assert(!pending.active&&forks==1&&!armed_here&&arm_withdrawn()&&armed==marker_token()&&strstr(message,"safety marker not saved"));
  handle_request(CPU_OFF,7,0,0);completed(0,CPU_OK,0);poll_worker();
  assert(effective==0&&!armed&&arm_calls==2&&fx.stage[1].cas&&fx.stage[1].value==0&&fx.stage[1].expect==marker_token());
- /* F.5: a retry after BUSY with another stick in now never launches On on the old stick's marker */
+ /* a retry after BUSY with another stick in now never launches On on the old stick's marker */
  reset_fixture();optimize=1;automatic_pending=1;assert(!begin(CPU_QUERY,0,0,0,0));completed(0,CPU_OK,0);poll_worker();
  settle_marker(UB_STORE_SAVED);step(0,0);assert(pending.active&&pending.operation==CPU_ON&&armed_here);
  completed(-1,CPU_BUSY,0);poll_worker();assert(!pending.active&&busy_retry_at);
@@ -388,7 +388,7 @@ static void armed_test(void){
  /* not saved (no stick): skipped with the reason */
  reset_fixture();optimize=1;automatic_pending=1;assert(!begin(CPU_QUERY,0,0,0,0));completed(0,CPU_OK,0);poll_worker();
  settle_marker(UB_STORE_NOT_SAVED);step(0,0);assert(!pending.active&&forks==1&&arm_withdrawn()&&!armed&&strstr(message,"safety marker not saved"));
- /* the marker SAVED, but on a stick that is not in any more (G1, G3): no launch, and no
+ /* the marker SAVED, but on a stick that is not in any more: no launch, and no
   * clear staged onto the stick in now (it keeps its own marker); also with no stick at all */
  for(unsigned now_gen=6;now_gen!=~0u;now_gen=now_gen?0:~0u){
   reset_fixture();optimize=1;automatic_pending=1;assert(!begin(CPU_QUERY,0,0,0,0));completed(0,CPU_OK,0);poll_worker();
@@ -405,7 +405,7 @@ static void armed_test(void){
  handle_request(CPU_QUERY,5,0,0);assert(pending.active&&pending.operation==CPU_QUERY&&forks==2);
  settle_marker(UB_STORE_SAVED);step(0,0);
  assert(!armed_here&&pending.operation==CPU_QUERY&&forks==2&&strstr(message,"automatic On skipped"));
- /* F.6: the saved token stays on that stick as a breaker (no clear without a verified Off or On) */
+ /* the saved token stays on that stick as a breaker (no clear without a verified Off or On) */
  assert(arm_withdrawn()&&armed==marker_token());
  /* The fresh query finds it Off: the marker stays. */
  reset_fixture();armed=1;armed_here=1;effective=1;healthy_at=now_ms+CPU_HEALTHY_MS;

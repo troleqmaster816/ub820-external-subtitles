@@ -11,8 +11,8 @@
  *             (ub_st_tmp_time). Stock firmware (apl_meda_bdplay 1.82/1.85, identical .text):
  *             ub_esl_psr_sniff_format 0x2330c reads the first line of the first 0x800 bytes
  *             and calls it TMPlayer (type 4) for digits ":" digits ":" digits followed by
- *             ":" or "," (0x235b8, confirmed); its parser 0x2c9b0 / 0x2db7c (confirmed
- *             by decompilation) takes 1-2 hour digits, 2 minute and 2 second digits, then
+ *             ":" or "," (0x235b8, confirmed); its parser 0x2c9b0 / 0x2db7c (confirmed)
+ *             takes 1-2 hour digits, 2 minute and 2 second digits, then
  *             ":" text or ",1=" / ",2=" text. Helper also takes 1-2 digit minutes and
  *             seconds and "=" (TMPlayer+), and stays within those forms.
  * ub_st_sniff decides from the first UB_ST_SNIFF_BYTES of the file: the first line (blank

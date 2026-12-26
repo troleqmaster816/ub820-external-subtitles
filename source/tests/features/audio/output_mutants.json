@@ -1,0 +1,492 @@
+{
+ "title": "PCM where the outputs or the file need it",
+ "mutants": [
+  {
+   "name": "drop_bit17",
+   "what": "TrueHD goes to a sink that lists only its rates",
+   "job": "audio_test",
+   "cases": [
+    "sink_pcm"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "s->word >> 17 & 1 && ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "drop_bit15",
+   "what": "DD+ goes to a sink that lists only its rates",
+   "job": "audio_test",
+   "cases": [
+    "sink_pcm"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "s->word >> 15 & 1 && ",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "drop_rate96",
+   "what": "96 kHz TrueHD goes to a 48 kHz sink",
+   "job": "audio_test",
+   "cases": [
+    "sink_rate96"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "(fs == 4 ? 0x10u : 4u)",
+     "new": "(fs ? 0x14u : 4u)"
+    }
+   ]
+  },
+  {
+   "name": "ddp_pair_forced",
+   "what": "a DD+ pair with its AC-3 core is asked about",
+   "job": "flac_test",
+   "cases": [
+    "auto_not_asked"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "(c->coding==0x84 && c->structure.u.eac3[4]!=UB_DD_PAIR)",
+     "new": "c->coding==0x84"
+    }
+   ]
+  },
+  {
+   "name": "dolby_pcm_0x7397",
+   "what": "the player's own Dolby decoding is not used",
+   "job": "audio_test",
+   "cases": [
+    "dolby_pcm"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": " if (v) return 1;\n",
+     "new": " if (v < 0) return 1;\n"
+    }
+   ]
+  },
+  {
+   "name": "analog_forced",
+   "what": "Analogue Multi Channel gets Helper's PCM",
+   "job": "audio_test",
+   "cases": [
+    "sink_settings"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "if (v < 0 || v == 1) return 1;",
+     "new": "if (v < 0) return 1;"
+    }
+   ]
+  },
+  {
+   "name": "mixing_forced",
+   "what": "Helper's PCM replaces stock's own mix",
+   "job": "audio_test",
+   "cases": [
+    "sink_settings"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": " if (stock->mixes()) return 1;\n",
+     "new": " if (0 && stock->mixes()) return 1;\n"
+    }
+   ]
+  },
+  {
+   "name": "mixing_inverted",
+   "what": "stock's answer is read the wrong way round",
+   "job": "audio_test",
+   "cases": [
+    "stock_mixes"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "&& !ub_original_aud_unmixed()",
+     "new": "&& ub_original_aud_unmixed()"
+    }
+   ]
+  },
+  {
+   "name": "off_ignored",
+   "what": "HDMI audio off keeps the original",
+   "job": "audio_test",
+   "cases": [
+    "sink_settings"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": " if (v) return v < 0;\n",
+     "new": " if (v < 0) return 1;\n"
+    }
+   ]
+  },
+  {
+   "name": "none_keeps_original",
+   "what": "no sink keeps the original",
+   "job": "audio_test",
+   "cases": [
+    "sink_none"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": " return s->state != UB_SINK_NONE;\n",
+     "new": " return 1;\n"
+    }
+   ]
+  },
+  {
+   "name": "rpc_forces_pcm",
+   "what": "a query without an answer counts as no sink",
+   "job": "audio_test",
+   "cases": [
+    "sink_silent_rpc"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "(rc == SINK_UNPLUGGED || rc == SINK_NO_EDID)",
+     "new": "1"
+    }
+   ]
+  },
+  {
+   "name": "resync_forgets_sink",
+   "what": "a TV that re-synchronises loses its last answer",
+   "job": "audio_test",
+   "cases": [
+    "sink_resync"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": " && s->state != UB_SINK_VALID) s->state",
+     "new": ") s->state"
+    }
+   ]
+  },
+  {
+   "name": "sink_session_leak",
+   "what": "the query leaves its RPC session open",
+   "job": "audio_test",
+   "cases": [
+    "sink_original"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "  RPC_end(session);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sink_no_limit",
+   "what": "the query can wait for ever",
+   "job": "audio_test",
+   "cases": [
+    "sink_original"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_sink.c",
+     "old": "  rc = RPC_set_APIcall_timeout(0, SINK_WAIT_MS);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sink_asked_late",
+   "what": "the worker asks only when a file is picked",
+   "job": "audio_test",
+   "cases": [
+    "sink_first_pass"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": " if (!io->asked || events!=io->events) {",
+     "new": " if (events!=io->events) {"
+    }
+   ]
+  },
+  {
+   "name": "second_probe_no_reopen",
+   "what": "the second answer starts behind packet 0",
+   "job": "flac_test",
+   "cases": [
+    "auto_outputs"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "  av_packet_unref(d->pkt);\n  close_media(d);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "container_rerun_timing_break",
+   "what": "a place the original cannot start from is refused",
+   "job": "flac_test",
+   "cases": [
+    "thd_join"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": " if (!r->autopcm) {\n   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE;",
+     "new": " if (!r->autopcm) {\n   return UB_AUD_ADM_FORMAT;"
+    }
+   ]
+  },
+  {
+   "name": "memory_route_auto",
+   "what": "the memory takes Helper's PCM for the viewer's choice",
+   "job": "audio_memory_test",
+   "cases": [
+    "memory_route_auto"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "t->objects&UB_AI_AUTO_PCM ? 2 : t->route",
+     "new": "t->route"
+    }
+   ]
+  },
+  {
+   "name": "recall_strict_route",
+   "what": "a remembered original is refused where PCM has to play it",
+   "job": "flac_test",
+   "cases": [
+    "recall_auto_pcm"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "h->waiting.objects&UB_AI_AUTO_PCM ? 2 : h->waiting.route",
+     "new": "h->waiting.route"
+    }
+   ]
+  },
+  {
+   "name": "native_pick_ungranted",
+   "what": "a native pick gets no decoder",
+   "job": "audio_owner_test",
+   "cases": [
+    "wav_decoded_route"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " a->granted=1;   /* any pick",
+     "new": " a->granted=t->pcm || ub_ai_decode(t->path,t->length);   /* any pick"
+    }
+   ]
+  },
+  {
+   "name": "cuts_dropped_on_original",
+   "what": "the original drops the sync file's cuts",
+   "job": "bus_audio_test",
+   "cases": [
+    "sync_pcm_rule"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": " if (native && (e->v[4] || e->v[6]))",
+     "new": " if (native && ub_ai_rows(e) && (ub_ai_rows(e)>1 || ub_ai_at(e,0))) { e->v[8]=4; bad=1; }\n if (native && (e->v[4] || e->v[6]))"
+    }
+   ]
+  },
+  {
+   "name": "cuts_keep_original",
+   "what": "a sync file with cuts does not ask for PCM",
+   "job": "flac_test",
+   "cases": [
+    "cuts_play_pcm"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "ub_ai_sync_pcm(&io->run.edit) ? UB_AI_AUTO_PCM|UB_AI_AUTO_FILE : 0",
+     "new": "0"
+    }
+   ]
+  },
+  {
+   "name": "unknown_rate_forces_pcm",
+   "what": "an unknown disc rate makes a fixed offset need PCM",
+   "job": "bus_audio_test",
+   "cases": [
+    "sync_pcm_rule"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": "e->map[0] && e->v[9] && e->map[0]!=e->v[9]",
+     "new": "e->map[0] && e->map[0]!=e->v[9]"
+    }
+   ]
+  },
+  {
+   "name": "wav_cuts_native",
+   "what": "a WAV loses its sync file's cuts",
+   "job": "audio_memory_test",
+   "cases": [
+    "wav_cuts_play"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "a->wave && (a->wav_decoded || ub_ai_sync_pcm(e))",
+     "new": "a->wave && (a->wav_decoded || (0 && ub_ai_sync_pcm(e)))"
+    }
+   ]
+  },
+  {
+   "name": "stale_list_after_disc",
+   "what": "the old track list stays while the disc plays",
+   "job": "audio_memory_test",
+   "cases": [
+    "stale_list_after_disc"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "  else if (m.state.actual==UB_AI_DISC && !m.state.pending) t->tracks.n=0;\n",
+     "new": ""
+    },
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->route=t->objects=t->tracks.n=0;",
+     "new": "t->route=t->objects=0;"
+    }
+   ]
+  },
+  {"name": "wire_auto_refused", "what": "the codec refuses the two bits of automatic PCM", "job": "bus_audio_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "j==10 && v<=127", "new": "j==10 && v<=15"}]},
+  {
+   "name": "page_pick_pcm_from_auto",
+   "what": "PCM cannot be chosen while PCM (auto) plays",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_pick_pcm_from_auto",
+    "page_auto"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "EA.items=2;k=c->pcm;",
+     "new": "EA.items=2;k=ea_pcm_out(c);"
+    },
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "  if(choice==c.pcm && (choice || !ub_ai_auto_place(&AUD)))return;\n",
+     "new": "  if(choice==(unsigned)ea_pcm_out(&c))return;\n"
+    }
+   ]
+  },
+  {
+   "name": "page_sync_stores_pcm",
+   "what": "a Sync edit makes PCM the choice",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_sync_keeps_auto"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "level && ea_sink(&c),EA.bar",
+     "new": "ea_card(&c) && ea_sink(&c),EA.bar"
+    }
+   ]
+  },
+  {
+   "name": "auto_to_pcm_silent",
+   "what": "PCM becomes the choice without a word",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_auto_to_pcm_says"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "EA.fixed=EA.sent;EA.fixed.rev++;",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "page_level_keeps_original",
+   "what": "a level is sent for the original",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_auto_to_pcm_says"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "level && ea_sink(&c),EA.bar",
+     "new": "0,EA.bar"
+    }
+   ]
+  },
+  {
+   "name": "page_original_keeps_level",
+   "what": "the original is asked for with PCM's settings",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_pick_pcm_from_auto"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "  if(!choice){v[4]=v[6]=0;if(v[5]!=4)v[5]=0;}",
+     "new": "  if(0){}"
+    }
+   ]
+  },
+  {
+   "name": "page_ignore_stores_pcm",
+   "what": "Ignore and Same make PCM the choice",
+   "job": "audio_ui_test",
+   "cases": [
+    "page_ignore_keeps_auto"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_sink(&c) && !(EA.list_row==R_SPEED && v[5]==4) && !(EA.list_row==R_MAP && v[8])",
+     "new": "ea_sink(&c)"
+    }
+   ]
+  },
+  {"name": "unqualified_unit_refused", "what": "a container whose first unit has no original form is refused", "job": "flac_test", "cases": ["container_unqualified_pcm"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  if (!why) r->autopcm=(uint8_t)auto_pcm(io);\n", "new": "  if (why) return why;\n  r->autopcm=(uint8_t)auto_pcm(io);\n"}]},
+  {"name": "original_drops_cuts", "what": "Output set to Original by hand drops the sync file's cuts", "job": "audio_memory_test", "cases": ["cuts_original_by_hand"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "   memcpy(m.edit.map,t->edit.map,sizeof m.edit.map);\n", "new": "   memcpy(m.edit.map,t->edit.map,sizeof m.edit.map);\n   if (!m.pcm) m.edit.map[1]=0;\n"}]},
+  {"name": "cuts_said_as_place", "what": "the page blames the place in the film for a sync file's cuts", "job": "audio_ui_test", "cases": ["page_cuts_text"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " return ub_ai_sync_pcm(&AUD.edit)?", "new": " return !AUD.h.load?"}]},
+  {"name": "original_again_unchanged", "what": "engage takes Original chosen again for no change", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " || (!m.pcm && ub_ai_auto_place(t))) {", "new": ") {"}]},
+  {"name": "original_again_for_cuts", "what": "Original chosen again restarts a track its sync file keeps in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": " && (t->objects&UB_AI_AUTO_FILE) && !ub_ai_sync_pcm(&t->edit);", "new": " && (t->objects&UB_AI_AUTO_FILE);"}]},
+  {"name": "original_again_for_outputs", "what": "Original chosen again restarts a track the outputs keep in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": "return !t->pcm && (t->objects&UB_AI_AUTO_FILE)", "new": "return !t->pcm && (t->objects&UB_AI_AUTO_PCM)"}]},
+  {"name": "page_original_again_silent", "what": "the page sends nothing for Original chosen again", "job": "audio_ui_test", "cases": ["page_original_again"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(choice==c.pcm && (choice || !ub_ai_auto_place(&AUD)))return;", "new": "if(choice==c.pcm)return;"}]},
+  {"name": "page_original_again_always", "what": "the page asks again although the sync file needs PCM", "job": "audio_ui_test", "cases": ["page_original_again"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(choice==c.pcm && (choice || !ub_ai_auto_place(&AUD)))return;", "new": "if(choice==c.pcm && choice)return;"}]},
+  {"name": "named_track_stays_pcm", "what": "a track asked for again never tries the original", "job": "flac_test", "cases": ["original_before_break"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  if (!why && !r->autopcm) {", "new": "  if (!why && !r->autopcm && !io->run.token) {"}]},
+  {"name": "place_said_as_outputs", "what": "PCM behind the break is said to come from the outputs", "job": "flac_test", "cases": ["original_before_break"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE;\n   ub_log_line(\"bdv\",\"audio original refused", "new": "   r->autopcm=UB_AI_AUTO_PCM;\n   ub_log_line(\"bdv\",\"audio original refused"}]}
+ ]
+}

@@ -1,0 +1,36 @@
+{
+ "mutants": [
+  {
+   "name": "title_tap_not_called",
+   "what": "Skip the call that passes the title clock to the diagnostic tap",
+   "job": "audio_test",
+   "cases": [
+    "host_idle_log",
+    "host_stall"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " ub_bdv_title_tap(at,v.clock45,v.clock_seq,v.clock_valid,v.play);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "title_tap_swapped",
+   "what": "The tap gets the record count as the clock word",
+   "job": "audio_test",
+   "cases": [
+    "host_idle_log",
+    "host_stall"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " ub_bdv_title_tap(at,v.clock45,v.clock_seq,v.clock_valid,v.play);",
+     "new": " ub_bdv_title_tap(at,v.clock_seq,v.clock45,v.clock_valid,v.play);"
+    }
+   ]
+  }
+ ]
+}

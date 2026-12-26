@@ -1,0 +1,269 @@
+{
+ "title": "Wait for playback before binding or selecting and restart the deadline on the first start call after deferral",
+ "mutants": [
+  {
+   "name": "old_89673071",
+   "what": "Bind and select during pause, check pause only for a bound origin and keep the original deadline",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_run4_replay",
+    "resume_bdj_bound_then_paused"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": " return c->life.binding ? progress_ok(c,now) : c->view.play;",
+     "new": " return !c->life.binding || progress_ok(c,now);"
+    },
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": "if (a->stage == AC_POSITION && c->view.idle && c->view.play && outgoing(c) && c->link == AC_CONNECTED) {",
+     "new": "if (a->stage == AC_POSITION && c->view.idle && outgoing(c) && c->link == AC_CONNECTED) {"
+    },
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "     a->stock->pce_state() != 6 || (g->from.binding && g->from.gate != ub_bdv_apts_gate())) return 0;",
+     "new": "     (g->from.binding && (g->from.gate != ub_bdv_apts_gate() || a->stock->pce_state() != 6))) return 0;"
+    },
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "   if (own && !a->att.called && a->att.deferred) a->att.ret_at = a->att.at = now(a);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "select_in_pause",
+   "what": "Authorize a select from an unbound origin while stock is paused",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_bound_then_paused"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": " return c->life.binding ? progress_ok(c,now) : c->view.play;",
+     "new": " return c->life.binding ? progress_ok(c,now) : 1;"
+    }
+   ]
+  },
+  {
+   "name": "bind_in_pause",
+   "what": "Bind a reserve while stock is paused",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_run4_replay",
+    "resume_bdj_paused_clock"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_ctl.c",
+     "old": "if (a->stage == AC_POSITION && c->view.idle && c->view.play && outgoing(c) && c->link == AC_CONNECTED) {",
+     "new": "if (a->stage == AC_POSITION && c->view.idle && outgoing(c) && c->link == AC_CONNECTED) {"
+    }
+   ]
+  },
+  {
+   "name": "claim_paused_unbound",
+   "what": "The gate's claim checks stock's play state only for a bound origin",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_paused_at_claim"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "     a->stock->pce_state() != 6 || (g->from.binding && g->from.gate != ub_bdv_apts_gate())) return 0;",
+     "new": "     (g->from.binding && (g->from.gate != ub_bdv_apts_gate() || a->stock->pce_state() != 6))) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "deadline_not_reanchored",
+   "what": "The first start call after a deferral does not restart the deadline",
+   "job": "audio_test",
+   "cases": [
+    "aud_deadline_after_deferral"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "   if (own && !a->att.called && a->att.deferred) a->att.ret_at = a->att.at = now(a);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "deferral_unseen_relaxed",
+   "what": "Ignore a deferral seen in the relaxed AVL read",
+   "job": "audio_test",
+   "cases": [
+    "aud_deadline_after_deferral"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "   t->deferred |= rx != UB_BDV_AVL_UNKNOWN;",
+     "new": "   (void)rx;"
+    }
+   ]
+  },
+  {
+   "name": "deferral_unseen_snapshot",
+   "what": "Ignore a deferral seen in the AVL snapshot",
+   "job": "audio_test",
+   "cases": [
+    "aud_deadline_after_deferral"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "    t->deferred |= st != UB_BDV_AVL_UNKNOWN;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "deferral_on_unknown",
+   "what": "An AVL state stock did not give counts as a deferral",
+   "job": "audio_test",
+   "cases": [
+    "aud_deadline_unknown_no_deferral"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "   t->deferred |= rx != UB_BDV_AVL_UNKNOWN;",
+     "new": "   t->deferred |= 1;"
+    }
+   ]
+  },
+  {
+   "name": "rearm_any_start",
+   "what": "Every first start call restarts the deadline, deferral or not",
+   "job": "audio_test",
+   "cases": [
+    "aud_deadline_not_reopened",
+    "aud_deadline_unknown_no_deferral"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "if (own && !a->att.called && a->att.deferred) a->att.ret_at",
+     "new": "if (own && !a->att.called) a->att.ret_at"
+    }
+   ]
+  },
+  {
+   "name": "disc_start_is_departure",
+   "what": "Take any disc START for the viewer's departure (no mark): the disc program's change ends the load's external audio",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_program_held_after_a"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "  if (!h->external && v->last <= c->load.discs &&\n      __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) == ((uint64_t)c->load.mm<<32 | v->last)) {",
+     "new": "  if (v->last <= c->load.discs) {"
+    }
+   ]
+  },
+  {
+   "name": "select_line_missing",
+   "what": "No record of a Helper select that reached stock",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_run4_replay"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " ub_log_line(\"bdv\",\"audio select stream=%u attempt=%u from=%u binding=%u play=%u\",e->stream,e->attempt,g->from.stream,\n             g->from.binding,c->view.play);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "select_line_on_refusal",
+   "what": "The select line is written for a select that never reached stock",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_paused_at_claim"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " ub_log_line(\"bdv\",\"audio select stream=%u attempt=%u from=%u binding=%u play=%u\",e->stream,e->attempt,g->from.stream,\n             g->from.binding,c->view.play);\n",
+     "new": ""
+    },
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": " int result = ok ? ub_aud_select(a,h->native_attempt) : UB_AUD_SEL_ENDED;\n",
+     "new": " int result = ok ? ub_aud_select(a,h->native_attempt) : UB_AUD_SEL_ENDED;\n ub_log_line(\"bdv\",\"audio select stream=%u attempt=%u from=%u binding=%u play=%u\",e->stream,e->attempt,g->from.stream,\n             g->from.binding,c->view.play);\n"
+    }
+   ]
+  },
+  {
+   "name": "select_line_origin",
+   "what": "The select line names the destination as the origin",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_program_held_in_pause"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "e->attempt,g->from.stream,\n             g->from.binding,c->view.play",
+     "new": "e->attempt,e->stream,\n             g->from.binding,c->view.play"
+    }
+   ]
+  },
+  {
+   "name": "native_line_missing",
+   "what": "No record of the judge's own outcome of a Helper select",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_run4_replay",
+    "resume_bdj_program_during_switch"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "  ub_log_line(\"bdv\",\"audio native attempt=%u outcome=%u reason=%u announced=%u\",c->a.id,native.outcome,native.reason,v.announced);\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "native_outcome_folded",
+   "what": "The judge's line folds MOVED into a refusal",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_program_during_switch"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "c->a.id,native.outcome,native.reason,v.announced",
+     "new": "c->a.id,native.outcome == UB_AUD_SETTLE_OK ? 1u : 2u,native.reason,v.announced"
+    }
+   ]
+  },
+  {
+   "name": "select_line_play",
+   "what": "The select line does not state stock's play state Helper read",
+   "job": "flac_test",
+   "cases": [
+    "resume_bdj_run4_replay"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": "g->from.binding,c->view.play);",
+     "new": "g->from.binding,0u);"
+    }
+   ]
+  }
+ ]
+}

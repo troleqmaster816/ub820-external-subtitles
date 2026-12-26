@@ -6,9 +6,6 @@
  *
  *   - mem_read / mem_write_u32: bdplay's ENABLE_BD_SRT_TEXT cache (VA 0x43504)
  *     and its "ESL loaded" flag (0x434e8) through /proc/<pid>/mem;
- *   - PLAY_DAT: the 8-byte play-data record /tmp/apl_play3dlib_play_dat.dat, only
- *     read here (the native menu's choices, picker_prefs.h); its one Helper writer
- *     is bdplay's controller (hosts/bdplay/playdat.c);
  *   - evt_start / evt_reap and evt_load_argv: the vendor event 0xb233 posted
  *     with the stock /usr/dtvrec/bin/evtSend; bdplay then starts the SRT worker
  *     (0x18b84 checks the gate and the media type).
@@ -39,7 +36,6 @@
 
 #define GATE_ADDR   0x43504UL   /* 0x43504: ENABLE_BD_SRT_TEXT cache */
 #define LOADED_ADDR 0x434e8UL   /* 0x434e8: ESL loaded */
-#define PLAY_DAT    "/tmp/apl_play3dlib_play_dat.dat"
 
 static int mem_read(int pid, unsigned long addr, void *buf, size_t len) {
     char path[32];

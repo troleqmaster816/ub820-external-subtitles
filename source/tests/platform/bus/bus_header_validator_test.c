@@ -1,7 +1,7 @@
-/* The frozen bus headers' validators (wire.h, tests W9/W11): frame checks of every
- * kind and answer disposition, an unaligned decode, the HELLO and HELLO_ACK body rules. The cases
- * are the contract's own (bus-header-proposal/check/validator.c); only the result line is the
- * suite's. Built by tests/run_tests.py on the host (sanitizers) and for ARM under qemu-arm. */
+/* Check the frame validators in platform/bus/wire.h for each frame kind
+ * and answer disposition. Cover unaligned decoding and the rules for
+ * HELLO and HELLO_ACK bodies. tests/run_tests.py builds this on the host
+ * with sanitizers and for ARM under qemu-arm. */
 #include "platform/bus/wire.h"
 #include "platform/bus/bus.h"
 #include "platform/bus/keys.h"

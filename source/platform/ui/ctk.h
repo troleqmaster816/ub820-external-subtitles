@@ -27,8 +27,6 @@ extern void gtk_fixed_move(Widget,Widget,int,int);
 extern Widget CTK_vscrollbar_new(void *);
 extern void *gtk_adjustment_new(float,float,float,float,float,float);
 extern void gtk_adjustment_set_value(void *,float);
-extern GType gtk_range_get_type(void);
-extern void gtk_range_set_adjustment(Widget,void *);
 extern GType CTK_window_get_type(void),CTK_fixed_get_type(void),CTK_button_get_type(void),CTK_imagebutton_get_type(void);
 extern GType gtk_container_get_type(void),gtk_fixed_get_type(void),gtk_label_get_type(void);
 extern Widget gtk_type_check_object_cast(Widget,GType);

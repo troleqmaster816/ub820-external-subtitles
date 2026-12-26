@@ -4,7 +4,7 @@
  *
  *   R*  the reducer, one row per (op, bus state, result) of the evidence table: what ends the record, what keeps it,
  *       what bdplay is known to hold (conf: an OK previews first when not), what is logged, what an OK is answered
- *   N*  one test per transition the explorer's counterexamples name: a link that drops and resumes, a STATUS that does
+ *   N*  transition cases: a link that drops and resumes, a STATUS that does
  *       not decode, the LINE's receipts, COMMIT without STATUS, the admitted value, the CANCEL exception and its cap,
  *       a link refused, a scoped end, BEGIN held, teardown during each op, a local send refusal, STATUS never ending
  *       the record, a new engine; and the link's STATUS counter and its one log line per engine
@@ -49,11 +49,13 @@ Widget CTK_text_button_new(const char *text){return 0;}
 Widget CTK_pixmap_new(int kind,const char *path){return 0;} TYPE(CTK_pixmap_get_type) VOID(CTK_pixmap_set,(Widget w,const char *path))
 Widget CTK_vscrollbar_new(void *adjustment){return 0;} void *gtk_adjustment_new(float v,float lo,float hi,float step,float page,float size){return 0;}
 void gtk_adjustment_set_value(void *adjustment,float v){(void)adjustment;(void)v;}
-TYPE(gtk_range_get_type) VOID(gtk_range_set_adjustment,(Widget w,void *adjustment)) VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
+VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
 TYPE(gtk_misc_get_type) VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
 unsigned int g_timeout_add(unsigned int interval,int (*fn)(void *),void *arg){return 1;}
 unsigned int gtk_signal_connect(Widget w,const char *name,void (*fn)(Widget,void *),void *arg){return 1;}
 #pragma GCC diagnostic pop
+#include "tests/platform/ui/vscroll_fake.h"   /* the indicator's range and signal calls (no bar is made here) */
+#include "tests/hosts/dispsrv/dark_fake.h"   /* the dark apply's GTK calls (no option set here) */
 
 /* the RAM log's lines this process wrote (platform/log/line.c's seam between its open and its write) */
 extern void (*ub_log_test_stall)(const char *bytes,size_t len);

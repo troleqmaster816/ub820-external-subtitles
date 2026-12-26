@@ -8,11 +8,18 @@
   "delivery": "premain",
   "hooks": [
     {
+      "target": "0x9a188",
+      "replacement": "ub_hook_settings_start",
+      "original_pointer": "ub_original_settings_start",
+      "prototype": "void fn(void)",
+      "note": "Called once after the stock sheet is registered and before the first screen."
+    },
+    {
       "target": "0x96900",
       "replacement": "ub_hook_render",
       "original_pointer": "ub_original_render",
       "prototype": "void fn(int *view,void *a,void *b,void *c)",
-      "note": "Main-view renderer labels the row prepared by the record builder. A late-install fallback creates a missing button with the native factory; it publishes a new row only after success."
+      "note": "Main-view renderer labels the row prepared by the record builder. The native factory restores a missing button before the row is published."
     },
     {
       "target": "0x9a9dc",
@@ -105,6 +112,7 @@
       "firmware": "1.85",
       "sha256": "62d6933a4e577c4be3466f75d08ee1d1a6ce2b6d687a11112cb11c85cc052741",
       "hooks": {
+        "ub_hook_settings_start": "0x9a1c0",
         "ub_hook_render": "0x96938",
         "ub_hook_entry_table": "0x9aa28",
         "ub_hook_build_record": "0xd7c20",
@@ -126,5 +134,5 @@
     }
   ],
   "external_imports": "Resolve libc, CTK/GTK and g_timeout_add exports through target module dynamic symbols.",
-  "lifecycle": "apl_setting runs only while Player Settings is open; apl_mgr's launcher hook starts it with the pre-main loader, which installs the payload before main on every run (no ptrace). The submenu is a CTK window over the right area; while it is open the active key table is the payload's, Return restores the tile's table and destroys the window. A stock one-second GTK callback performs idempotent repair of an already-built view (kept for a start without the loader) without remote UI calls, changing focus or showing a hidden parent window."
+  "lifecycle": "apl_setting runs only while Player Settings is open; apl_mgr's launcher hook starts it with the pre-main loader, which installs the payload before main on every run (no ptrace). The submenu is a CTK window over the right area; while it is open the active key table is the payload's, Return restores the tile's table and destroys the window. A stock one-second GTK callback performs idempotent repair of an already-built view without remote UI calls, changing focus or showing a hidden parent window."
 }

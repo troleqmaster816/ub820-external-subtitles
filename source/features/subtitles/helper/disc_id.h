@@ -14,4 +14,11 @@ int ub_disc_root(char *out,size_t size);
  * 0 and id, or -1 (no index.bdmv, an unreadable part, a file over 1 MiB or
  * more than 4096 entries in a directory). */
 int ub_disc_id(const char *root,char id[33]);
+/* The mounted DVD-Video: the same search for VIDEO_TS/VIDEO_TS.IFO. 1 and its path, or 0. */
+int ub_dvd_disc_root(char *out,size_t size);
+/* The DVD's identifier at root, in the same form: SHA-256 over its own tag, VIDEO_TS/VIDEO_TS.IFO's bytes and
+ * the sorted (name, type, size) list of VIDEO_TS (no title set or stream file is read). A different tag from
+ * ub_disc_id's, so a DVD's identifier never equals a Blu-ray's. 0 and id, or -1 (no VIDEO_TS.IFO, an unreadable
+ * part, a file over 1 MiB or more than 4096 entries). */
+int ub_dvd_disc_id(const char *root,char id[33]);
 #endif

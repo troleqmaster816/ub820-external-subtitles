@@ -10,7 +10,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define UB_PLAN_MAX_PARAMS 4u
 struct ub_plan_builder {
+ struct ub_binding pending[UB_PLAN_MAX_PARAMS];
+ unsigned pending_count;
  uint32_t flags,shield,generation;
  /* launch.cfg flags (bd_launch.h) this plan asks of the launcher; not part
   * of the plan file. A part's plan() requests them for its own payload
@@ -23,7 +26,7 @@ struct ub_plan_builder {
  struct {
   uint32_t kind; char name[UB_PLAN_MAX_NAME+1];
   const struct ub_payload *payload; const struct ub_payload_variant *variant;
-  const struct ub_binding *params; unsigned param_count;
+  struct ub_binding params[UB_PLAN_MAX_PARAMS]; unsigned param_count;
   const struct ub_patch_variant *patches; unsigned char choice[UB_PLAN_MAX_SITES]; unsigned module;
   unsigned guards; struct { char path[UB_PLAN_MAX_PATH+1]; struct ub_plan_identity id; unsigned char digest[32]; int has_digest; } guard[UB_PLAN_MAX_GUARDS];
  } unit[UB_PLAN_MAX_UNITS];
@@ -41,12 +44,19 @@ int ub_plan_add_payload(struct ub_plan_builder *b,const struct ub_payload *paylo
  * ub_plan_add_module, named as the variant's module; a variant without a
  * module needs 0 (the program), one with a module anything else. */
 int ub_plan_add_payload_in(struct ub_plan_builder *b,const struct ub_payload *payload,const struct ub_payload_variant *variant,const struct ub_binding *params,unsigned param_count,int module);
+/* Queue a 4-byte starting value for this part's payload. Symbols must be string
+ * literals. The unit copies the bindings before the next part runs. */
+int ub_plan_param(struct ub_plan_builder *b,const char *symbol,uint32_t value);
 /* From a part's plan(): launch.cfg flags for the payload it puts in. */
 static inline void ub_plan_request_launch(struct ub_plan_builder *b,uint32_t flags){b->launch_request|=flags;}
 /* A patch unit: choice[i] is the index of the replacement at site i (of
  * variant->sites); sites whose choice equals the expected bytes are kept and
  * cost nothing at load. Returns the unit index or -1. */
 int ub_plan_add_patch(struct ub_plan_builder *b,const char *name,const struct ub_patch_variant *variant,const unsigned char *choice);
+/* choice[i] = the index of the replacement named name at every site of variant (an array of
+ * UB_PLAN_MAX_SITES). 0, or -1 when variant is NULL, has no site or too many, or a site lacks
+ * that name: resolved before ub_plan_add_patch, so a module's plan never poisons the builder. */
+int ub_plan_patch_choices(const struct ub_patch_variant *variant,const char *name,unsigned char *choice);
 /* The same for sites in a library: module is its index from
  * ub_plan_add_module (the variant's module, measured by the caller). */
 int ub_plan_add_patch_in(struct ub_plan_builder *b,const char *name,const struct ub_patch_variant *variant,const unsigned char *choice,int module);

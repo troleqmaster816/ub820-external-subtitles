@@ -5,11 +5,11 @@
  * incompatible change. Functions return 0 or a negative UB_ST_E* code. An engine is
  * single-threaded: all calls on one engine come from one owner thread.
  *
- * Status: ABI 1 FROZEN. The layout of every
- * structure below and the order of the function table do not change any more; additions
- * go to the end of a structure (ABI 1.x) and are found through its size field: a caller
+ * ABI 1 fixes the offsets of existing structure fields and function table entries.
+ * Each ABI 1.x addition goes at the end of its structure. The size field tells
+ * callers which entries the loaded library supports. A caller
  * that needs an appended field checks size >= offsetof(struct, field) + sizeof(field),
- * also on the table (api->size). ABI 1.1 (checkpoint 6) appends the styled path's entries
+ * also on the table (api->size). ABI 1.1 appends the styled path's entries
  * and statistics; an ABI 1.0 caller sees the same behaviour except that styles Classic
  * does not draw are now drawn (styled) instead of refused with UB_ST_ENOTIMPL.
  */
@@ -126,7 +126,7 @@ struct ub_st_font_info {
 enum { UB_ST_ENC_UNSUPPORTED = 0, UB_ST_ENC_UTF8 = 1, UB_ST_ENC_UTF16LE, UB_ST_ENC_UTF16BE, UB_ST_ENC_CP1250, UB_ST_ENC_ISO8859_2,
        UB_ST_ENC_CP1252, UB_ST_ENC_CP1251, UB_ST_ENC_GB2312,
        /* ABI 1.4: detected and decoded too; CP1255 and CP1256 decode, but Hebrew and
-        * Arabic are laid out left to right until the engine has bidi */
+        * Arabic are laid out left to right without bidirectional layout */
        UB_ST_ENC_CP1253, UB_ST_ENC_CP1254, UB_ST_ENC_CP1257, UB_ST_ENC_ISO8859_5, UB_ST_ENC_ISO8859_7,
        UB_ST_ENC_ISO8859_9, UB_ST_ENC_ISO8859_13, UB_ST_ENC_ISO8859_15, UB_ST_ENC_KOI8R, UB_ST_ENC_CP1255,
        UB_ST_ENC_CP1256,
@@ -181,7 +181,7 @@ struct ub_st_parse_report {
 };
 /* ABI 1.6 subs_check: what of a file a style cannot show as written: characters no font of
  * the style draws (shown as its box; the first such code point), and Hebrew or Arabic
- * letters (laid out left to right: no bidi yet), each with the number of cues they are in. */
+ * letters (laid out left to right: no bidirectional layout), each with the number of cues they are in. */
 struct ub_st_subs_check { uint32_t size; uint32_t nofont, nofont_cues, first_nofont, rtl, rtl_cues; };
 
 /* ---- opaque handles ---- */
@@ -199,7 +199,7 @@ struct ub_st_stats { uint32_t size; uint32_t heap_used, heap_peak, cache_used, c
  * (a reloaded file gets a new one), so keys of different files never alias. */
 struct ub_st_frame_key { uint32_t size; uint32_t n; uint32_t cue[8]; uint32_t generation; };
 /* One cue as parsed: UTF-8 with the file's tags kept; number = SRT cue number (0 if
- * absent), order = position in the file. Shadow mode compares texts after decoding. */
+ * absent), order = position in the file. */
 struct ub_st_cue_view { uint32_t size; int64_t start90k, end90k; const char *utf8; uint32_t bytes; uint32_t number, order; };
 
 /* ---- ABI 1.1: styled rendering and the room's previews (appended, ABI 1 unchanged) ----
@@ -207,7 +207,7 @@ struct ub_st_cue_view { uint32_t size; int64_t start90k, end90k; const char *utf
  * canvas geometry, outline, shadow, box, spacing, wrap. A character the style's font
  * lacks comes from the font_set_fallbacks fonts; tabs and other blanks a font lacks are
  * spaces, zero-width and format characters take no room. On the screen, a cue the styled
- * path cannot make (no bundled font, a character no font has, the heap or cache limits) is
+ * path cannot make (no bundled font, a backend error, heap or cache limits) is
  * shown as Classic with the player's settings (stats.styled_fallbacks, each reason logged
  * once). Tags with text_rules.tags = styled: <i>, <b>, <font color>; <u> and <s> are
  * not drawn. Memory: a styled layout keeps 4 bytes per pixel of its region and needs about

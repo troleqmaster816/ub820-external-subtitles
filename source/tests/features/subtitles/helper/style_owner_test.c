@@ -1,5 +1,5 @@
-/* The subtitle look's owner in engage (features/subtitles/helper/style_owner.h;
- * 4.7, 6.5; tests S1, S2, S2c, S3, S5, S6, S7, S8), inside the real subtitles module on
+/* The subtitle look's owner in engage (features/subtitles/helper/style_owner.h).
+ * These cases exercise the real subtitles module on
  * subtitle_startup_test's fixture (engage's loop and the store faked by engage_fakes.h, the
  * documents' domains registered as start() registers them). The bus call is the test's own: what
  * the handler answers (DONE with its body, BUSY, a refusal); the room's blobs are real blobs of this
@@ -16,7 +16,7 @@
  *       base absent -> 0
  *   S6  three buffers: V1 saved, frozen into a flush, V2 and V3 saved meanwhile: compose writes V1,
  *       SAVED settles V1's generation, V3 stays dirty for the next flush, whose base stays V3's own (V2's publication):
- *       the stick's V1 is kept as before (4.7 O4: SAVED with a newer change pending promotes nothing)
+ *       the stick's V1 is kept as before (SAVED with a newer change pending promotes nothing)
  *   S7  a late view: replaces a clean document (expected_base the view's); ignored while unsaved
  *       or frozen
  *   S8  no look document: the topic's look ref all zero, look_hash 0
@@ -26,8 +26,8 @@
  *       generation once a slot is free; a present look whose first put fails is not known (no ref, not "no look")
  *   S10 a STYLE_SAVE's base and a lag: the stick's new look read but its blob due:
  *       a room save is BUSY before any effect; after the recovery, a draft based before it keeps the stick's bytes as
- *       .before (unknown base), one based on the recovered generation does not (S11 lag_busy: the BUSY)
- *   S11 the publication record (4.7 O1-O4): known_bump (a confirmed absence is a new generation),
+ *       .before (unknown base), one based on the recovered generation does not
+ *   S11 the publication record: known_bump (a confirmed absence is a new generation),
  *       view_bytes (a clean view: its bytes the base of a draft based on its publication), view_ignored (a view while
  *       dirty, an identical view: no generation), settle_clean_promotes, settle_pending_keeps, admit_range (in range,
  *       older, future, zero, the room's base of another epoch), yours_unknown, swap_bytes (another attachment's view) */
@@ -261,8 +261,8 @@ int main(void) {
   m = fx.dom[UB_STORE_D_STYLE_YOURS]->freeze(fx.dom[UB_STORE_D_STYLE_YOURS]->user);
   settle(UB_STORE_D_STYLE_YOURS, m, UB_STORE_SAVED, 1);
   view(UB_STORE_D_STYLE_YOURS, bad_utf8); assert(active_is(1, bad_utf8));
-  /* B4: a valid replacement of that unopenable document: the flush keeps the stick's
-   * bytes as before first (2); Your style's base is unknown anyway (4.7 O3); the look's case, whose base hashes as
+  /* A valid replacement of that unopenable document: the flush keeps the stick's
+   * bytes as before first (2); Your style's base is unknown anyway; the look's case, whose base hashes as
    * the stick's bytes, is S11's */
   c = save(UB_STYLE_W_YOURS, 0, Y1, 0, 0, style_generation, style_epoch); assert(c.kind == A_DONE && active_is(1, Y1));
   assert(style_docs[1].base == BASE_UNKNOWN);
@@ -405,7 +405,7 @@ int main(void) {
   view_at(UB_STORE_D_STYLE_LOOK, O, 2); g = style_generation; assert(active_is(0, O) && style_docs[0].pub_from == g);
   c = save(UB_STYLE_W_LOOK, R, 0, 0, 0, g, style_epoch); assert(c.kind == A_DONE && style_docs[0].base == BASE_HASH && sha_is(style_docs[0].base_sha, O));
   m = freeze(0); assert(compose(0, m, O, UB_STORE_SRC_TARGET, out, sizeof out) == 0); settle(UB_STORE_D_STYLE_LOOK, m, UB_STORE_SAVED, 2);
-  /* B4 for the look: an unopenable stick look read and published, a draft based on it (its base hashes as the stick's
+  /* For the look, an unopenable stick look read and published, a draft based on it (its base hashes as the stick's
    * bytes): still kept as before */
   { static const char bad[] = "[subtitle_style]\npreset = yellow\n\xff\xfe broken\n";
     view_at(UB_STORE_D_STYLE_LOOK, bad, 2); g = style_generation; assert(active_is(0, bad));

@@ -3,7 +3,7 @@
  * (lengths, NUL padding, ranges, reserved zero); what a path may name stays the consumer's (the controller's USB
  * path rules). Fields are only appended: a longer topic body is accepted, a shorter one is E_LENGTH.
  *
- * Mutation bodies (every one starts with the playback generation it targets, STATUS play_gen):
+ * Playback-scoped mutation bodies (each starts with the playback generation it targets, STATUS play_gen):
  *   ON, OFF, RELOAD   4 B   +0 u32 play_gen
  *   SET_TEXT_LEVEL    8 B   +0 u32 play_gen  +4 u32 level (0..255)
  *   SELECT         5..254   +0 u32 play_gen  +4 path bytes (1..250, no NUL)
@@ -19,6 +19,7 @@
  *     without: a page of the current catalogue: the bus's 12-byte page prefix (rev, next_cursor, count,
  *       item_bytes), then count items {u8 kind (1 file, 2 folder, 3 the parent folder), u8 len, path[len]}; a rev
  *       other than the current one answers E_CHANGED. The cursor is an item index.
+ *   LIST_AUDIO and LIST_FLAT_AUDIO use that grammar with file kind 4 and a positive LE u64 after its path.
  *   HINT (CTL)          0 B   the start-up hint the controller holds (bdplay_wire.h's 592 bytes), or NO_ENGINE.
  * Topics:
  *   STATUS     332 B   below (UB_SUB_ST_O_*)
@@ -67,7 +68,7 @@
 #define UB_SUB_CURRENT_LIMIT  255u      /* the playing file's path (the firmware's Open may name one past 250) */
 #define UB_SUB_ITEM_PARENT    3u        /* a page item's kind: the synthetic ".." row */
 
-/* STATUS (play_gen first: the generation every mutation names) */
+/* STATUS (play_gen first: the generation each playback-scoped mutation names) */
 #define UB_SUB_ST_O_GEN        0u
 #define UB_SUB_ST_O_FLAGS      4u
 #define UB_SUB_ST_O_STATE      8u    /* u8 subtitle_state, u8 display_intent, u8 edit_param, u8 edit_phase */
@@ -230,6 +231,11 @@ static inline unsigned ub_sub_item_put(uint8_t *o, unsigned room, const struct u
  if (!n || n > UB_PATH_LIMIT || room < 2u + n) return 0;
  o[0] = kind; o[1] = (uint8_t)n;
  for (unsigned i = 0; i < n; i++) o[2 + i] = (uint8_t)it->path[i];
+ if (it->kind==UB_KIND_AUDIO) {
+  if (!it->size || room<10u+n) return 0;
+  o[0]=UB_KIND_AUDIO; ub_bus_put32(o+2+n,(uint32_t)it->size); ub_bus_put32(o+6+n,(uint32_t)(it->size>>32));
+  return 10u+n;
+ }
  return 2u + n;
 }
 /* one page item from b (room bytes left); the bytes read, 0 malformed (a kind or length out of range, a NUL) */
@@ -237,8 +243,16 @@ static inline unsigned ub_sub_item_get(const uint8_t *b, unsigned room, struct u
  unsigned n, s;
  if (room < 2u) return 0;
  n = b[1];
- if (!b[0] || b[0] > UB_SUB_ITEM_PARENT || !n || n > UB_PATH_LIMIT || room < 2u + n || !ub_sub_bytes_ok(b + 2, n)) return 0;
+ if (!b[0] || !n || n > UB_PATH_LIMIT || room < 2u + n || !ub_sub_bytes_ok(b + 2, n)) return 0;
  it->kind = b[0] == UB_KIND_FILE ? UB_KIND_FILE : UB_KIND_DIR;
+ it->size=0;
+ if (b[0]==UB_KIND_AUDIO) {
+  if (room<10u+n) return 0;
+  it->size=ub_bus_get32(b+2+n) | ((uint64_t)ub_bus_get32(b+6+n)<<32);
+  if (!it->size) return 0;
+  it->kind=UB_KIND_AUDIO;
+ } else
+ if (b[0] > UB_SUB_ITEM_PARENT) return 0;
  for (unsigned i = 0; i < n; i++) it->path[i] = (char)b[2 + i];
  for (unsigned i = n; i < UB_PATH_BYTES; i++) it->path[i] = 0;
  for (unsigned i = 0; i < UB_NAME_BYTES; i++) it->name[i] = 0;
@@ -246,7 +260,7 @@ static inline unsigned ub_sub_item_get(const uint8_t *b, unsigned room, struct u
  s = n;
  while (s && it->path[s - 1u] != '/') s--;
  for (unsigned i = 0; s + i < n && i + 1u < UB_NAME_BYTES; i++) it->name[i] = it->path[s + i];
- return 2u + n;
+ return (it->kind==UB_KIND_AUDIO?10u:2u) + n;
 }
 
 /* ---- STATUS ---- */

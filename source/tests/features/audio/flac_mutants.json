@@ -1,0 +1,259 @@
+{
+ "mutants": [
+  {"name": "short_grid_history", "what": "Allow a seek to start less than one resampling period before the target", "job": "pcm_source", "cases": ["seek_grid"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "FFMAX3(d->hz,st->codecpar->seek_preroll,grid_period(d))", "new": "FFMAX(d->hz,st->codecpar->seek_preroll)"}]},
+  {"name": "resume_anth_no_lead", "what": "Break the shared TrueHD lead calculation for the anth sweep", "job": "flac_test", "cases": ["resume_anth"], "edits": [{"file": "hosts/bdv/audio.c", "old": "unsigned lead=climb ? top : au->lead;", "new": "unsigned lead=climb ? top : spa-1;"}]},
+  {"name": "resume_stereo_no_lead", "what": "Break the shared TrueHD lead calculation for the stereo sweep", "job": "flac_test", "cases": ["resume_stereo"], "edits": [{"file": "hosts/bdv/audio.c", "old": "unsigned lead=climb ? top : au->lead;", "new": "unsigned lead=climb ? top : spa-1;"}]},
+  {"name": "resume_spheres_no_lead", "what": "Break the shared TrueHD lead calculation for the spheres sweep", "job": "flac_test", "cases": ["resume_spheres"], "edits": [{"file": "hosts/bdv/audio.c", "old": "unsigned lead=climb ? top : au->lead;", "new": "unsigned lead=climb ? top : spa-1;"}]},
+  {"name":"miss_map_bytes","what":"Compare only the map header","job":"audio_owner_test","cases":["sync_map"],"edits":[{"file":"platform/supervisor/engage_bus.c","old":"memcmp(t->edit.map,m->edit.map,ub_ai_mapsize(&m->edit))","new":"memcmp(t->edit.map,m->edit.map,2)"}]},
+  {"name": "live_trim", "what": "Reverse the sign of a trim", "job": "pcm_source", "cases": ["trim_gain"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->shift+=trim; d->produced+=trim;", "new": "d->shift-=trim; d->produced-=trim;"}]},
+  {"name": "limiter_blind", "what": "Ignore the following five milliseconds", "job": "pcm_source", "cases": ["trim_gain"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "span=FFMIN(2*step,d->hi-d->ready)", "new": "span=n"}]},
+  {"name": "decimal_rate", "what": "Round film rate to 24 fps", "job": "pcm_source", "cases": ["two_hours"], "edits": [{"file": "platform/bus/audio.h", "old": "{1,1000,960}", "new": "{1,1001,960}"}]},
+  {"name": "quantise16", "what": "Drop eight bits of quiet samples before tempo", "job": "pcm_source", "cases": ["keep_pitch"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "block[j]=lrint(av_clipd(v,INT32_MIN,INT32_MAX));", "new": "block[j]=lrint(av_clipd(v,INT32_MIN,INT32_MAX)) & ~65535;"}]},
+  {"name": "mute_tempo", "what": "Clear stretched programme audio", "job": "pcm_source", "cases": ["programme"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "n=sonicReadFloatFromStream(tempo,data.samples,FFMIN(left,2048));", "new": "n=sonicReadFloatFromStream(tempo,data.samples,FFMIN(left,2048)); memset(data.samples,0,sizeof data.samples);"}]},
+  {"name": "repeat_insert", "what": "Replay the previous second at a growing offset", "job": "pcm_source", "cases": ["cuts"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "at?at+FFMAX(0,off-unit*ub_ai_offset(e,i-1)):0", "new": "at"}]},
+  {"name": "stale_options", "what": "Accept mismatched read options", "job": "pcm_source", "cases": ["exact_options"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "if (memcmp(b+16,d->options,24))", "new": "if (0 && memcmp(b+16,d->options,24))"}]},
+  {"name": "trailing_probe", "what": "Accept extra PROBE bytes", "job": "pcm_source", "cases": ["exact_options"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "n==62+8*s->bytes[61]", "new": "n>=62+8*s->bytes[61]"}]},
+  {"name": "mixed_rate", "what": "Use the first rate across mixed PlayItems", "job": "clip_test", "cases": ["playlist_rate"], "edits": [{"file": "features/audio/clip/mpls.c", "old": "else if (m->rate!=m->pi[k].rate) m->rate=0;", "new": "else if (m->rate!=m->pi[k].rate) m->rate=m->pi[0].rate;"}]},
+  {"name": "edit_over_native", "what": "Admit gain on an already playing native track", "job": "audio_owner_test", "cases": ["setting_disposition"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "ub_ai_adjust(&m.edit,t->route==2 && !m.pcm)", "new": "ub_ai_adjust(&m.edit,0)"}]},
+  {"name": "lose_held_child", "what": "Reap a playing decoder on a settings warning", "job": "audio_owner_test", "cases": ["flac_owner"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "t->state.reason==UB_AI_OK || t->state.reason==UB_AI_SETTING)", "new": "t->state.reason==UB_AI_OK)"}]},
+  {"name": "bad_map_applied", "what": "Treat invalid companion as absent", "job": "audio_owner_test", "cases": ["sync_map"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "    if (!t->edit.v[8]) {   /* the refused pick", "new": "    if (0 && !t->edit.v[8]) {   /* the refused pick"}]},
+  {"name": "overlap_insert", "what": "Accept an overlapping insert", "job": "audio_owner_test", "cases": ["sync_map"], "edits": [{"file": "platform/bus/audio.h", "old": "+1000+(gap>0?gap:0)", "new": "+1000+(gap>0?0:0)"}]},
+  {"name": "lost_native_trim", "what": "Omit the shift on direct native files", "job": "flac_test", "cases": ["native_setting"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": ": r->lane ? 0 : ub_ai_native_shift(&io->run.edit)", "new": ": 0"}]},
+  {"name": "lose_anchor", "what": "Drop a checked map at the handoff", "job": "flac_test", "cases": ["edited_reader"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "memcpy(b+36,w->edit.map,map);", "new": "memset(b+36,0,map);"}]},
+  {"name": "movie_pcm_lost", "what": "Forget explicit PCM when opening cinema in the child", "job": "flac_test", "cases": ["tempo_movie"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->force_pcm=b[27]&1;", "new": "d->force_pcm=0;"}]},
+  {"name": "erase_gap", "what": "Ignore a timestamp discontinuity between two FLAC packets", "job": "pcm_source", "cases": ["origins"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->produced+=av_rescale(at-d->next,d->out_rate,d->in_rate);", "new": "d->produced+=0;"}]},
+  {"name": "discard_after_read", "what": "Keep reading video packets alongside the selected audio track", "job": "pcm_source", "cases": ["movie"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "if (i!=(unsigned)d->track) d->fmt->streams[i]->discard=AVDISCARD_ALL;", "new": "if (i!=(unsigned)d->track && i!=(unsigned)d->video) d->fmt->streams[i]->discard=AVDISCARD_ALL;"}]},
+  {"name": "first_track_only", "what": "Always decode the first track", "job": "pcm_source", "cases": ["tracks"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->track=d->index[i];", "new": "d->track=d->index[0];"}]},
+  {"name": "drop_title_origin", "what": "Ignore the starting offset between audio and video", "job": "pcm_source", "cases": ["origins"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->shift=d->produced=av_rescale(d->audio90-d->video90,d->out_rate,90000LL*d->num);", "new": "d->shift=d->produced=0;"}]},
+  {"name": "ignore_edit_end", "what": "Ignore the end of the M4A edit", "job": "pcm_source", "cases": ["m4a"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "if (!d->mkv && !d->coded && st->duration>0) {", "new": "if (0 && !d->mkv && !d->coded && st->duration>0) {"}]},
+  {"name": "lost_choice", "what": "Discard the selected track token", "job": "flac_test", "cases": ["track_choice"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "io->run.token=t->token;", "new": "io->run.token=0;"}]},
+  {"name": "stale_choice", "what": "Fall back to the first track for an unknown token", "job": "audio_owner_test", "cases": ["flac_owner"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "if (i==t->tracks.n || !t->tracks.row[i][8] ||", "new": "if (i==t->tracks.n) i=0;\n    if (!t->tracks.row[i][8] ||"}]},
+  {"name": "narrow_report", "what": "Reduce the report size limit by one byte", "job": "bus_audio_private_test", "cases": ["registry"], "edits": [{"file": "platform/bus/ops.h", "old": "0, 88, 984,", "new": "0, 88, 983,"}]},
+  {"name": "check_per_input", "what": "Refill the cache even when the requested offset is already covered", "job": "flac_test", "cases": ["flac16"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (io->cache_of!=r || at<io->cache_at", "new": "if (1 || io->cache_of!=r || at<io->cache_at"}]},
+  {
+   "name": "flac16_drop_padding",
+   "what": "Set the lowest padding bit of each 16-bit FLAC sample",
+   "job": "flac_test",
+   "cases": [
+    "flac16"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "*o++=v; *o++=v>>8;",
+     "new": "*o++=v|1; *o++=v>>8;"
+    }
+   ]
+  },
+  {
+   "name": "flac24_drop_precision",
+   "what": "Clear the low byte of each 24-bit FLAC sample",
+   "job": "flac_arm",
+   "cases": [
+    "flac24"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "*o++=v; *o++=v>>8;",
+     "new": "*o++=0; *o++=v>>8;"
+    }
+   ]
+  },
+  {
+   "name": "allow_mismatched_limit",
+   "what": "Accept a mismatched hard resource limit",
+   "job": "flac_test",
+   "cases": [
+    "flac_confine"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " || r.rlim_max!=n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "ack_before_confinement",
+   "what": "Acknowledge startup even when confinement fails",
+   "job": "flac_test",
+   "cases": [
+    "flac_confine"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "if (!confine(atoi(argv[2]),atoi(argv[3]))) _exit(71);",
+     "new": "if (!confine(atoi(argv[2]),atoi(argv[3]))) { uint8_t b[40]; send(1,b,as_ack(b),MSG_NOSIGNAL); _exit(71); }"
+    }
+   ]
+  },
+  {
+   "name": "wrong_offset_accepted",
+   "what": "Accept a reply with the wrong offset",
+   "job": "flac_test",
+   "cases": [
+    "flac_return"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": " || as_u64(b+4)!=off",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "keep_cancelled_ticket",
+   "what": "Keep the cancelled request ticket",
+   "job": "flac_test",
+   "cases": [
+    "flac_revoke"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "io->want_ticket=0;",
+     "new": "io->want_ticket=ticket;"
+    }
+   ]
+  },
+  {
+   "name": "stale_decoder_birth",
+   "what": "Accept a decoder with a different process start time",
+   "job": "audio_owner_test",
+   "cases": [
+    "flac_owner"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "t->h.birth==ev->peer.birth",
+     "new": "ev->peer.birth!=0"
+    }
+   ]
+  },
+  {"name": "lose_child_during_seek", "what": "Drop the decoder during a seek", "job": "audio_owner_test", "cases": ["flac_owner"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "t->state.pending || (t->state.actual!=UB_AI_DISC &&", "new": "t->state.pending || (t->state.actual==UB_AI_EXTERNAL &&"}]},
+  {
+   "name": "wrong_handoff_build",
+   "what": "Accept any nonzero build ID at handoff",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "flac_handoff"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/server.c",
+     "old": "ub_bus_get32(body)==ub_bus_build_id()",
+     "new": "ub_bus_get32(body)!=0"
+    }
+   ]
+  },
+  {
+   "name": "cache_replays_first_byte",
+   "what": "Copy from the start of the cache regardless of the requested offset",
+   "job": "flac_test",
+   "cases": [
+    "flac16"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "memcpy(dst,io->cache+pos,part);",
+     "new": "memcpy(dst,io->cache,part);"
+    }
+   ]
+  },
+  {"name": "drop_back_center", "what": "Omit the back center contribution to one surround channel", "job": "pcm_source", "cases": ["layouts"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "matrix[4][i]=matrix[5][i]=0.7071067811865476", "new": "matrix[4][i]=0.7071067811865476"}]},
+  {"name": "lose_resample_phase", "what": "Skip resampling phase alignment", "job": "pcm_source", "cases": ["rates"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "skip=(step-d->next%step)%step;", "new": "skip=step>1?0:(step-d->next%step)%step;"}]},
+  {"name": "double_trim_opus", "what": "Trim the Opus lead twice", "job": "pcm_source", "cases": ["lossy"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->next=d->produced=0;", "new": "d->next=0; d->produced=d->codec->codec_id==AV_CODEC_ID_OPUS?312:0;"}]},
+  {"name": "ignore_he_rate", "what": "Force 96 kHz for AAC regardless of the decoded rate", "job": "pcm_source", "cases": ["aac"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "int rate=f->sample_rate<=48000?48000:", "new": "int rate=d->codec->codec_id==AV_CODEC_ID_AAC?96000:f->sample_rate<=48000?48000:"}]},
+  {"name": "history_dither", "what": "Seed Dolby noise only at decoder startup", "job": "pcm_source", "cases": ["cinema"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "\"cons_noisegen\",1,0", "new": "\"cons_noisegen\",0,0"}]},
+  {"name": "enable_dolby_drc", "what": "Enable Dolby dynamic range compression", "job": "pcm_source", "cases": ["cinema"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "\"drc_scale\",0,0)<0", "new": "\"drc_scale\",1,0)<0"}]},
+  {"name": "drop_alac_cookie", "what": "Discard the ALAC decoder configuration", "job": "pcm_source", "cases": ["alac"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->codec->thread_count=1;", "new": "d->codec->thread_count=1; if (p->codec_id==AV_CODEC_ID_ALAC) d->codec->extradata_size=0;"}]},
+  {"name": "miss_flac_seektable", "what": "Enable FLAC fast seek only after the header discarded its seek points", "job": "flac_test", "cases": ["pcm_wide"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " if (!strcmp(format->name,\"flac\")) d->fmt->flags|=AVFMT_FLAG_FAST_SEEK;\n", "new": ""}, {"file": "features/audio/decoder/decoder.c", "old": " if (avformat_open_input(&d->fmt,NULL,format,NULL)<0) return 0;", "new": " if (avformat_open_input(&d->fmt,NULL,format,NULL)<0) return 0;\n if (!strcmp(format->name,\"flac\")) d->fmt->flags|=AVFMT_FLAG_FAST_SEEK;"}]},
+  {"name": "lose_pcm_choice", "what": "Clear the selected PCM route", "job": "bus_audio_private_test", "cases": ["pcm_route"], "edits": [{"file": "platform/bus/audio.h", "old": "t->pcm=t->edit.v[7];", "new": "t->pcm=0;"}]},
+  {"name": "timeout_reports_ok", "what": "Report OK after admission times out", "job": "flac_test", "cases": ["admission_timeout"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "why == UB_AUD_ADM_STICK || why == UB_AUD_ADM_CHANGED ||", "new": "why == UB_AUD_ADM_CHANGED ||"}]},
+  {"name": "truncated_clean_exit", "what": "Exit successfully on a truncated request", "job": "flac_test", "cases": ["malformed_exit"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (n<=0) return 0;", "new": "  if (n<=0) return 1;"}]},
+  {"name": "seekidx_no_hint", "what": "Omit the frame index hint when warming a cold target", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "as_put(b+40,at); as_put(b+48,frame);", "new": "(void)a; (void)b;"}]},
+  {"name": "seekidx_no_wait", "what": "Warm a far raw target before the index reaches it", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " return !need || need<x->known ? 0 :", "new": " return 1 ? 0 :"}]},
+  {"name": "seekidx_clock_shift", "what": "Label the hinted frame one frame late", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->clock=d->hint_frame;", "new": "d->clock=d->hint_frame+1;"}]},
+  {"name": "seekidx_ignore_skip", "what": "Count LOAS frames before the first config as sound", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "(d->clock++-d->skip)*d->label", "new": "d->clock++*d->label"}]},
+  {"name": "seekidx_adts_length", "what": "Misread the ADTS frame length", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "unsigned len=(p[3]&3u)<<11|p[4]<<3|p[5]>>5;", "new": "unsigned len=(p[3]&3u)<<11|p[4]<<3;"}]},
+  {"name": "seekidx_mp2_padding", "what": "Ignore the Layer II padding slot", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "+(p[2]>>1&1);", "new": ";"}]},
+  {"name": "seekidx_loas_header", "what": "Leave the LOAS sync header out of the frame", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "3+((p[1]&31)<<8|p[2])", "new": "((p[1]&31)<<8|p[2])"}]},
+  {"name": "seekidx_id3_start", "what": "Start the index on an ID3v2 tag", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (size>=10 && !memcmp(h,\"ID3\",3))", "new": "if (0)"}]},
+  {"name": "tail_never", "what": "Fail the plan on any framing stop at the end", "job": "audio_test", "cases": ["tail_end", "dts_reader", "xg_reader"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (left>=UB_AUD_CARRY_MAX || !s->ord) bad=1; else end=1;", "new": "bad=1;"}]},
+  {"name": "tail_anywhere", "what": "End the file at any framing stop", "job": "audio_test", "cases": ["dts_reader"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (left>=UB_AUD_CARRY_MAX || !s->ord) bad=1; else end=1;", "new": "if (!s->ord) bad=1; else end=1;"}]},
+  {"name": "concealed_frame", "what": "Serve a damaged frame's own samples instead of silence", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "    av_samples_set_silence(f->extended_data,0,", "new": "    if (0) av_samples_set_silence(f->extended_data,0,"}]},
+  {"name": "seekcost_reopen", "what": "Reopen and decode from the start on every cold seek", "job": "pcm_source", "cases": ["seekcost"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "moved=av_seek_frame(d->fmt,cue,ts,AVSEEK_FLAG_BACKWARD)>=0;", "new": "moved=0;"}]},
+  {"name": "layout_lfe_position", "what": "Use a fixed three-way branch to locate lfeon", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/frame.c", "old": "51+2*((f->acmod&1) && f->acmod!=1)+2*!!(f->acmod&4)+2*(f->acmod==2)", "new": "f->acmod==1 ? 51 : f->acmod==7 ? 55 : 53"}]},
+  {"name": "layout_no_50", "what": "Refuse AC-3 3/2 without LFE", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/qual.c", "old": "0xc4b4u", "new": "0x84b4u"}]},
+  {"name": "layout_no_21", "what": "Refuse AC-3 2/0 with LFE", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/qual.c", "old": "0xc4b4u", "new": "0xc494u"}]},
+  {"name": "layout_no_31", "what": "Refuse AC-3 3/1", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/qual.c", "old": "0xc4b4u", "new": "0xc0b4u"}]},
+  {"name": "layout_21_as_stereo", "what": "Announce 2.1 as stereo", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/cbr.c", "old": "!dts && c->structure.u.ac3[3] ? 6 : ", "new": ""}]},
+  {"name": "layout_nf_by_acmod", "what": "Count full-bandwidth channels as acmod", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "features/audio/format/silence.c", "old": "nfchans[r->acmod & 7u]", "new": "(r->acmod==7 ? 5 : r->acmod)+0*nfchans[0]"}]},
+  {"name": "layout_open_dd50", "what": "Admit unqualified DD+ 5.0", "job": "cbr_test", "cases": ["dd_refusals"], "edits": [{"file": "features/audio/format/frame.c", "old": "(p[4]&15)!=15 && (p[4]&15)!=2", "new": "(p[4]&15)!=15 && (p[4]&15)!=14 && (p[4]&15)!=2"}, {"file": "features/audio/format/qual.c", "old": "0x8014u", "new": "0xc014u"}]},
+  {"name": "layout_open_22", "what": "Admit unqualified AC-3 2/2", "job": "cbr_test", "cases": ["dd_refusals"], "edits": [{"file": "features/audio/format/qual.c", "old": "0xc4b4u", "new": "0xd4b4u"}]},
+  {"name": "layout_no_xch_exss", "what": "Refuse an XCh core under an ExSS", "job": "flac_test", "cases": ["real_dts"], "edits": [{"file": "features/audio/format/frame.c", "old": "key.u.dts[4]>1 || key.u.dts[1]==8", "new": "key.u.dts[4] || key.u.dts[1]==8"}]},
+  {"name": "layout_xll_pair_only", "what": "Read the second XLL set as a pair", "job": "flac_test", "cases": ["real_dts"], "edits": [{"file": "features/audio/format/frame.c", "old": "unsigned ch=k ? h->channels-6 :", "new": "unsigned ch=k ? 2 :"}]},
+  {"name": "layout_xbr_one_set", "what": "Write one XBR set for 6.1 silence", "job": "flac_test", "cases": ["real_dts"], "edits": [{"file": "features/audio/format/silence.c", "old": "put(&w,2,kind==3);", "new": "put(&w,2,0);"}]},
+  {"name": "layout_xch_or_hra", "what": "Write XCh or HRA silence, not both", "job": "flac_test", "cases": ["real_dts"], "edits": [{"file": "features/audio/format/silence.c", "old": "  }\n  /* A 6.1 HRA core carries XCh above and XBR for both sets below. */\n  if (ref->coding==0x85 &&", "new": "  } else\n  if (ref->coding==0x85 &&"}]},
+  {"name": "layout_xbr_header_one", "what": "Accept only one XBR channel set", "job": "flac_test", "cases": ["real_dts"], "edits": [{"file": "features/audio/format/frame.c", "old": "two>1 || (two && n<10)) return -1;", "new": "two) return -1;"}]},
+  {"name": "start_lone_sync", "what": "Start at a lone sync word", "job": "audio_test", "cases": ["start_chain"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "while (k<3 && at<n", "new": "while (k<1 && at<n"}]},
+  {"name": "start_zero_unchecked", "what": "Keep byte 0 on one header alone", "job": "audio_test", "cases": ["start_chain"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (l && leads(input,p) && (l>=n || au_bytes(input,p+l,n-l))) return 0;", "new": "if (l) return 0;"}]},
+  {"name": "start_never", "what": "Probe coded files at byte 0 only", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "? 0 : chain_start(0,io->head,n);", "new": "? 0 : 0;"}]},
+  {"name": "start_raw_index_zero", "what": "Start the raw index at byte 0 or after ID3v2 only", "job": "flac_test", "cases": ["seek_index"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "return first<n ? first+chain_start(input,h+first,n-(uint32_t)first) : first;", "new": "return first<n ? first+0*input : first;"}]},
+  {"name": "exss_nine_channels", "what": "Admit MA assets above eight channels", "job": "cbr_test", "cases": ["xg_channels"], "edits": [{"file": "features/audio/format/frame.c", "old": "!((ch==7 || ch==8) && key.u.dts[3])", "new": "!(ch>=7 && key.u.dts[3])"}]},
+  {"name": "raw_child_byte_zero", "what": "Open a raw stream at byte 0 in the child", "job": "flac_test", "cases": ["seek_index", "raw_reader"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "d->fmt->skip_initial_bytes=d->start<d->size ? d->start : 0;", "new": "d->fmt->skip_initial_bytes=0;"}]},
+  {"name": "raw_start_not_sent", "what": "Leave the raw start out of the probe request", "job": "flac_test", "cases": ["seek_index", "raw_reader"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " io->lead=input ? (uint32_t)raw_start(input,io->head,io->run.size) : s;", "new": " io->lead=input ? 0 : s;"}]},
+  {"name": "start_on_dependent", "what": "Start a cut DD+ 7.1 stream at its dependent substream", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (k==3 && leads(input,p+s)) return s;", "new": "if (k==3) return s;"}]},
+  {"name": "start_search_containers", "what": "Run the raw start search over a container's bytes", "job": "flac_test", "cases": ["real_ac3"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "uint32_t s=own || coding==0x83", "new": "uint32_t s=coding==0x83"}]},
+  {"name": "thd_divide_first", "what": "Divide the TrueHD output timing by S without unwrapping its 16-bit count", "job": "flac_test", "cases": ["real_thd"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " int64_t N=D+65536*(num<0 ? -(int64_t)q : (int64_t)q);", "new": " int64_t N=D+0*(num<0 ? -(int64_t)q : (int64_t)q);"}]},
+  {"name": "thd_truncate_wrap", "what": "Truncate the TrueHD wrap count instead of rounding it", "job": "flac_test", "cases": ["real_thd"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " q+=2ull*rem>75ull*65536u;", "new": " q+=0;"}]},
+  {"name": "span_no_timestamp_check", "what": "Take a span's first AU ordinal without checking its timestamp", "job": "flac_test", "cases": ["real_ddp"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (!got || (g>=0 && T-g*ticks<=90 && g*ticks-T<=90)) {", "new": "if (!got || g>=0) {"}]},
+  {"name": "omit_d90", "what": "Serve a container plan without its title shift", "job": "flac_test", "cases": ["real_ddp"], "edits": [{"file": "hosts/bdv/audio.c", "old": " + (rd->plan ? UB_AUD_SHIFT(rd->plan) : 0);", "new": " + 0;"}]},
+  {"name": "end_without_shift", "what": "Report a shifted plan's end on its own clock", "job": "flac_test", "cases": ["real_ddp"], "edits": [{"file": "hosts/bdv/audio.h", "old": " return !p->end ? 0 : p->end+UB_AUD_SHIFT(p)>0 ? p->end+UB_AUD_SHIFT(p) : 1;", "new": " return p->end;"}]},
+  {"name": "early_end_unknown", "what": "Report a known end the shift puts before the start as unknown", "job": "flac_test", "cases": ["plan_end_shift"], "edits": [{"file": "hosts/bdv/audio.h", "old": " return !p->end ? 0 : p->end+UB_AUD_SHIFT(p)>0 ? p->end+UB_AUD_SHIFT(p) : 1;", "new": " return !p->end ? 0 : p->end+UB_AUD_SHIFT(p)>0 ? p->end+UB_AUD_SHIFT(p) : 0;"}]},
+  {"name": "child_thd_any_start", "what": "Start a cold TrueHD span on any packet", "job": "flac_test", "cases": ["real_thd"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "(thd && (d->pkt->size<8 ||", "new": "(0 && thd && (d->pkt->size<8 ||"}]},
+  {"name": "mka_without_pair", "what": "Pass an MKA through without the libavd pair", "job": "audio_owner_test", "cases": ["mka_receipts"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "native=k && k->cinema && !t->pcm;", "new": "native=0*(k && k->cinema && !t->pcm);"}]},
+  {"name": "thd_end_at_safe", "what": "End a TrueHD span at its last safe major at EOF too", "job": "flac_test", "cases": ["real_thd"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "v->to=thd && !end ? s->safe : s->ord;", "new": "v->to=thd ? s->safe : s->ord;"}]},
+  {"name": "thd_no_early_cut", "what": "Skip a file major 1-7 AUs after a silent major instead of ending the silent cycle early", "job": "flac_test", "cases": ["resume_crash"], "edits": [{"file": "hosts/bdv/audio.c", "old": "(((phase+k-1)&127)>=7 || k>=8)", "new": "((phase+k-1)&127)>=7"}]},
+  {"name": "thd_cut_seven", "what": "Put the early silent major 7 AUs before the file major", "job": "flac_test", "cases": ["resume_crash"], "edits": [{"file": "hosts/bdv/audio.c", "old": "if (((phase+k-1)&127)<7) cut=k-8;", "new": "if (((phase+k-1)&127)<7) cut=k-7;"}]},
+  {"name": "webm_without_pair", "what": "Pass a WebM through without the libavd pair", "job": "audio_owner_test", "cases": ["mka_receipts"], "edits": [{"file": "platform/bus/audio.h", "old": "{\"webm\",1,1,0,0,0}", "new": "{\"webm\",1,0,0,0,0}"}]},
+  {"name": "thd_delay_unfloored", "what": "Let TrueHD silence carry a decoder delay under one AU", "job": "flac_test", "cases": ["real_thd"], "edits": [{"file": "hosts/bdv/audio.c", "old": "   if (need<spa) need=spa;", "new": "   if (0) need=spa;"}]},
+  {"name": "pcm_from_byte0", "what": "Open the PCM child at byte 0 of an elementary coded file", "job": "flac_test", "cases": ["pcm_lead"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " io->lead=input ? (uint32_t)raw_start(input,io->head,io->run.size) : s;", "new": " io->lead=input ? (uint32_t)raw_start(input,io->head,io->run.size) : 0;"}]},
+  {"name": "pcm_lead_unaligned", "what": "Skip the first-frame search on the PCM path", "job": "flac_test", "cases": ["pcm_lead"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " uint32_t s=own || coding==0x83", "new": " uint32_t s=own || pcm || coding==0x83"}]},
+  {"name": "audio_index_ignored", "what": "Seek on the video cues even with the audio read near the target", "job": "flac_test", "cases": ["coded_cue", "cold_chase"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (!c || e->pos>=c->pos) cue=d->track;", "new": "  if (0 && (!c || e->pos>=c->pos)) cue=d->track;"}]},
+  {"name": "audio_index_far", "what": "Take an audio index entry at any distance", "job": "flac_test", "cases": ["cold_chase"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " if (e && ts-e->timestamp<=av_rescale_q(10,(AVRational){1,1},st->time_base)) {", "new": " if (e) {"}]},
+  {"name": "tracks_unreported", "what": "Keep a named track's list off the report until another change", "job": "flac_test", "cases": ["tracks_reported"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "\n   { a->host.waiting.tracks=io->tracks; a->host.dirty=1; }", "new": "\n   { a->host.waiting.tracks=io->tracks; }"}]},
+  {"name": "audio_index_further_back", "what": "Seek from the audio read even when a video cue lies nearer in the file", "job": "flac_test", "cases": ["cold_chase"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (!c || e->pos>=c->pos) cue=d->track;", "new": "  (void)c; cue=d->track;"}]},
+  {"name": "dts_probe_from_zero", "what": "Probe a raw stream from byte 0, its cut first frame included", "job": "flac_test", "cases": ["pcm_lead"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "av_probe_input_buffer2(d->io,&format,NULL,d->fmt,lead,0)", "new": "av_probe_input_buffer2(d->io,&format,NULL,d->fmt,0*lead,0)"}]},
+  {"name": "damaged_packet_fatal", "what": "End the child on a damaged packet", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (rc<0 && got && conceal(d,rc)) continue;", "new": "  if (0 && rc<0 && got && conceal(d,rc)) continue;"}]},
+  {"name": "lost_never_silence", "what": "Drop an untimed stream's damaged packets without their silence", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "   if (d->lost) { d->produced+=", "new": "   if (0 && d->lost) { d->produced+="}]},
+  {"name": "raw_gaps_unfilled", "what": "Fill timestamp gaps only in containers (a dropped raw FLAC frame or Ogg page shifts the rest)", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "   if (d->timed && d->origin!=AV_NOPTS_VALUE && !d->rebase", "new": "   if (d->container && d->origin!=AV_NOPTS_VALUE && !d->rebase"}]},
+  {"name": "read_failure_ends", "what": "Take a failed read as the end of the file", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " && d->io->error>=0 ? 0 : -1;", "new": " ? 0 : -1;"}]},
+  {"name": "damaged_tail_fatal", "what": "Fail on a container's damaged tail instead of ending there", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "(rc==AVERROR_EOF || rc==AVERROR_INVALIDDATA) &&", "new": "rc==AVERROR_EOF &&"}]},
+  {"name": "cut_flac_header_length", "what": "Use the raw FLAC header length as the end even for a cut file", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (!open_codec(d,p,tb) || next_frame(d)!=1 || !configure(d,d->frame)) return 0;\n", "new": "  if (!open_codec(d,p,tb) || next_frame(d)!=1 || !configure(d,d->frame)) return 0;\n  if (!d->container && id==1 && st->duration>0) d->frames=av_rescale_rnd(st->duration,d->out_rate,d->in_rate,AV_ROUND_UP);\n"}]},
+  {"name": "flac_resync_backward", "what": "Take a raw FLAC frame without a timestamp (after a resync) as going backwards", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "f->pts!=AV_NOPTS_VALUE && f->pts<d->next) return 0;", "new": "f->pts<d->next) return 0;"}]},
+  {"name": "lost_across_seek", "what": "Keep damaged-packet silence owed at the end across a seek", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " d->clock=-1; d->lost=0;", "new": " d->clock=-1;"}]},
+  {"name": "past_end_refused", "what": "Refuse a decoded pick past its known end (FORMAT) instead of ending it", "job": "flac_test", "cases": ["past_end"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (ok && l->end) {\n  struct ub_aud_plan", "new": " if (ok && l->end) {\n  if (move && (int64_t)at*450>=l->end) return 0;\n  struct ub_aud_plan"}]},
+  {"name": "coded_seek_on_video", "what": "Seek the native cinema route on the video cues whatever the demuxer has read", "job": "flac_test", "cases": ["coded_cue"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  int cue=seek_stream(d,av_rescale_q(at,(AVRational){1,90000},st->time_base)), thd=", "new": "  int cue=d->mkv && d->video>=0?d->video:d->track, thd="}]},
+  {"name": "w64_demuxer_absent", "what": "Build the child's FFmpeg without the Wave64 demuxer", "job": "pcm_source", "cases": ["wav_child"], "edits": [{"file": "third_party/ffmpeg/build.py", "old": "truehd,wav,w64,matroska", "new": "truehd,wav,matroska"}]},
+  {"name": "lpcm_route_unmarked", "what": "Leave a native LPCM plan without the PCM route bit", "job": "audio_test", "cases": ["aud_io_admit_read"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "r->cbr.kind==UB_AUD_F_LPCM ? UB_AI_PCM : 0;", "new": "r->cbr.kind==UB_AUD_F_LPCM ? 0 : 0;"}]},
+  {"name": "pcm_bit_refused", "what": "Refuse the PCM route bit on the wire", "job": "bus_audio_private_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "else if (j==10 && v<=127 && (v&(UB_AI_AUTO_PCM|UB_AI_AUTO_FILE))!=UB_AI_AUTO_FILE) t->objects=v;", "new": "else if (j==10 && v<=7) t->objects=v;"}]},
+  {"name": "pcm_route_asks", "what": "Ask Switch to PCM for a native route that plays PCM", "job": "audio_ui_test", "cases": ["pcm_route"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "static int ea_pcm_route(const struct card *c){return c->live && c->route==2 && (AUD.objects&UB_AI_PCM);}", "new": "static int ea_pcm_route(const struct card *c){return 0 && c->live && c->route==2 && (AUD.objects&UB_AI_PCM);}"}]},
+  {"name": "pcm_route_bar_native", "what": "Send a native PCM file's Level on its native route", "job": "audio_ui_test", "cases": ["pcm_route"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "ea_edit(v,AUD.pcm || (level && ea_pcm_route(&c)),", "new": "ea_edit(v,AUD.pcm,"}]},
+  {"name": "read_ahead_always", "what": "Read a window ahead on every miss, also after the demuxer skipped interleaved video", "job": "flac_test", "cases": ["read_ahead"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "ahead=at==l->next_at?r->e.size:end;", "new": "ahead=r->e.size;"}]},
+  {"name": "receive_damage_fatal", "what": "End the child on a damaged frame reported at receive (frames bundled in one packet)", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (rc!=AVERROR(EAGAIN)) { if (conceal(d,rc)) continue; return -1; }", "new": "  if (rc!=AVERROR(EAGAIN)) return -1;"}]},
+  {"name": "hint_lost_kept", "what": "Keep the silence owed for a packet the hinted seek skipped (counted twice)", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  d->lost=0;   /* a damaged packet skipped here", "new": "  (void)0;   /* a damaged packet skipped here"}]},
+  {"name": "damage_never_ends", "what": "Play damage without end as silence to the file's end", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (d->bad>=256) return 0;", "new": "  if (0) return 0;"}]},
+  {"name": "flagged_frames_uncounted", "what": "Leave frames the decoder marks damaged out of the damage count", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": "   d->bad=(f->flags&AV_FRAME_FLAG_CORRUPT) || f->decode_error_flags ? d->bad+1 : 0;", "new": "   d->bad=0;"}]},
+  {"name": "probe_conceals", "what": "Conceal a packet refused before the first sound (a damaged file passes the probe)", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " if (rc==AVERROR(ENOMEM) || !d->swr) return 0;", "new": " if (rc==AVERROR(ENOMEM)) return 0;"}]},
+  {"name": "sync_bar_through_decoder", "what": "Send a native PCM file's Sync value to the decoder", "job": "audio_ui_test", "cases": ["pcm_route"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "int level=EA.bar==BAR_LEVEL && ea_card(&c);", "new": "int level=ea_card(&c);"}]},
+  {"name": "known_end_child_fails", "what": "End the child on a request at or past an end it already knows", "job": "pcm_source", "cases": ["damaged"], "edits": [{"file": "features/audio/decoder/decoder.c", "old": " if (start>=0 && d->mapped && start>=d->mapped) {", "new": " if (0) {"}]},
+  {"name": "native_takes_decoder_list", "what": "Publish the decoder's track list for a native plan", "job": "flac_test", "cases": ["native_after_tracks"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  if (io->done_plan && io->done_plan->decoded && io->tracks.n)", "new": "  if (io->done_plan && io->tracks.n)"}]}
+ ]
+}

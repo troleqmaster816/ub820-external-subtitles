@@ -1,6 +1,6 @@
 /* The bus server (platform/bus/server.c): sessions, admission, deferred ops and receipts,
  * events, reports, identity and re-entrancy. Tests A1, A3-A6, S2-S10, SS1-SS6, M1-M14, D1-D13,
- * E1-E3, R1-R5, X1-X3 of the bus test plan, on the host with ASan, UBSan and the alignment
+ * E1-E3, R1-R5, X1-X3, on the host with ASan, UBSan and the alignment
  * sanitizer. Clients in this process are one incarnation, so they share one session; a test
  * that needs several incarnations forks them. */
 #include "tests/platform/bus/bus_fixture.h"
@@ -589,7 +589,7 @@ static void ss6(void) {
  srv_down();
 }
 
-/* ---- the dump's view of the sessions (and T-style checks of its text) ------------------ */
+/* ---- the dump's view of the sessions (and checks of the session count) ------------------ */
 static char dump_buf[8192];
 static unsigned seen_sessions(void) {
  /* a CTL-less count: the sessions array of the server's own dump text, through a query

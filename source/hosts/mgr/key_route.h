@@ -24,7 +24,7 @@
  * and HDMI-CEC presses replace each other's hold); the bypass state
  * (ctx+0x64 == 2) has priority over it; stock HDMI-CEC releases do not pass
  * through the filter at all. A CL0 read that fails its three tries (a
- * publication in progress) means no lease: rows 1-6 cannot match for that key.
+ * publication in progress) means no lease: rows 1-6 and 8 cannot match for that key.
  */
 #ifndef UB_KEY_ROUTE_H
 #define UB_KEY_ROUTE_H
@@ -54,7 +54,8 @@ enum ub_kr_row {
  UB_KR_ROW_MODAL   = 4,   /* a live modal lease */
  UB_KR_ROW_TAIL    = 5,   /* RED in a live tail */
  UB_KR_ROW_PAGE    = 6,   /* colour key on a live focused page */
- UB_KR_ROW_STOCK   = 7    /* anything else, and no stable lease */
+ UB_KR_ROW_STOCK   = 7,   /* anything else, and no stable lease */
+ UB_KR_ROW_ALT_DIGIT = 8   /* digit shortcut, before MODAL, same hold as rows 1 and 3 */
 };
 enum ub_kr_disp { UB_KR_PASS = 0, UB_KR_CONSUME = 1 };
 
@@ -105,14 +106,14 @@ static inline void ub_kr_route(const struct ub_kr_in *in, const struct ub_kr_hol
   }
   return;
  }
- if (k == UB_KR_NETFLIX && (pol & UB_KEY_NETFLIX_HELPER)) {
-  ub_kr_plan_init(p, UB_KR_ROW_NETFLIX, UB_KR_CONSUME);
-  if (in->press) { p->send = 1; p->flags = UB_KEY_F_PRESS | UB_KEY_F_OPENER; p->abort_if_failed = (uint32_t)modal; ub_kr_from_cl0(p, c); }
-  return;
- }
- if (k == UB_KR_NETFLIX && (pol & UB_KEY_NETFLIX_OFF)) { ub_kr_plan_init(p, UB_KR_ROW_NFX_OFF, UB_KR_CONSUME); return; }
- if (k == UB_KR_INTERNET && (pol & UB_KEY_INTERNET_SUBS) && (pol & UB_KEY_EXTSUB_ENABLED)) {
-  ub_kr_plan_init(p, UB_KR_ROW_INTERNET, UB_KR_CONSUME);
+ uint32_t opener = 0;
+ if (k == UB_KR_NETFLIX && (pol & UB_KEY_NETFLIX_HELPER)) opener = UB_KR_ROW_NETFLIX;
+ else if (k == UB_KR_NETFLIX && (pol & UB_KEY_NETFLIX_OFF)) { ub_kr_plan_init(p, UB_KR_ROW_NFX_OFF, UB_KR_CONSUME); return; }
+ else if (k == UB_KR_INTERNET && (pol & UB_KEY_INTERNET_SUBS) && (pol & UB_KEY_EXTSUB_ENABLED)) opener = UB_KR_ROW_INTERNET;
+ else if ((pol & UB_KEY_ALT_DIGITS) && (k == UB_KEY_DIGIT_9 || (k == UB_KEY_DIGIT_0 && (pol & UB_KEY_EXTSUB_ENABLED))))
+  opener = UB_KR_ROW_ALT_DIGIT;
+ if (opener) {
+  ub_kr_plan_init(p, opener, UB_KR_CONSUME);
   if (in->press) { p->send = 1; p->flags = UB_KEY_F_PRESS | UB_KEY_F_OPENER; p->abort_if_failed = (uint32_t)modal; ub_kr_from_cl0(p, c); }
   return;
  }

@@ -1,0 +1,65 @@
+{
+ "title": "Remember Ignore for an unchanged audio file and .sync companion",
+ "mutants": [
+  {
+   "name": "ignore_not_honoured",
+   "what": "A FILES pick of the same file and .sync asks again",
+   "job": "audio_memory_test",
+   "cases": [
+    "ignore_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "     if (ub_am_ignored(&a->mem,&t->h,like)) t->edit.v[8]=4;",
+     "new": "     (void)ub_am_ignored(&a->mem,&t->h,like);"
+    }
+   ]
+  },
+  {
+   "name": "ignore_any_companion",
+   "what": "The remembered Ignore also covers a changed .sync of the file",
+   "job": "audio_memory_test",
+   "cases": [
+    "ignore_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "same_path(r,like) && !memcmp(r+32,like+32,72) && (r[120]&4)",
+     "new": "same_path(r,like) && !memcmp(r+32,like+32,40) && (r[120]&4)"
+    }
+   ]
+  },
+  {
+   "name": "ignore_any_file",
+   "what": "The remembered Ignore covers any file with the same .sync bytes",
+   "job": "audio_memory_test",
+   "cases": [
+    "ignore_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/audmem.c",
+     "old": "same_path(r,like) && !memcmp(r+32,like+32,72) && (r[120]&4)",
+     "new": "!memcmp(r+72,like+72,32) && (r[120]&4)"
+    }
+   ]
+  },
+  {
+   "name": "red_drops_ignore",
+   "what": "RED's recall no longer carries the row's Ignore",
+   "job": "audio_memory_test",
+   "cases": [
+    "ignore_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "memcpy(t->edit.v,r+112,12); t->edit.v[9]=t->disc_rate;",
+     "new": "memcpy(t->edit.v,r+112,8); t->edit.v[9]=t->disc_rate;"
+    }
+   ]
+  }
+ ]
+}

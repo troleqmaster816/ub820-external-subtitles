@@ -1,8 +1,8 @@
-/* The external-subtitle engines of apl_meda_bdplay with Helper, as one unit: PGS
- * (pgs_mode.h with its source pgs_source.h) and TEXT (text_mode.h with text_source.h). Their state, threads and
+/* Both BD and DVD payloads compile PGS and TEXT together in this unit.
+ * PGS uses pgs_mode.h and pgs_source.h. TEXT uses text_mode.h and text_source.h. Their state, threads and
  * logs live here, in the headers' file-scope statics; this unit alone includes them (build.py refuses a second
- * reader of a stateful header). TEXT keeps using PGS's platform, clock and file helpers, as it did when both
- * were included by one controller unit. The rest of bdplay reaches them through engines.h: the two engine
+ * reader of a stateful header). TEXT shares PGS's platform, clock and file helpers.
+ * The controller accesses both engines through engines.h, which declares the two engine
  * tables and the facade below, whose slots point at the engines' own static functions. */
 #define _GNU_SOURCE
 #include "features/subtitles/engines/engines.h"

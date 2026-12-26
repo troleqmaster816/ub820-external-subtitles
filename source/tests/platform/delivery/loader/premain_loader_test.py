@@ -1,19 +1,20 @@
 """The pre-main loader (platform/delivery/loader/premain.c) in the REAL Class A programs of firmware 1.82
 and 1.85, with their real library closure, under qemu-arm and the player's own ld-2.20/libc-2.20.
 
-    python source/tests/platform/delivery/loader/premain_loader_test.py [<analysis dir with v182/ and v185/>]
+    python source/tests/platform/delivery/loader/premain_loader_test.py [<directory containing v182/ and v185/>]
 
 Plans come from the helper's own builder (platform/delivery/plan_build.c via tests/fixtures/plan_tool.c) and the
 real embedded payloads. Each program starts directly (qemu -L sysroot: /proc/self/exe is the program),
 the loader (test build: PREMAIN_TEST_EXIT verifies every installed byte and exits before main) applies
-the plan. Cases: every program of both firmware; a payload hook in a library (libnavi_api.so); negative plans (identity, loader ABI, hook not stock,
+the plan. Cases: every program of both firmware; a payload hook in a library (libnavi_api.so); a payload with hooks in the
+program and a library at once (the DVD life adapter's sites); negative plans (identity, loader ABI, hook not stock,
 missing import, guard mismatch, corrupt table, no plan, several threads, shield provider identity, no
-marker); EVW2 only for legacy plans; the /proc/self/mem primitive end to end; F1 a patch across a page
+marker); no EVW2 receipts; the /proc/self/mem primitive end to end; F1 a patch across a page
 boundary with the kernel's partial mprotect modelled (the unit is undone, no page loses PROT_EXEC; a
 restoration that cannot succeed ends in _exit(125) before main);
 F5 inherited LD_PRELOAD (only our token leaves, the marker goes); qemu -strace: no clone() before the
-constructor and no ptrace. Results: results.json and run.log in UB820_LOADER_TEST_OUTPUT (default:
-<worktree>/analysis/premain-loader-test/). Firmware files are never modified; LOADER.MKV is not used.
+constructor and no ptrace. Set UB820_LOADER_TEST_OUTPUT to choose the directory for results.json and run.log.
+The test leaves both firmware extracts unchanged.
 """
 from pathlib import Path
 import json, os, re, shlex, subprocess, sys
@@ -39,12 +40,30 @@ def find_analysis():
 def main():
     ana = find_analysis()
     if not ana:
-        print('premain_loader_test skipped (no analysis/v182 and v185 firmware extracts found)')
+        print('premain_loader_test skipped (firmware extracts v182 and v185 missing)')
         return 0
-    out = Path(os.environ.get('UB820_LOADER_TEST_OUTPUT', ROOT.parent / 'analysis' / 'premain-loader-test'))
+    out = Path(os.environ.get('UB820_LOADER_TEST_OUTPUT', ROOT / 'build' / 'premain-loader-test'))
     out.mkdir(parents=True, exist_ok=True)
     W = '/tmp/ub820-premain-qemu'
     A, S = linux(ana), linux(ROOT)
+    # the span unit is installed after the precision source's hooks, two mprotect calls each (writable,
+    # restored): its first call makes the span writable, the next one restores it
+    hooks = len(json.loads((ROOT / 'hosts' / 'bdv' / 'precision_source_hooks.json').read_text(encoding='utf-8'))['hooks'])
+    span_restore = 2 * hooks + 2
+    selected = os.environ.get('UB820_TEST_CASE', '')
+    if selected and selected not in CASES:
+        print('FAIL premain_loader_test: unknown case', selected)
+        return 1
+    # the DVD presenter's X bridge as engage carries it (generated/assets.c) and the name it is published under
+    # (engines/text_handoff.h); none in a tree without it, and then the xlate case has nothing to load
+    bridge = re.search(r'const unsigned char ub_asset_external_subtitles_x_bridge\[\]=\{([^}]*)\};',
+                       (ROOT / 'generated' / 'assets.c').read_text(encoding='utf-8'))
+    bridge_file = re.search(r'#define UB_X_BRIDGE_FILE "([^"/]+)"', (ROOT / 'features' / 'subtitles' / 'engines' / 'text_handoff.h').read_text(encoding='utf-8'))
+    (out / 'xbridge.so').unlink(missing_ok=True)
+    if bridge and bridge_file:
+        (out / 'xbridge.so').write_bytes(bytes(int(b, 16) for b in bridge.group(1).split(',')))
+    keep = [A, S, linux(out)]
+    private = private_tmp(keep)
     script = r'''
 set -u
 W=%(W)s
@@ -57,9 +76,10 @@ arm-linux-gnueabihf-gcc $CF -shared -fPIC -nostdlib -fno-stack-protector -DUB_PR
   -Wl,--hash-style=sysv -Wl,-z,defs -I$S -I$S/generated -o $W/pm/libub_premain.so $S/platform/delivery/loader/premain.c "$L/libdl-2.20-2014.11.so" "$L/libc-2.20-2014.11.so" -lgcc || exit 11
 echo "loader versions: $(arm-linux-gnueabihf-readelf -V $W/pm/libub_premain.so | grep -o 'GLIBC_[0-9.]*' | sort -u | tr '\n' ' ')"
 echo "loader exports: $(arm-linux-gnueabihf-readelf --dyn-syms -W $W/pm/libub_premain.so | awk '$7!="UND" && $5=="GLOBAL" {print $8}' | tr '\n' ' ')"
+arm-linux-gnueabihf-gcc $CF -Wno-unused-function -shared -fPIC -nostdlib -fno-stack-protector -Wl,--hash-style=sysv -I$S -o $W/xlate_probe.so $S/tests/fixtures/xlate_probe.c "$L/libdl-2.20-2014.11.so" "$L/libc-2.20-2014.11.so" -lgcc || exit 14
 printf 'void other_ctor(void){}\n' > $W/other.c; arm-linux-gnueabihf-gcc $CF -shared -fPIC -o $W/other.so $W/other.c || exit 12
 gcc -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-unused-function -Wno-misleading-indentation -DUB_HOST_TEST -I$S -I$S/generated -o $W/plan_tool $S/tests/fixtures/plan_tool.c \
-  $S/platform/delivery/plan_build.c $S/platform/delivery/injector.c $S/platform/os/sys.c $S/platform/log/log.c $S/platform/log/line.c $S/generated/payloads.c "-DUB_LOG_FILE=\"$W/tool.log\"" || exit 13
+  $S/platform/delivery/plan_build.c $S/platform/delivery/injector.c $S/platform/os/sys.c $S/platform/os/fs.c $S/platform/log/log.c $S/platform/log/line.c $S/generated/payloads.c "-DUB_LOG_FILE=\"$W/tool.log\"" || exit 13
 for v in v182 v185; do
  R="$A/$v"; F=$W/farm-$v; X=$W/sysroot-$v; mkdir -p $F $X/lib
  ln -s "$R/rootfs/lib/ld-2.20-2014.11.so" $X/lib/ld-linux-armhf.so.3
@@ -73,11 +93,18 @@ for v in v182 v185; do
   done
  done
 done
+# One startup environment for the installed payloads and the late X load. The library farm
+# replaces the player's search path and the test loader is supplied separately.
+startup_env(){
+ E=()
+ while read -r k val; do [ "$k" = LD_LIBRARY_PATH ] || E+=(-E "$k=${val%%$'\r'}"); done < <(sed -n 's/^setenv //p' "$A/$1/romfs/target/startrc")
+}
 run(){ # run <case> <fw> <program> <plan dir> [env...]
  c=$1; v=$2; p=$3; d=$4; shift 4
  R="$A/$v"; F=$W/farm-$v; X=$W/sysroot-$v
  rm -f $W/pm/*.plan $W/pm/r/* $W/nw/*; [ -n "$d" ] && cp $d/*.plan $W/pm/ 2>/dev/null
- o=$(timeout 60 qemu-arm -L $X -E LD_LIBRARY_PATH=$F -E LD_PRELOAD=$W/pm/libub_premain.so -E UB820_PREMAIN=v1 -E PREMAIN_TEST_EXIT=1 -E PREMAIN_QEMU=1 "$@" "$R/appfs/dtvrec/bin/$p" 2>&1; echo "EXIT=$?")
+ startup_env "$v"
+ o=$(timeout 60 env -i qemu-arm -L $X "${E[@]}" -E LD_LIBRARY_PATH=$F -E LD_PRELOAD=$W/pm/libub_premain.so -E UB820_PREMAIN=v1 -E PREMAIN_TEST_EXIT=1 -E PREMAIN_QEMU=1 "$@" "$R/appfs/dtvrec/bin/$p" 2>&1; echo "EXIT=$?")
  x=$(echo "$o" | sed -n 's/^EXIT=//p'); o=$(echo "$o" | grep PREMAIN | tail -1)
  # EVW2 = a live-stop authorization (legacy plans only); the receipt's write primitive
  echo "CASE $c $v $p :: $o exit=$x evw2=$(cat $W/nw/*.ready 2>/dev/null | grep -c '^EVW2 ') receipt_write=$(sed -n 's/.* write=\([a-z]*\).*/\1/p' $W/pm/r/* 2>/dev/null | head -1)"
@@ -86,15 +113,48 @@ plan(){ # plan <dir> <fw> <program> <flags> options...
  d=$1; v=$2; p=$3; fl=$4; shift 4; mkdir -p $d
  vi=0; [ $v = v185 ] && vi=1
  R="$A/$v"
- $W/plan_tool $d/$p.plan "$R/appfs/dtvrec/bin/$p" $p $vi $fl "libev=$(readlink -f $W/farm-$v/libev.so)" "libufs=$(readlink -f $W/farm-$v/libufs.so)" "$@" >/dev/null || echo "PLAN FAILED $d $p"
+ $W/plan_tool $d/$p.plan "$R/appfs/dtvrec/bin/$p" $p $vi $fl "libev=$(readlink -f $W/farm-$v/libev.so)" "libufs=$(readlink -f $W/farm-$v/libufs.so)" "$@" || echo "PLAN FAILED $d $p"
 }
+audio_guard(){
+for g in guard guardcontent; do
+ plan $W/out/audio-$g v182 apl_bdv 0 unit=precision audio=$A/v182/appfs/dtvrec/lib/libavcc.so "$g=$A/v182/appfs/dtvrec/lib/libavd.so"
+ run audio-$g v182 apl_bdv $W/out/audio-$g
+done
+}
+if [ -z "%(ONLY)s" ] || [ "%(ONLY)s" = dark_param ]; then
+ for v in v182 v185; do
+  plan $W/out/$v-setting $v apl_setting 0 unit=settings
+  run real $v apl_setting $W/out/$v-setting
+ done
+ [ "%(ONLY)s" = dark_param ] && exit 0
+fi
+[ "%(ONLY)s" = xlate ] || audio_guard
+[ "%(ONLY)s" = audio_guard ] && exit 0
+# The DVD presenter's late X table (davex_x_late.h) filled inside apl_meda_dvdv in the player's start-up environment:
+# every setenv of the firmware's own startrc (LD_BIND_NOW=1 above all: ld-2.20 then binds every dlopen at once) and
+# nothing else (LD_LIBRARY_PATH is the farm), the X bridge published where engage publishes it, then the presenter's
+# display opened through the table against a stand-in X server on /tmp/.X11-unix/X0 (this script's private /tmp:
+# WSL's own X server lives on the shared one).
+xlate(){
+ v=$1
+ [ %(PRIVATE)s = 1 ] || { echo "CASE xlate $v apl_meda_dvdv :: private=0 (no private /tmp: the stand-in X server cannot run)"; return; }
+ mkdir -p $W/sysroot-$v/usr/X11R6/lib; for n in libX11.so.6 libXext.so.6 libXdavex.so.1; do ln -sfn $W/farm-$v/$n $W/sysroot-$v/usr/X11R6/lib/$n; done
+ startup_env "$v"
+ bindnow=$(printf '%%s\n' "${E[@]}" | grep -c '^LD_BIND_NOW=1$')
+ rm -rf /tmp/.ub820_text /tmp/.X11-unix
+ if [ -n "%(BRIDGE)s" ]; then mkdir -m 0700 /tmp/.ub820_text; install -m 0500 %(BRIDGE)s /tmp/.ub820_text/%(BRIDGE_FILE)s; fi
+ mp=$(python3 $S/tests/fixtures/x_mock_server.py /tmp/.X11-unix/X0 $W/xmock-$v.log)
+ o=$(timeout 60 env -i qemu-arm -L $W/sysroot-$v "${E[@]}" -E LD_LIBRARY_PATH=$W/farm-$v -E LD_PRELOAD=$W/xlate_probe.so "$A/$v/appfs/dtvrec/bin/apl_meda_dvdv" 2>&1; echo "EXIT=$?")
+ [ -n "$mp" ] && kill $mp 2>/dev/null
+ cp $W/xmock-$v.log %(OUT)s/ 2>/dev/null   # the stand-in server's own record, kept with the results
+ echo "CASE xlate $v apl_meda_dvdv :: private=%(PRIVATE)s bindnow=$bindnow env=${#E[@]} $(echo "$o" | grep '^XLATE [PF]' | tail -1) $(echo "$o" | grep '^XOPEN' | tail -1) mock=$(sed -n 's/^MOCK SETUP byte-order=\(.\).*/\1/p' $W/xmock-$v.log) exit=$(echo "$o" | sed -n 's/^EXIT=//p') $(echo "$o" | grep -v '^EXIT=' | grep -v '^XOPEN\|^XLATE [PF]' | tail -3 | tr '\n' ' ')"
+}
+if [ "%(ONLY)s" = xlate ]; then for v in v182 v185; do xlate $v; done; exit 0; fi
 for v in v182 v185; do
  plan $W/out/$v-bdv $v apl_bdv 0 unit=precision region=2 uop=unlock
  run real $v apl_bdv $W/out/$v-bdv
  plan $W/out/$v-bdplay $v apl_meda_bdplay 0 unit=engine
  run real $v apl_meda_bdplay $W/out/$v-bdplay
- plan $W/out/$v-setting $v apl_setting 0 unit=settings
- run real $v apl_setting $W/out/$v-setting
  plan $W/out/$v-dvdv $v apl_meda_dvdv 0 "navi=$(readlink -f $W/farm-$v/libnavi_api.so)" dvd=free,3 uop=unlock
  run real $v apl_meda_dvdv $W/out/$v-dvdv
  # a pre-main payload whose hook lies in a library (libnavi_api.so PSDEC_MOC_SendMoniAttr), beside region_dvd there
@@ -103,6 +163,14 @@ for v in v182 v185; do
  # every unit of apl_meda_dvdv's libnavi_api.so at once: region (gate and source), the PAL DVD payload's two hooks, disc controls
  plan $W/out/$v-combined $v apl_meda_dvdv 0 "navi=$(readlink -f $W/farm-$v/libnavi_api.so)" dvd=free,3 palnavi uop=unlock
  run combined-dvd $v apl_meda_dvdv $W/out/$v-combined
+ # a payload whose hooks lie in the program and in libnavi_api.so at once (the DVD life adapter's four sites), beside every other unit
+ plan $W/out/$v-dvdmixed $v apl_meda_dvdv 0 "navi=$(readlink -f $W/farm-$v/libnavi_api.so)" dvdhooks dvd=free,3 uop=unlock
+ run mixed-dvd $v apl_meda_dvdv $W/out/$v-dvdmixed
+ # the real DVD subtitle engine payload (program and library hooks, library bindings) beside the PAL DVD payload,
+ # region_dvd and uop_dvd, as engage plans apl_meda_dvdv
+ plan $W/out/$v-dvdengine $v apl_meda_dvdv 0 "navi=$(readlink -f $W/farm-$v/libnavi_api.so)" dvdengine palnavi dvd=free,3 uop=unlock
+ run dvd-engine $v apl_meda_dvdv $W/out/$v-dvdengine
+ xlate $v
 done
 v=v182
 cp $W/out/$v-bdv/apl_bdv.plan $W/out/$v-bdv/apl_meda_bdplay.plan; mkdir -p $W/out/id; cp $W/out/$v-bdv/apl_bdv.plan $W/out/id/apl_meda_bdplay.plan
@@ -136,9 +204,9 @@ o=$(timeout 60 qemu-arm -L $W/sysroot-$v -E LD_LIBRARY_PATH=$W/farm-$v -E LD_PRE
 plan $W/out/span $v apl_bdv 0 unit=precision span=0x63000
 run span-clean $v apl_bdv $W/out/span
 run span-partial-mprotect $v apl_bdv $W/out/span -E UB820_PREMAIN_FAULT=mprotect-partial:1
-run span-restore-fails-once $v apl_bdv $W/out/span -E UB820_PREMAIN_FAULT=mprotect-fail:8
+run span-restore-fails-once $v apl_bdv $W/out/span -E UB820_PREMAIN_FAULT=mprotect-fail:%(SPAN_RESTORE)s
 # C4: the restoration itself cannot succeed: _exit(125) before main, logged
-: > $W/sub.log; run span-restore-never $v apl_bdv $W/out/span -E UB820_PREMAIN_FAULT=mprotect-fail-from:8
+: > $W/sub.log; run span-restore-never $v apl_bdv $W/out/span -E UB820_PREMAIN_FAULT=mprotect-fail-from:%(SPAN_RESTORE)s
 echo "CASE span-restore-never-log $v apl_bdv :: $(cat $W/sub.log 2>/dev/null)"
 # F5: inherited preloads
 cp $W/other.so $W/pm/other.so
@@ -151,10 +219,11 @@ for v in v182 v185; do for p in apl_bdv apl_meda_bdplay apl_meda_dvdv apl_settin
  m=$(grep -n '/proc/self/task' $W/strace.log | head -1 | cut -d: -f1); [ -n "$m" ] || m=0
  echo "STRACE $v $p marker=$m clone_before=$(head -n $m $W/strace.log | grep -c 'clone(') clone_total=$(grep -c 'clone(' $W/strace.log) ptrace=$(grep -cE '(^| )(ptrace|process_vm_writev|process_vm_readv)\(' $W/strace.log)"
 done; done
-''' % dict(W=W, A=shlex.quote(A), S=shlex.quote(S))
+''' % dict(ONLY=selected, W=W, A=shlex.quote(A), S=shlex.quote(S), SPAN_RESTORE=span_restore, PRIVATE=int(bool(private)), OUT=shlex.quote(linux(out)),
+           BRIDGE=shlex.quote(linux(out / 'xbridge.so')) if (out / 'xbridge.so').exists() else '',
+           BRIDGE_FILE=bridge_file.group(1) if bridge_file else '')
     (out / 'run.sh').write_text(script, newline='\n')
-    keep = [A, S, linux(out)]
-    r = subprocess.run(['wsl.exe', '-d', 'Ubuntu', '--', *private_tmp(keep), 'bash', linux(out / 'run.sh')] if os.name == 'nt' else [*private_tmp(keep), 'bash', str(out / 'run.sh')],
+    r = subprocess.run(['wsl.exe', '-d', 'Ubuntu', '--', *private, 'bash', linux(out / 'run.sh')] if os.name == 'nt' else [*private, 'bash', str(out / 'run.sh')],
                        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=3000)
     log = r.stdout + r.stderr
     (out / 'run.log').write_text(log)
@@ -167,10 +236,16 @@ done; done
         got = cases.get(name, [])
         return len(got) >= n and all(all(x in c['line'] for x in needles) for c in got)
     checks = {
+        'dark_param read back in installed Settings, both firmware':
+            {c['fw'] for c in cases.get('real', []) if c['program']=='apl_setting' and
+             all(x in c['line'] for x in ('unit=ui_settings:installed','verify=PASS(0)','dark=1','exit=0'))} == {'v182','v185'},
         'real programs, both firmware: every unit installed, verify PASS, shield ready':
             has('real', 'verify=PASS(0)', 'shield=0', n=8) and not any(':' + s + ':' in c['line'] for c in cases.get('real', []) for s in ('import', 'gateway', 'site-not-stock', 'commit')),
         'apl_bdv: precision_source + region_bd_source + uop_bd installed together (1.82, 1.85)':
             sum(all(u in c['line'] for u in ('unit=external_subtitles_precision_source:installed', 'unit=region_bd_source:installed', 'unit=uop_bd:installed')) for c in cases.get('real', [])) == 2,
+        'audio and precision installed together, isolated on caller digest mismatch':
+            has('audio-guard', 'unit=external_subtitles_precision_source:installed', 'unit=external_audio_libavd:installed', 'verify=PASS(0)') and
+            has('audio-guardcontent', 'unit=external_subtitles_precision_source:installed', 'unit=external_audio_libavd:guard-content', 'verify=PASS(0)'),
         'identity: another program refused': has('identity', 'refused=identity'),
         'loader ABI refused': has('loader-abi', 'refused=loader-abi'),
         'hook not stock: that unit skipped, region still installed':
@@ -192,13 +267,19 @@ done; done
         'F1 partial mprotect: unit undone, no page lost PROT_EXEC, other units stay':
             has('span-partial-mprotect', 'unit=span_patch:commit', 'unit=external_subtitles_precision_source:installed', 'verify=PASS(0)'),
         'F1 restore failure once: unit undone, verified': has('span-restore-fails-once', 'unit=span_patch:commit', 'verify=PASS(0)'),
-        'no EVW2 stop receipt anywhere (removed after M4)': has('real', 'evw2=0', n=8),
+        'no EVW2 stop receipt anywhere': has('real', 'evw2=0', n=8),
         'apl_meda_dvdv: region_dvd and uop_dvd installed together in libnavi_api.so (1.82, 1.85)':
             sum('unit=region_dvd:installed' in c['line'] and 'unit=uop_dvd:installed' in c['line'] for c in cases.get('real', []) if c['program'] == 'apl_meda_dvdv') == 2,
         'apl_meda_dvdv: a payload hook in libnavi_api.so installed and verified beside region_dvd (1.82, 1.85)':
             has('library-hook', 'unit=native_events_launch:installed', 'unit=region_dvd:installed', 'verify=PASS(0)', n=2),
         'apl_meda_dvdv: region_dvd, the PAL DVD payload and uop_dvd installed together in libnavi_api.so, verified (1.82, 1.85)':
             has('combined-dvd', 'unit=dvd_pal_navi:installed', 'unit=region_dvd:installed', 'unit=uop_dvd:installed', 'verify=PASS(0)', n=2),
+        'apl_meda_dvdv: the DVD subtitle engine payload installed and verified beside the PAL DVD payload, region_dvd and uop_dvd (1.82, 1.85)':
+            has('dvd-engine', 'unit=external_subtitles_dvd_engine:installed', 'unit=dvd_pal_navi:installed', 'unit=region_dvd:installed', 'unit=uop_dvd:installed', 'verify=PASS(0)', n=2),
+        'apl_meda_dvdv in the player\'s start-up environment (startrc, LD_BIND_NOW=1): the DVD presenter loads the X stack late, its X table holds libX11\'s and libXdavex\'s own symbols, and XOpenDisplay(":0.9") through it reaches the X server (1.82, 1.85)':
+            has('xlate', 'private=1', 'bindnow=1', 'XLATE PASS', 'XOPEN PASS root=0x109', 'mock=l', 'exit=0', n=2),
+        'apl_meda_dvdv: hooks in the program and in libnavi_api.so in one unit (0x23494, 0x239c0, 0x13fac, 0x2a371aa8) installed with a gateway cluster for each image and verified, beside region_dvd and uop_dvd (1.82, 1.85)':
+            has('mixed-dvd', 'unit=dvd_pal_navi:installed', ':gw=2', 'unit=region_dvd:installed', 'unit=uop_dvd:installed', 'verify=PASS(0)', n=2),
         'apl_meda_bdplay (one engine): the engine payload installed, no ESL style or outline unit, no live-stop authorization (1.82, 1.85)':
             sum(all(u in c['line'] for u in ('unit=external_subtitles_engine:installed', 'evw2=0')) and 'external_subtitles_style' not in c['line'] and 'external_subtitles_outline' not in c['line']
                 for c in cases.get('real', []) if c['program'] == 'apl_meda_bdplay') == 2,
@@ -218,6 +299,14 @@ done; done
         'strace: no clone() before the constructor, no ptrace (8 runs)':
             len(stra) == 8 and all(s['marker'] > 0 and s['clone_before'] == 0 and s['ptrace'] == 0 for s in stra),
     }
+    if selected:
+        checks = {k:v for k,v in checks.items() if k.startswith(CASES[selected])}
+        if len(checks)!=1 or not all(checks.values()):
+            print('FAIL premain_loader_test: case %s: %s' % (selected, 'the X table or its display open failed' if selected == 'xlate' else 'wrong installation or isolation'))
+            if os.environ.get('UB820_TEST_FAILFAST'):
+                return 1
+            if not checks:
+                return 1
     report = dict(checks=checks, cases=cases, strace=stra, analysis=str(ana))
     (out / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
     for k, v in checks.items():
@@ -227,6 +316,10 @@ done; done
     if not ok:
         print(log[-4000:])
     return 0 if ok else 1
+
+
+# the cases a mutant can select (UB820_TEST_CASE) and the start of the one check each runs
+CASES = {'dark_param': 'dark_param', 'audio_guard': 'audio and precision', 'xlate': "apl_meda_dvdv in the player's start-up environment"}
 
 
 def private_tmp(keep):

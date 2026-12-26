@@ -1,0 +1,18 @@
+# SYNTHETIC: lines written by hand in the format of hosts/dvdv/dvd_life.c's "L wake" line, not recorded on a player.
+# Recorded lines of the same format are in dvd_run1.log, beside this file.
+# Each line: the inputs of one observation, its class and the decision; dvd_life_test's replay recomputes both.
+12.3 dvd: #1 L wake 0 cb 0x0 state 0x0 0x2 0x4 tt - class MENU view 0 0 0 -> NOTHING fence 0
+12.9 dvd: #2 L wake 1 cb 0x7 state 0x0 0x10000000 0x1 tt 0x0 0x1 1 class TITLE view 0 0 0 -> OPEN fence 0
+12.9 dvd: #3 L wake 1 cb 0x0 state 0x0 0x10000000 0x1 tt 0x0 0x1 1 class TITLE view 1 1 0 -> SHOW fence 0
+20.1 dvd: #4 L wake 2 cb 0x401 state 0x0 0x8000000 0x1 tt 0xa0080003 0x0 0 class UNKNOWN view 1 1 1 -> NOTHING fence 0
+20.2 dvd: #5 L wake 3 cb 0x1 state 0x0 0x10000000 0x1 tt 0x0 0x1 1 class TITLE view 1 1 1 -> NOTHING fence 0
+25.0 dvd: #6 L wake 4 cb 0x1 state 0x0 0x20 0x1 tt 0xa0080003 0x0 0 class UNKNOWN view 1 1 1 -> NOTHING fence 0
+31.4 dvd: #7 L wake 5 cb 0x3 state 0x0 0x10000000 0x8 tt - class MENU view 1 1 1 -> HIDE fence 0
+36.0 dvd: #8 L wake 6 cb 0x3 state 0x0 0x10000000 0x1 tt 0xa0080002 0x0 0 class UNKNOWN view 1 1 0 -> NOTHING fence 0
+36.1 dvd: #9 L wake 7 cb 0x1 state 0x0 0x10000000 0x1 tt 0x0 0x1 1 class TITLE view 1 1 0 -> SHOW fence 0
+44.7 dvd: #10 L wake 8 cb 0x5 state 0x0 0x10000000 0x1 tt 0x0 0x1 2 class TITLE view 1 1 1 -> END fence 0
+44.8 dvd: #11 L wake 8 cb 0x0 state 0x0 0x10000000 0x1 tt 0x0 0x1 2 class TITLE view 0 1 0 -> OPEN fence 0
+44.9 dvd: #12 L wake 8 cb 0x0 state 0x0 0x10000000 0x1 tt 0x0 0x2 2 class UNKNOWN view 2 2 0 -> NOTHING fence 0
+52.0 dvd: #13 L wake 9 cb 0x3 state 0x0 0x40000000 0x10 tt - class NONE view 2 2 1 -> END fence 0
+55.5 dvd: #14 L wake 10 cb 0x1 state 0x0 0x40000000 0x10 tt - class NONE view 0 2 0 -> DISCARD fence 1
+57.2 dvd: #15 L wake 11 cb 0x1 state 0xa0080003 0x0 0x0 tt - class NONE view 0 2 0 -> NOTHING fence 2

@@ -9,8 +9,8 @@
  * styles, layout options (canvas, picture, scale), layout_restyle = a fresh layout bit for
  * bit, style_changes, the profile chain SDR / HDR / DV with styled keys, the native
  * geometry, stacked cues, warming, the fail-safe to Classic with broken fonts, and a
- * checksum of one styled frame (printed; run_tests compares host and ARM, and the device
- * bench prints the same). The font is a firmware file outside the repository. */
+ * checksum of one styled frame for run_tests.py to compare between host and ARM.
+ * The font is a firmware file outside the repository. */
 #include "lib/subtext/include/ub_subtext.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -419,7 +419,7 @@ static void test_native(void) {
  A->style_free(s); A->style_free(c);
 }
 
-/* stacked cues (every look stacks, D8: text_rules.overlap = stack or not, the same picture),
+/* stacked cues (every look stacks, text_rules.overlap = stack or not, the same picture),
  * and warming the styled glyphs and masks */
 static void test_subs(void) {
  static const char srt[] = "1\n00:00:01,000 --> 00:00:05,000\nPierwszy\n\n2\n00:00:02,000 --> 00:00:04,000\nDrugi\n\n";
@@ -564,7 +564,7 @@ static void test_cp6(const char *ttf, const char *otf) {
   }
   A->style_free(c);
  }
- /* a stacked frame layout restyled equals the fresh frame layout: to Classic (one cue) and
+ /* a stacked frame layout restyled equals the fresh frame layout: to Classic and
   * to another anchor (the order follows the new edge) */
  {
   static const char srt[] = "1\n00:00:01,000 --> 00:00:05,000\nPierwszy\n\n2\n00:00:02,000 --> 00:00:04,000\nDrugi\n\n";
@@ -620,7 +620,7 @@ static void test_cp6(const char *ttf, const char *otf) {
 static uint64_t fake_us;
 static uint64_t fake_clock(void *ctx) { (void)ctx; return fake_us += 100; }
 static void test_cp6b(const char *ttf) {
- /* #6: the shadow is the alpha of the text as composed (fill over outline), not the larger
+ /* the shadow is the alpha of the text as composed (fill over outline), not the larger
   * of the two: 50 % fill over a 50 % outline is about 192, and so is its shadow */
  {
   struct ub_st_style *s = style("[style]\nlayout.geometry = canvas\nfont.size_mode = fixed\nfont.size = 80px\noutline.width = 3px\n"
@@ -640,7 +640,7 @@ static void test_cp6b(const char *ttf) {
   CHECK(fg >= 190 && sh + 1 >= fg && sh <= fg + 1);
   A->style_free(s);
  }
- /* #10: with no room for regions (cap 0), a render that changes nothing (the surface does
+ /* with no room for regions (cap 0), a render that changes nothing (the surface does
   * not meet the region) succeeds, styled and Classic */
  {
   struct ub_st_style *s = style("[style]\nlayout.geometry = canvas\noutline.width = 2px\n", UB_ST_PROFILE_SDR, 0), *c = style("[style]\n", UB_ST_PROFILE_SDR, 0);
@@ -655,7 +655,7 @@ static void test_cp6b(const char *ttf) {
   CHECK(A->frame_render(E, lc, &sf, &ro, 0, 0, &m) == 0 && m == 0);
   A->layout_free(l); A->layout_free(lc); A->style_free(s); A->style_free(c);
  }
- /* #12: warming is per style: a style warmed after another one was warmed in part starts
+ /* warming is per style: a style warmed after another one was warmed in part starts
   * from the beginning of the file, and its layouts then need nothing new */
  {
   static const char srt[] = "1\n00:00:01,000 --> 00:00:02,000\nAbc def\n\n2\n00:00:03,000 --> 00:00:04,000\nGhi jkl\n\n"
@@ -742,7 +742,7 @@ static void test_kept_planes(void) {
  free(mem);
 }
 
-/* the checksum of one styled frame: the same style, font family and cue as ubsubtext_bench */
+/* Use a fixed style, font family and cue for the host and ARM checksum comparison. */
 static void test_hash(void) {
  static const char typical[] = "[style]\nfont.family = bundled:F015T\noutline.width = 2px\nshadow.enabled = on\n";
  struct ub_st_style *s = style(typical, UB_ST_PROFILE_SDR, 0);
@@ -757,7 +757,7 @@ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
 /* The styled budget under qemu-arm (the budget counts from the
  * moment of display; the next cue is laid out and composed ahead of time). Binding: the
  * render at display (a copy, flags 0) <= 3 ms on the A53; reported: the preparation
- * (layout + composition) and cold. Factors A53/qemu from probe 7 on the player (film
+ * (layout + composition) and cold. A53/qemu ratios measured with Helper (film
  * playing, load 14, the same library both ways): render at display 11.6-17.5 (a memory
  * copy: the A53's DDR), preparation 3.8-3.9, cold 2.7-3.5; the largest is used. The hard
  * check is opt-in (UB820_BUDGET_GUARD=1) as for Classic; otherwise a warning. */

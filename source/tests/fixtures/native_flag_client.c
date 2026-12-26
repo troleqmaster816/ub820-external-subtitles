@@ -43,7 +43,7 @@ int main(int argc,char **argv){
   if(rc!=4||calls!=(!strcmp(argv[1],"shadow")?0u:1u)||consumed||malformed||out[0]!=0x80000000||out[1]!=0)return 11;
   puts("native_flag_client baseline passed: EINTR clears output; no readiness");return 0;
  }
- if(!access(ready,F_OK)||rc||calls!=4||consumed!=1||malformed||out[0]!=active||out[1]!=0x20656e67)return 12;   /* no EVW2 receipt any more */
+ if(!access(ready,F_OK)||rc||calls!=4||consumed!=1||malformed||out[0]!=active||out[1]!=0x20656e67)return 12;   /* the wait must leave no readiness file */
  interruptions=2;calls=0;terminal=ENOENT;if(EV_wait_flag(active,out)!=2||calls!=3)return 13;
  interruptions=1;calls=0;terminal=EIO;if(EV_wait_flag(active,out)!=7||calls!=2)return 14;
  active++;terminal=0;if(EV_create_flag(active))return 15;

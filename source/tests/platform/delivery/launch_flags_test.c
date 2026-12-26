@@ -1,27 +1,9 @@
-/* D1: the native EV debug request as engage's state, carried to the launchers in
+/* The native EV debug request as engage's state, carried to the launchers in
  * launch.cfg v3. One process is engage (its pid in the lock file; the real engage.sock server through
  * platform/supervisor/engage_bus.c, the real native_events module platform/delivery/module.c); a forked
- * child of the same executable is engage ctl (role CTL), as on the player. Built twice:
- *   launch_flags_test         a diagnostic build (UB_CTL_MUTATIONS), linked with --wrap=ub_bus_done so every DONE
- *                             of SYS_DIAG_NATIVE_EV is checked against the file at the moment it is given:
- *     P1 not published yet: the mutation is REFUSED (R_UNAVAILABLE), nothing written
- *     P2 a publication writes v3 {magic, 3, policy, programs, 0}
- *     P3 engage ctl diag native-ev on: DONE, given only when the file already carries flags 1 with the same
- *        programs mask (the publication key is the file's whole record)
- *     P4 a plan refresh with nothing changed leaves the file as it is (the old inode held open: no rewrite); a
- *        plan change and a full publication (another BD policy) keep the flag
- *     P5 the file removed, or replaced by another valid record: an unchanged refresh and a repeated request
- *        both write the record of now again (the key is read back from the file, never from a copy)
- *     P6 off: DONE, flags 0, rewritten; off again: DONE, not rewritten
- *     P7 the temporary name occupied: a hard link to the current record is never written through (the old
- *        file unchanged), a FIFO is never renamed into place; then a directory there: REFUSED (R_UNAVAILABLE),
- *        the file and the state unchanged (a later full publication still writes 0)
- *     P8 a body other than 0 or 1: REFUSED (R_VALUE)
- *     P9 engage ctl dump engage shows the record (features.native_events)
- *     P10 the module off: the file goes, the mutation is REFUSED, and the state is gone when it is on again
- *     P11 the plans' launch requests (ub_premain_launch) join the debug flag in the record; when the plans
- *        stop asking, a refresh writes the record without them
- *   launch_flags_public_test  a public build:
+ * child of the same executable is engage ctl (role CTL), as on the player. This test checks the public build,
+ * which must reject the diagnostic request.
+ *   launch_flags_public_test
  *     Q1 a publication writes flags 0; Q2 the op is not served: REFUSED E_OP, the file unchanged;
  *     Q3 engage ctl has no diag command (usage, exit 2); Q4 engage.sock serves one op fewer;
  *     Q5 the plans' launch requests are the record's flags (DVD_PAL), gone with them */
@@ -48,7 +30,7 @@
 #include "platform/log/log.h"
 
 static int failures;
-#define CHECK(c) do { if (!(c)) { failures++; printf("FAIL launch_flags_test:%d: %s\n", __LINE__, #c); } } while (0)
+#define CHECK(c) do { if (!(c)) { failures++; printf("FAIL launch_flags_test:%d: %s\n", __LINE__, #c); if (getenv("UB820_TEST_FAILFAST")) exit(1); } } while (0)
 
 /* ---- what the module links against, as fixtures ------------------------------------------------ */
 const unsigned char ub_tool_ufs[1];
@@ -64,6 +46,9 @@ int ub_premain_publish(int write_mem) { (void)write_mem; return plans; }
 static uint32_t plan_launch;   /* what the published plans ask of the launchers */
 uint32_t ub_premain_launch(void) { return plan_launch; }
 void ub_premain_clear(void) {}
+int ub_premain_pair(int pid,unsigned long long born,const char *a,const char *b) {
+ (void)pid; (void)born; (void)a; (void)b; abort();
+}
 unsigned ub_premain_sweep(void) { return 0; }
 /* the asset on disk is "the" asset when it exists (its hashing has its own test) */
 int ub_hash_file(const char *p, char out[65]) {
@@ -106,19 +91,6 @@ static int log_has(const char *needle) {
  return strstr(text, needle) != 0;
 }
 
-#ifdef UB_CTL_MUTATIONS
-/* ---- every DONE of SYS_DIAG_NATIVE_EV at the moment it is given (link: --wrap=ub_bus_done) --------- */
-int __real_ub_bus_done(struct ub_bus_call *c, int32_t result, const void *body, uint16_t len);
-static unsigned dones, dones_early;
-int __wrap_ub_bus_done(struct ub_bus_call *c, int32_t result, const void *body, uint16_t len) {
- if (ub_bus_call_op(c)->op == UB_SYS_DIAG_NATIVE_EV) {
-  uint16_t n = 0; const uint8_t *b = ub_bus_call_body(c, &n); struct ub_bd_launch_config d;
-  dones++;
-  if (n != 1 || record(&d) || d.flags != (b[0] ? UB_BD_LAUNCH_EV_DEBUG : 0u)) dones_early++;   /* the file does not carry it yet */
- }
- return __real_ub_bus_done(c, result, body, len);
-}
-#endif
 
 /* ---- the CTL peer: a forked child of this executable (role CTL), engage served meanwhile -------- */
 static void child_fds(int keep) { for (int fd = 3; fd < 1024; fd++) if (fd != keep) close(fd); }
@@ -145,7 +117,11 @@ static int ctl(const char *a2, const char *a3, const char *a4, const char *a5) {
  fflush(stdout);
  pid = fork();
  if (pid < 0) { close(p[0]); close(p[1]); return -1; }
- if (!pid) { dup2(p[1], 1); child_fds(1); _exit(ub_bus_ctl_main(argc, argv)); }
+ if (!pid) {   /* as engage's main: the modules' command lines, then the public ctl */
+  dup2(p[1], 1); child_fds(1);
+  for (struct ub_module *const *m = ub_modules; *m; m++) { int r = (*m)->command ? (*m)->command(argc, argv) : -1; if (r >= 0) _exit(r); }
+  _exit(ub_bus_ctl_main(argc, argv));
+ }
  close(p[1]);
  rc = serve_until_exit(pid);
  for (;;) { ssize_t n = read(p[0], out + got, sizeof out - 1 - got); if (n <= 0) break; got += (size_t)n; }
@@ -193,6 +169,13 @@ static void mutate(const uint8_t *body, uint16_t len, uint8_t *state, int32_t *r
  close(p[0]);
 }
 
+#define UB_CASE_TEST "launch_flags_public_test"
+#include "tests/ub_test_case.h"
+
+static void audio_command(void) {
+ CHECK(ctl("audio","status",0,0)==2 && strstr(out,"usage:"));
+}
+
 int main(void) {
  char stock[200], lock[200], exe[40], link_path[260];
  struct ub_bd_launch_config c; uint8_t st; int32_t res;
@@ -210,102 +193,11 @@ int main(void) {
  mkdir(UB_BD_RAM_DIR, 0700); unlink(UB_BD_LAUNCH_CONFIG);
  CHECK(ub_engage_bus_open() == 0);
  ub_module_native_events.enabled = 1;
+ UB_CASE(0,audio_command);
+ if (ub_case_finish()) return 1;
+ if (getenv("UB820_TEST_CASE") && *getenv("UB820_TEST_CASE")) goto finish;
 
-#ifdef UB_CTL_MUTATIONS
- char tmpname[300];
- static const uint8_t two[1] = {2};
- snprintf(tmpname, sizeof tmpname, "%s.%d.tmp", UB_BD_LAUNCH_CONFIG, (int)getpid());   /* the writer's temporary name */
- CHECK(log_has("engage.sock served (7 ops, 4 topics)"));   /* SET_OPTION, ACTION, STORE_GET, COMMIT_SUBMEM, STAGE_SUBMEM, STAGE_ENC and SYS_DIAG_NATIVE_EV */
- /* P1 */
- mutate(on, 1, &st, &res);
- CHECK(st == UB_BUS_M_REFUSED && res == UB_SYS_R_UNAVAILABLE && access(UB_BD_LAUNCH_CONFIG, F_OK) != 0);
- /* P2 */
- CHECK(ub_native_bd_publish(0) == 0);
- CHECK(!record(&c) && c.magic == UB_BD_LAUNCH_MAGIC && c.version == 3 && c.policy == 0 && c.programs == (uint32_t)plans && c.flags == 0);
- /* P3: the real ctl; the wrapper saw its DONE given with the record already on disk */
- hold();
- CHECK(ctl("diag", "native-ev", "on", 0) == 0 && strstr(out, "\"format\":\"ub820-ctl-diag\"") && strstr(out, "\"state\":\"done\""));
- CHECK(dones == 1 && !dones_early);
- CHECK(!record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && c.programs == (uint32_t)plans && c.policy == 0 && rewritten() == 1);
- CHECK(log_has("native EV debug on for future protected children"));
- /* P4 */
- hold();
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 0 && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG);
- plans = UB_PREMAIN_BDV;   /* a plan change keeps the flag */
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.programs == (uint32_t)plans && c.flags == UB_BD_LAUNCH_EV_DEBUG);
- CHECK(ub_native_bd_publish(1) == 0 && !record(&c) && c.policy == 1 && c.flags == UB_BD_LAUNCH_EV_DEBUG);   /* another BD policy */
- /* P9 */
- CHECK(ctl("dump", "engage", 0, 0) == 0 && strstr(out, "\"native_events\":{\"ready\":true,\"published\":true,\"policy\":1,\"programs\":") &&
-       strstr(out, "\"flags\":1}"));
- /* P5: the file is the key: removed, or replaced by another valid record, it is written again */
- CHECK(!unlink(UB_BD_LAUNCH_CONFIG));
- CHECK(ub_native_plans_refresh() == plans && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && c.policy == 1);
- CHECK(!unlink(UB_BD_LAUNCH_CONFIG));
- mutate(on, 1, &st, &res);   /* the same request again */
- CHECK(st == UB_BUS_M_DONE && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && dones == 2 && !dones_early);
- { struct ub_bd_launch_config other; int fd;
-   ub_bd_launch_make(&other, 1, (uint32_t)plans, 0);
-   fd = open(UB_BD_LAUNCH_CONFIG ".x", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-   CHECK(fd >= 0 && write(fd, &other, sizeof other) == (ssize_t)sizeof other); if (fd >= 0) close(fd);
-   CHECK(!rename(UB_BD_LAUNCH_CONFIG ".x", UB_BD_LAUNCH_CONFIG));
-   CHECK(ub_native_plans_refresh() == plans && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG);
-   fd = open(UB_BD_LAUNCH_CONFIG ".x", O_WRONLY | O_CREAT | O_TRUNC, 0600);
-   CHECK(fd >= 0 && write(fd, &other, sizeof other) == (ssize_t)sizeof other); if (fd >= 0) close(fd);
-   CHECK(!rename(UB_BD_LAUNCH_CONFIG ".x", UB_BD_LAUNCH_CONFIG));
-   mutate(on, 1, &st, &res);
-   CHECK(st == UB_BUS_M_DONE && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && dones == 3 && !dones_early); }
- /* P6 */
- hold();
- CHECK(ctl("diag", "native-ev", "off", 0) == 0 && strstr(out, "\"state\":\"done\""));
- CHECK(!record(&c) && c.flags == 0 && c.programs == (uint32_t)plans && rewritten() == 1);
- hold();
- CHECK(ctl("diag", "native-ev", "off", 0) == 0 && rewritten() == 0 && !record(&c) && c.flags == 0);
- CHECK(dones == 5 && !dones_early);
- /* P7: an occupied temporary name. A hard link to the current record: never written through */
- hold();
- CHECK(!link(UB_BD_LAUNCH_CONFIG, tmpname));
- CHECK(ctl("diag", "native-ev", "on", 0) == 0 && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && rewritten() == 1);
- CHECK(!held_record(&c) && c.flags == 0);   /* the old file's bytes are untouched */
- CHECK(access(tmpname, F_OK) != 0);
- /* a FIFO there: never renamed into place */
- CHECK(!mkfifo(tmpname, 0600));
- CHECK(ctl("diag", "native-ev", "off", 0) == 0 && !record(&c) && c.flags == 0 && access(tmpname, F_OK) != 0);
- /* a directory there: the write cannot happen, REFUSED with the file and the state unchanged */
- hold();
- CHECK(!mkdir(tmpname, 0700));
- CHECK(ctl("diag", "native-ev", "on", 0) == 1 && strstr(out, "\"state\":\"refused\"") && strstr(out, "\"result\":5"));
- CHECK(!record(&c) && rewritten() == 0 && c.flags == 0);
- CHECK(log_has("native EV debug request not published"));
- CHECK(!rmdir(tmpname));
- CHECK(ub_native_bd_publish(0) == 0 && !record(&c) && c.flags == 0);   /* the refused request left no state */
- CHECK(dones == 7 && !dones_early);
- /* P8 */
- mutate(two, 1, &st, &res);
- CHECK(st == UB_BUS_M_REFUSED && res == UB_SYS_R_VALUE && !record(&c) && c.flags == 0);
- /* P10 */
- mutate(on, 1, &st, &res);
- CHECK(st == UB_BUS_M_DONE && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG);
- ub_module_native_events.enabled = 0;
- ub_module_native_events.disabled_step(&ub_module_native_events);
- CHECK(access(UB_BD_LAUNCH_CONFIG, F_OK) != 0);
- mutate(on, 1, &st, &res);
- CHECK(st == UB_BUS_M_REFUSED && res == UB_SYS_R_UNAVAILABLE && access(UB_BD_LAUNCH_CONFIG, F_OK) != 0);
- ub_module_native_events.enabled = 1;
- CHECK(ub_native_bd_publish(0) == 0 && !record(&c) && c.flags == 0);
- CHECK(dones == 8 && !dones_early);
- /* P11 */
- hold(); plan_launch = UB_BD_LAUNCH_DVD_PAL;
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == UB_BD_LAUNCH_DVD_PAL);
- plan_launch = 0; hold();
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == 0);
- mutate(on, 1, &st, &res);
- CHECK(st == UB_BUS_M_DONE && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG && dones == 9 && !dones_early);
- plan_launch = UB_BD_LAUNCH_DVD_PAL; hold();
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == (UB_BD_LAUNCH_DVD_PAL | UB_BD_LAUNCH_EV_DEBUG));
- plan_launch = 0; hold();
- CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == UB_BD_LAUNCH_EV_DEBUG);
-#else
- CHECK(log_has("engage.sock served (6 ops, 4 topics)"));   /* Q4: engage's own six, no SYS_DIAG_NATIVE_EV */
+ CHECK(log_has("engage.sock served (9 ops, 6 topics)"));  /* engage's nine, no SYS_DIAG_NATIVE_EV */
  /* Q1 */
  CHECK(ub_native_bd_publish(0) == 0 && !record(&c) && c.flags == 0 && c.programs == (uint32_t)plans);
  /* Q2 */
@@ -322,15 +214,11 @@ int main(void) {
  CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == UB_BD_LAUNCH_DVD_PAL);
  hold(); plan_launch = 0;
  CHECK(ub_native_plans_refresh() == plans && rewritten() == 1 && !record(&c) && c.flags == 0);
-#endif
+finish:
  if (held >= 0) close(held);
  ub_engage_bus_close();
  unlink(UB_BD_LAUNCH_CONFIG);
  if (failures) { printf("launch_flags_test FAILED: %d\n", failures); return 1; }
-#ifdef UB_CTL_MUTATIONS
- printf("launch_flags_test passed (diagnostic build: refused before publication, v3 record, every DONE given with the record on disk, key = the file's whole record (removed or replaced: written again), off and idempotent off, an occupied temporary name never written through or renamed in, an unwritable record refused with nothing changed, bad value, dump, module off)\n");
-#else
  printf("launch_flags_public_test passed (public build: flags 0, SYS_DIAG_NATIVE_EV not served (E_OP), no ctl diag command, one op fewer)\n");
-#endif
  return 0;
 }

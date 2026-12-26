@@ -40,7 +40,7 @@ static int packet_read(struct ub_power_packet *packet){
  if(close(fd))rc=-1;
  return rc;
 }
-/* ARM EABI clock_gettime263 exists on the player's4.4 kernel. This avoids
+/* ARM EABI clock_gettime (263) exists on the player's 4.4 kernel. This avoids
  * a GLIBC_2.17 clock symbol and never probes newer time64 syscalls. */
 static int packet_now(uint32_t *now){struct time32 t;if(syscall(263L,1,&t))return -1;*now=(uint32_t)t.sec;return 0;}
 static int packet_send(const struct ub_power_packet *packet){return EV_send_message(UB_POWER_QUEUE,sizeof *packet,packet,UB_POWER_SENDER);}

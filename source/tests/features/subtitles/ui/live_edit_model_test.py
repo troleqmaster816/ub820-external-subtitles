@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""live_edit_model_test: an exhaustive state-space check of apl_dispsrv's live-edit owner (features/subtitles/ui/
-live_edit.c) against bdplay's one live-edit slot (hosts/bdplay/controller.c) over the bus, with Helper's modules
-. Pure Python, no build, no device. Run by tests/run_tests.py (job live_edit_model_test).
+"""Model Helper's live edits over the bus. The owner in features/subtitles/ui/live_edit.c
+communicates with one edit slot in features/subtitles/host/controller.c.
+Run by tests/run_tests.py (job live_edit_model_test). Pure Python, no build or device.
+This checks the model. For the C behavior see tests/hosts/dispsrv/live_edit_test.c
+and tests/integration/dispsrv_bdplay_e2e.c. The model includes the message order of
+platform/bus/client.c and server.c, the subtitle link and both editing windows.
 
-What it covers, honestly: it executes a model, not the C code. Every guard and answer it models names its seam id
-(C* controller.c, B* platform/bus client.c/server.c, L* sub_link.c, G* picker.c's GREEN before the owner, T* timing.c);
-the C code's agreement with these rules is the business of tests/hosts/dispsrv/live_edit_test.c (one test per row of
-the evidence table and per counterexample below) and tests/integration/dispsrv_bdplay_e2e.c (E4d, E10-E12). This file
-holds the small configurations only: the code before the owner (CUR, the Synchronization core in sub_link.c and
-GREEN in picker.c, both of which retired an edit on STATUS), one mutant per rule of the owner (each reverts one rule
-and must be caught by the invariant it targets), and each mutant's twin (the same faults with the owner's rules and
-bdplay's new answers, which must hold). The large combined-fault configurations of the same model are not run here.
-Every run is explored completely (BFS to the end); a cut run fails.
+NEW uses the live-edit owner. CUR is a negative control in which Synchronization
+and GREEN manage edits separately and can retire them based on STATUS alone.
+Each mutant disables a rule or injects a fault. Its twin uses the owner's rules
+and controller replies under the same conditions. The expected invariants and
+counterexamples are declared per configuration. Each run must finish the full
+breadth-first search within its bounds.
 
 Invariants:
   I1 NO-ORPHAN       in every quiescent state bdplay holds no edit
@@ -50,14 +50,14 @@ class S:
     slot_par: str = ''
     slot_ph: int = NONE
     cval: int = 0                     # the value in effect (D or the level), abstract 0..2
-    raw: int = 0                      # GREEN: the base level no percent names (C16, picker.c)
-    cfails: int = 0                   # brightness.cancel_failures (C15)
+    raw: int = 0                      # GREEN: the base level no percent names
+    cfails: int = 0                   # brightness.cancel_failures
     line: int = 0                     # a LINE question out (bd.line_q.seq)
     line_tk: int = 0
     line_id: int = 0
     play: int = 1                     # bd.state.epoch
-    ending: int = 0                   # the life is no longer current, ctl_settle not run yet (ctl_live() == 0, C18)
-    noavail: int = 0                  # GREEN: brightness_available == 0 while live (C16)
+    ending: int = 0                   # the life is no longer current, ctl_settle not run yet (ctl_live() == 0)
+    noavail: int = 0                  # GREEN: brightness_available == 0 while live
     inc: int = 1                      # bdplay's incarnation
     saved: int = 0
     commit_pending: int = 0
@@ -70,14 +70,14 @@ class S:
     c2s: tuple = ()                   # sent, not yet taken by bdplay
     s2c: tuple = ()                   # answers and receipts (ordered mode: STATUS too)
     st: tuple = ()                    # unordered mode: STATUS
-    down: int = 0                     # the connection is down, same bdplay (B9)
-    refused: int = 0                  # LINK_REFUSED (B8)
-    blocked: int = 0                  # sub_link_send refused locally (L5)
-    cl_inc: int = 1                   # sl.server (L1): the client's incarnation number
+    down: int = 0                     # the connection is down, same bdplay
+    refused: int = 0                  # LINK_REFUSED
+    blocked: int = 0                  # sub_link_send refused locally
+    cl_inc: int = 1                   # sl.server: the client's incarnation number
     have: int = 1                     # sl.have_status
     view: tuple = (0, '', NONE, 1, 1, 0)   # the last decoded STATUS: (edit, par, phase, play, inc, cval)
     drift: int = 0                    # every STATUS from now does not decode (a reader/writer drift)
-    # ---- the owner record (NEW: live_edit.c; CUR: sy / brightness)
+    # ---- active edit (NEW uses the owner, CUR has separate controls)
     rid: int = 0
     rpar: str = ''
     rep: int = 0                      # the playback it was begun in
@@ -142,7 +142,7 @@ class Cfg:
     kinds: str = 'S'
     ctl: str = ''                     # 'new' or 'old' controller answers (default: new for NEW, old for CUR)
     ordered: bool = True
-    bad_unknown: bool = False         # a STATUS reader that refuses saved == UNKNOWN (L2: the device failure)
+    bad_unknown: bool = False         # a STATUS reader that rejects saved == UNKNOWN
     cdefect: bool = False             # defect injection: every GREEN CANCEL refused, edit kept
     windows: int = 2
     keys: int = 0
@@ -163,8 +163,8 @@ class Cfg:
     block: int = 0
     stray: int = 0
     abortdef: int = 0
-    src: int = 0                      # a new subtitle source or engine start in the same playback (C20)
-    refsame: int = 0                  # the same bdplay refuses the link (B8 E_ROLE): our connection ends, DETACHED
+    src: int = 0                      # a new subtitle source or engine start in the same playback
+    refsame: int = 0                  # the same bdplay refuses the link (E_ROLE): our connection ends, DETACHED
     mut: str = ''
     expect: str = ''                  # the verdicts this configuration must give, e.g. 'I1' (violated) or ''
 
@@ -183,8 +183,8 @@ def status_msg(s):
 
 
 def emit(s, cfg, answer=None, status=True, receipts=()):
-    """one controller turn's output in the bus's order (B11, server.c): receipts, the topics rendered now, then
-    the pending answer (C21, controller.c)"""
+    """one controller turn's output in the bus's order (server.c): receipts, the topics rendered now, then
+    the pending answer (controller.c)"""
     msg = status_msg(s) if status else None
     if cfg.ordered:
         q = s.s2c + tuple(receipts)
@@ -198,91 +198,91 @@ def emit(s, cfg, answer=None, status=True, receipts=()):
 
 
 def line_receipt(s, outcome, value=0):
-    """line_end (C12, controller.c): the LINE's receipt"""
+    """line_end (controller.c): the LINE's receipt"""
     return replace(s, line=0, line_tk=0, line_id=0), ('R', 'L', s.line_id, s.line_tk, 'TERM', outcome, value)
 
 
 def ctl_request(s, cfg, op, eid, par, ep, v, tk, src=0):
-    """process() then brightness_request / sync_request (C1-C16), the new or the old answers. A list of (label, state)."""
+    """process() then brightness_request / sync_request, the new or the old answers. A list of (label, state)."""
     new = cfg.ctl == 'new'
     a = lambda *r: ('A', op, eid, tk) + r
-    if ep != s.play:                                            # C1 controller.c
+    if ep != s.play:                                            # reject a playback change
         return [('', emit(s, cfg, a('REFUSED', 'PLAYBACK'), status=False))]
     if op == 'B':
-        if s.slot_ph != NONE:                                   # C3 BUSY, retried past the give-up (B2, B3)
+        if s.slot_ph != NONE:                                   # BUSY, retried past the give-up
             return [('', emit(s, cfg, a('ABANDONED'), status=False))]
-        if s.ending or (par == GREEN and s.noavail):            # C4, C5
+        if s.ending or (par == GREEN and s.noavail):            # no live engine for BEGIN
             return [('', emit(s, cfg, a('REFUSED', 'NO_ENGINE'), status=False))]
         x = replace(s, slot_id=eid, slot_par=par, slot_ph=PREV, cfails=0, raw=0, base=s.cval, admitted=s.admitted | {eid})
-        # C4, C5; the DONE answer carries the admitted value
+        # the DONE answer carries the admitted value
         out = [('', emit(x, cfg, a('DONE', s.cval)))]
         if par == GREEN and s.b_raw > 0:
             y = replace(x, raw=1, b_raw=s.b_raw - 1)
             out.append(('base level raw', emit(y, cfg, a('DONE', s.cval))))
         return out
-    if not (s.slot_ph != NONE and s.slot_id == eid and s.slot_par == par):   # C6
+    if not (s.slot_ph != NONE and s.slot_id == eid and s.slot_par == par):   # the operation must match the active edit and parameter
         return [('', emit(s, cfg, a('REFUSED', 'STALE'), status=False))]
-    if s.slot_ph == COMM:                                       # C7 BUSY past the give-up
+    if s.slot_ph == COMM:                                       # BUSY past the give-up
         return [('', emit(s, cfg, a('ABANDONED'), status=False))]
     if src and op in ('P', 'C') and v != s.base:                # I8: the owner sends a value from a STATUS read before BEGIN
         s = replace(s, wrongval=1)
     rec = ()
     if op == 'P':
-        if par == GREEN and s.ending:                           # C14 text_level_set
+        if par == GREEN and s.ending:                           # text_level_set
             return [('', emit(s, cfg, a('REFUSED', 'NO_ENGINE'), status=False))]
-        if s.line:                                              # C8
+        if s.line:                                              # PREVIEW invalidates the outstanding line request
             s, r = line_receipt(s, 'STALE')
             rec = (r,)
         x = replace(s, cval=v, raw=0)
-        return [('', emit(x, cfg, a('DONE'), receipts=rec))]  # C8, C14
-    if op == 'L':                                               # C11: one question, DEFERRED
+        return [('', emit(x, cfg, a('DONE'), receipts=rec))]  # send the line receipt with the preview result
+    if op == 'L':                                               # one question, DEFERRED
         if s.line:
             s, r = line_receipt(s, 'STALE')
             rec = (r,)
         x = replace(s, line=1, line_tk=tk, line_id=eid)
         return [('', emit(x, cfg, a('DEFER'), receipts=rec, status=False))]
     if op == 'X':
-        if s.line:                                              # C9
+        if s.line:                                              # CANCEL also ends the line request
             s, r = line_receipt(s, 'STALE')
             rec = (r,)
         x = replace(s, slot_id=0, slot_par='', slot_ph=NONE, cancelled=s.cancelled | {eid})
         if par == GREEN and cfg.cdefect:                        # defect injection: refused, edit kept, forever
             return [('', emit(s, cfg, a('REFUSED', 'IO'), receipts=rec, status=False))]
         out = []
-        if par == GREEN and s.b_cfail > 0 and s.cfails == 0:    # C15: a first failure keeps the edit
+        if par == GREEN and s.b_cfail > 0 and s.cfails == 0:    # a first failure keeps the edit
             out.append(('cancel fails once', emit(replace(s, cfails=1, b_cfail=s.b_cfail - 1), cfg, a('REFUSED', 'IO'),
                                                   receipts=rec, status=False)))
-        if par == GREEN and s.cfails >= 1:                      # C15: the second failure ends it
+        if par == GREEN and s.cfails >= 1:                      # the second failure ends it
             out.append(('cancel fails, ended', emit(replace(x, cancelled=s.cancelled, ctl_ended=s.ctl_ended | {eid}),
                                                     cfg, a('REFUSED', 'IO'), receipts=rec)))
-        out.append(('', emit(x, cfg, a('DONE'), receipts=rec)))   # C9, C15
+        out.append(('', emit(x, cfg, a('DONE'), receipts=rec)))   # successful cancellation
         return out
     if op == 'C':
-        if s.line:                                              # C10 BUSY 50 ms: retried until the LINE ends
+        if s.line:                                              # BUSY 50 ms: retried until the LINE ends
             return []
         lagging = s.cval != v or (par == GREEN and s.raw)
         if par == SYNC:
-            if lagging:                                         # C10 (new: LAG)
+            if lagging:                                         # (new: LAG)
                 return [('', emit(replace(s, spur=1), cfg, a('REFUSED', 'LAG' if new else 'STALE'), status=False))]
-            if s.ending:                                        # C10 (new: PLAYBACK)
+            if s.ending:                                        # (new: PLAYBACK)
                 return [('', emit(s, cfg, a('REFUSED', 'PLAYBACK' if new else 'STALE'), status=False))]
         else:
-            if s.ending:                                        # C16 !ctl_live (new: PLAYBACK)
+            if s.ending:                                        # !ctl_live (new: PLAYBACK)
                 return [('', emit(s, cfg, a('REFUSED', 'PLAYBACK' if new else 'STALE'), status=False))]
-            if s.noavail:                                       # C16 !available (new: NO_ENGINE)
+            if s.noavail:                                       # !available (new: NO_ENGINE)
                 return [('', emit(s, cfg, a('REFUSED', 'NO_ENGINE' if new else 'STALE'), status=False))]
-            if lagging:                                         # C16 (new: LAG)
+            if lagging:                                         # (new: LAG)
                 return [('', emit(replace(s, spur=1), cfg, a('REFUSED', 'LAG' if new else 'STALE'), status=False))]
-        out = [('', emit(replace(s, slot_ph=COMM, commit_pending=eid, commit_tk=tk), cfg, a('DEFER')))]   #
+        out = [('', emit(replace(s, slot_ph=COMM, commit_pending=eid, commit_tk=tk), cfg, a('DEFER')))]
         if s.b_lag > 0:                                         # a race this model does not name: the value moved
-            why = ('LAG' if new else 'STALE') if par == SYNC else 'IO'           # GREEN: C16 IO_ERROR
+            why = ('LAG' if new else 'STALE') if par == SYNC else 'IO'           # GREEN: IO_ERROR
             out.append(('commit lags', emit(replace(s, b_lag=s.b_lag - 1), cfg, a('REFUSED', why), status=False)))
         return out
     raise ValueError(op)
 
 
 def ctl_commit_end(s, cfg, code):
-    """C17: sync_saved_end after the store's answer or P3; GREEN brightness_tick"""
+    """Complete a save on the store reply or the 25 s deadline (sync_saved_end or brightness_tick)."""
     eid = s.commit_pending
     x = replace(s, slot_id=0, slot_par='', slot_ph=NONE, saved=code, commit_pending=0, commit_tk=0,
                 ctl_ended=s.ctl_ended | {eid})
@@ -290,7 +290,7 @@ def ctl_commit_end(s, cfg, code):
 
 
 def ctl_revert(s, cfg):
-    """C19 sv_session and C18 ctl_settle: the LINE ends ABORTED, a PREVIEW of either param is
+    """sv_session and ctl_settle: the LINE ends ABORTED, a PREVIEW of either param is
     reverted; a COMMIT goes on"""
     rec = ()
     if s.line:
@@ -310,7 +310,7 @@ def decode(s, cfg, msg, bad=False):
 
 
 def client_status(s, cfg, msg, bad=False):
-    """L2 on_topic STATUS (sub_link.c). The old link kept the last one on a decode failure; the new sets have_status = 0"""
+    """on_topic STATUS (sub_link.c). Decode failure clears have_status. CUR keeps the last snapshot."""
     v = decode(s, cfg, msg, bad)
     if v is None:
         return s if cfg.policy == 'CUR' else replace(s, have=0)
@@ -318,7 +318,7 @@ def client_status(s, cfg, msg, bad=False):
 
 
 def client_answer(s, msg, lost=False):
-    """L3 tk_note (sub_link.c): the owner's ticket takes the answer or receipt"""
+    """tk_note (sub_link.c): the owner's ticket takes the answer or receipt"""
     if s.ores and s.ores[0] in FINAL:
         return s
     if s.out and s.out[1] == msg[3] and s.out[3] == msg[2] and (s.out[0] == msg[1] or (s.out[0], msg[1]) == ('XE', 'X')):
@@ -345,9 +345,9 @@ def le_link_check(s):
     if not s.rid and not s.extra:
         return s
     inc = s.cl_inc
-    if m('server-zero-on-bad-status') and not s.have:   # sub_link_server() is 0 when have_status == 0 (L4)
+    if m('server-zero-on-bad-status') and not s.have:   # sub_link_server() is 0 when have_status == 0
         inc = 0
-    if m('owner-reads-mirror') and s.down:               # sub_link_server() is 0 while the link is down (L4)
+    if m('owner-reads-mirror') and s.down:               # sub_link_server() is 0 while the link is down
         inc = 0
     if s.refused and m('link-refused-keeps-owed'):
         return s
@@ -377,7 +377,7 @@ def le_reduce(s):
         if kind == 'LOST':                                      # admitted or not: unknown, a CANCEL decides
             x = replace(s, adm=1, closing='l')
             return replace(x, wres=('L', s.rid)) if win_of_rec(s) and not s.closing else x
-        return end_rec(s)                                       # REFUSED (any), ABANDONED: never admitted (C1-C5)
+        return end_rec(s)                                       # REFUSED (any), ABANDONED: never admitted
     if op == 'P':
         if kind == 'DONE':
             return replace(s, conf=int(v == s.val))
@@ -426,10 +426,10 @@ def le_reduce(s):
 
 
 def le_send(s):
-    """the next op of the record, one at a time; nothing while the link is not ready or refuses locally (L5)"""
+    """the next op of the record, one at a time; nothing while the link is not ready or refuses locally"""
     if s.out or s.down or s.refused or s.blocked:
         return s
-    if m('send-blocked-by-bad-status') and not s.have:          # sub_link_send gated on sub_link_up (L4, L5)
+    if m('send-blocked-by-bad-status') and not s.have:          # sub_link_send gated on sub_link_up
         return s
     if s.extra:
         eid, par, ep = s.extra[0]
@@ -447,7 +447,7 @@ def le_send(s):
     elif s.wl:
         op, v, s = 'L', 1, replace(s, wl=0)
     elif s.wc:
-        if m('commit-value-from-status'):                      # sub_link.c: the COMMIT's value from STATUS
+        if m('commit-value-from-status'):                      # CUR takes the commit value from STATUS
             if not s.have:
                 return s
             op, v, s = 'C', s.view[5], replace(s, wc=0)
@@ -467,7 +467,7 @@ def le_send(s):
 def le_pump(s):
     s = le_link_check(s)
     if m('retire-on-status') and s.rid and s.adm and not s.out and s.have and not owned_by_view(s):
-        s = end_rec(s)                                          # the old rule (sub_link.c's sy core, picker.c's GREEN)
+        s = end_rec(s)                                          # CUR retires edits from status alone
     if s.out and s.ores and s.ores[0] in FINAL:
         s = le_reduce(s)
         s = le_link_check(s)
@@ -490,17 +490,17 @@ def le_end(s, par, eid):
     return le_pump(s)
 
 
-# ================================================================ the owner before (CUR: sub_link.c sy core, picker.c GREEN)
+# ==== CUR negative control, separate synchronization and brightness edits
 def owned_by_view(s):
     return s.rid and s.view[0] == s.rid and s.view[1] == s.rpar and s.view[2] != NONE
 
 
 def cur_up(s):
-    return s.have and not s.down and not s.refused                  # L4 sub_link_up (sub_link.c)
+    return s.have and not s.down and not s.refused                  # sub_link_up (sub_link.c)
 
 
 def settle_cur(s):
-    """sub_link.c sy_end/sy_settle and picker.c brightness_settle/brightness_pump"""
+    """CUR settles synchronization and brightness separately from link status and replies."""
     if s.out and s.ores and s.ores[0] in FINAL:
         op = s.out[0]
         r = s.ores
@@ -523,13 +523,13 @@ def settle_cur(s):
             if r[0] == 'ABANDONED' and owned:
                 s = replace(s, wx=1)
             elif r[0] == 'REFUSED' and owned and s.rpar == GREEN:
-                s = replace(s, wx=1)                            # picker.c
+                s = replace(s, wx=1)                            # brightness
             else:
                 s = replace(s, adm=0, rid=0, wx=0)
     if not s.rid or s.out:
         return s
     gone = replace(s, adm=0, rid=0, wx=0, wc=0, cir=0, wres=('L', s.rid) if win_of_rec(s) else s.wres)
-    if not cur_up(s) or s.cl_inc != s.rsrv or s.view[3] != s.rep:   # sub_link.c, picker.c
+    if not cur_up(s) or s.cl_inc != s.rsrv or s.view[3] != s.rep:   # both controls
         return gone
     if s.adm and not owned_by_view(s):                              # sub_link.c, picker.c
         return gone
@@ -537,7 +537,7 @@ def settle_cur(s):
 
 
 def pump_cur(s):
-    if s.out or s.queued or not cur_up(s) or s.blocked:            # L5: sub_link_send needs sub_link_up
+    if s.out or s.queued or not cur_up(s) or s.blocked:            # sub_link_send needs sub_link_up
         return s
     if s.wx:
         if not s.rid:
@@ -575,7 +575,7 @@ def window_teardown(s, cfg, lost=False):
         s = replace(s, false_lost=s.false_lost + 1)
     par = s.wpar
     s = replace(s, win=0, wid=0, wpar='', torn=s.torn | {eid}, wres=())
-    if cfg.policy == 'CUR':                                     # T2 timing.c, sy_cancel sub_link.c
+    if cfg.policy == 'CUR':                                     # CUR cancellation by the window
         if s.rid != eid:
             return s
         if s.wc or (s.out and s.out[0] == 'C'):
@@ -587,7 +587,7 @@ def window_teardown(s, cfg, lost=False):
 
 
 def window_check(s, cfg):
-    """the window's tick (T5): its edit ended (applied: closes keeping; else lost), or a decoded STATUS of a newer
+    """the window's tick: its edit ended (applied: closes keeping; else lost), or a decoded STATUS of a newer
     playback (positive evidence)"""
     if not s.win:
         return s
@@ -654,7 +654,7 @@ def steps(s, cfg):
     # ---- the link
     if s.queued and not s.c2s and not s.down and not s.refused and s.cl_inc == s.inc:
         out.append(('send', 'sys', replace(s, c2s=s.queued[:1], queued=s.queued[1:])))
-    if s.queued and s.b_abandon > 0:                            # B2: given up before it was sent
+    if s.queued and s.b_abandon > 0:                            # given up before it was sent
         q = s.queued[0]
         x = replace(s, queued=s.queued[1:], b_abandon=s.b_abandon - 1)
         out.append(('abandon', 'fault', client_answer(x, ('A', q[1], q[2], q[6], 'ABANDONED'))))
@@ -692,7 +692,7 @@ def steps(s, cfg):
     if s.commit_pending:
         out.append(('store SAVED', 'sys', ctl_commit_end(s, cfg, SAVED)))
         out.append(('P3 UNKNOWN', 'sys', ctl_commit_end(s, cfg, UNKNOWN)))
-    if s.line:                                                  # C12 sync_line_poll
+    if s.line:                                                  # sync_line_poll
         ok = s.slot_ph == PREV and s.slot_id == s.line_id
         if ok:
             y, r = line_receipt(replace(s, cval=2), 'APPLIED', 2)
@@ -701,12 +701,12 @@ def steps(s, cfg):
             out.append(('no line there', 'sys', emit(y, cfg, receipts=(r,), status=False)))
         y, r = line_receipt(s, 'STALE')
         out.append(('line timeout 2 s' if ok else 'line stale', 'sys', emit(y, cfg, receipts=(r,), status=False)))
-        if s.b_abortdef > 0:                                    # C13 controller.c: ABORTED, the edit untouched
+        if s.b_abortdef > 0:                                    # controller.c: ABORTED, the edit untouched
             y, r = line_receipt(replace(s, b_abortdef=0), 'ABORTED')
             out.append(('line ABORTED (pending without holder)', 'fault', emit(y, cfg, receipts=(r,), status=False)))
     if s.b_play > 0 and not s.ending:
         out.append(('life ends', 'fault', replace(s, ending=1, b_play=s.b_play - 1)))
-    if s.ending:                                                # C18 ctl_settle, then the epoch moves
+    if s.ending:                                                # ctl_settle, then the epoch moves
         y, rec = ctl_revert(s, cfg)
         out.append(('ctl_settle', 'sys', emit(replace(y, ending=0, play=s.play + 1), cfg, receipts=rec)))
     if s.b_noavail > 0 and not s.noavail:
@@ -717,13 +717,13 @@ def steps(s, cfg):
         out.append(('send refused locally', 'fault', replace(s, blocked=1, b_block=s.b_block - 1)))
     if s.blocked:
         out.append(('queue drains', 'sys', replace(s, blocked=0)))
-    if s.b_src > 0 and s.slot_ph != COMM and not s.ending:      # C20: a new source / engine start, same playback
+    if s.b_src > 0 and s.slot_ph != COMM and not s.ending:      # a new source / engine start, same playback
         y = replace(s, b_src=s.b_src - 1, cval=1 - s.cval if s.cval in (0, 1) else 0, raw=0)
         if y.slot_ph == PREV:                                   # (sync), via (GREEN)
             y = replace(y, ctl_ended=y.ctl_ended | {y.slot_id}, slot_id=0, slot_par='', slot_ph=NONE)
         out.append(('new source or engine', 'fault', emit(y, cfg)))
-    if s.b_refsame > 0 and not s.refused and not s.down:        # B8 E_ROLE from the same bdplay: our connection ends
-        y, rec = ctl_revert(replace(s, b_refsame=0, refused=1, queued=(), c2s=(), s2c=(), st=()), cfg)   # C19
+    if s.b_refsame > 0 and not s.refused and not s.down:        # E_ROLE from the same bdplay: our connection ends
+        y, rec = ctl_revert(replace(s, b_refsame=0, refused=1, queued=(), c2s=(), s2c=(), st=()), cfg)   # detach and discard queued messages
         y = replace(y, s2c=(), st=())
         if s.out:
             lost = 'ABANDONED' if any(q[6] == s.out[1] for q in s.queued) else 'LOST'
@@ -731,10 +731,10 @@ def steps(s, cfg):
         out.append(('link refused (same bdplay)', 'fault', y))
     if s.refused and (s.s2c or s.st or s.c2s):                  # nothing reaches a refused link
         out.append(('connection gone', 'sys', replace(s, s2c=(), st=(), c2s=())))
-    if s.b_detach > 0 and not s.down and not s.refused:         # C19: DETACHED reverts; the link resumes, replays
+    if s.b_detach > 0 and not s.down and not s.refused:         # DETACHED reverts; the link resumes, replays
         y, rec = ctl_revert(replace(s, b_detach=s.b_detach - 1), cfg)
         out.append(('detach+resume', 'fault', emit(y, cfg, receipts=rec)))
-    if s.b_resume > 0 and not s.down and not s.refused:         # B9: a superseding HELLO, no DETACHED: the edit stays
+    if s.b_resume > 0 and not s.down and not s.refused:         # a superseding HELLO, no DETACHED: the edit stays
         out.append(('link down (same bdplay)', 'fault', replace(s, down=1, b_resume=s.b_resume - 1)))
     if s.down:
         out.append(('link up (resumed)', 'sys', replace(s, down=0)))
@@ -743,13 +743,13 @@ def steps(s, cfg):
                     ctl_ended=s.ctl_ended | ({s.slot_id} if s.slot_ph else set()), slot_id=0, slot_par='',
                     slot_ph=NONE, commit_pending=0, commit_tk=0, saved=0, cval=0, raw=0, c2s=(), s2c=(), st=(), down=0)
         out.append(('bdplay restart', 'fault', x))
-        if s.b_refuse > 0:                                       # B8: another build answers: refused for good
+        if s.b_refuse > 0:                                       # another build answers: refused for good
             y = replace(x, b_refuse=0, refused=1, queued=())
             if s.out:
                 lost = 'ABANDONED' if any(q[6] == s.out[1] for q in s.queued) else 'LOST'
                 y = replace(y, ores=(lost, 'NEG') if lost == 'ABANDONED' else ('LOST',))
             out.append(('bdplay restart, link refused', 'fault', y))
-    if s.cl_inc != s.inc and not s.refused:                     # L1 on_link(READY, resumed 0), B7 incarnation_end
+    if s.cl_inc != s.inc and not s.refused:                     # on_link(READY, resumed 0) ends the old incarnation
         x = replace(s, cl_inc=s.inc, have=0, view=(s.view[0], s.view[1], s.view[2], s.view[3], s.view[4], s.view[5]))
         if x.out:
             lost = 'ABANDONED' if any(q[6] == x.out[1] for q in x.queued) else 'LOST'
@@ -894,12 +894,12 @@ def explore(cfg, limit=2500000):
 
 A = dict
 CONFIGS = [
-    # ---- the code before the owner (CUR: sub_link.c's sy core, picker.c's GREEN) and the old controller answers
-    Cfg('cur-bad-unknown', 'CUR', bad_unknown=True, expect='I1/I2'),          # the device failure (STATUS reader drift)
+    # ---- CUR negative control with separate edit handlers and old controller answers
+    Cfg('cur-bad-unknown', 'CUR', bad_unknown=True, expect='I1/I2'),          # STATUS decoder rejects the saved state
     Cfg('cur-bad-unknown-green', 'CUR', kinds='SG', bad_unknown=True, expect='I1/I2'),
     Cfg('cur-corrupt1', 'CUR', kinds='SG', corrupt=1, expect='I1/I2'),          # any undecodable STATUS
     Cfg('cur-lost1', 'CUR', lost=1, expect='I1/I2'),                            # a BEGIN answer LOST
-    Cfg('cur-resume-keep', 'CUR', kinds='SG', resume=1, expect='I1/I2'),        # B9 + L4: a reconnect to the same bdplay
+    Cfg('cur-resume-keep', 'CUR', kinds='SG', resume=1, expect='I1/I2'),        # a reconnect to the same bdplay
     Cfg('cur-play-detach', 'CUR', kinds='SG', play=1, detach=1),
     Cfg('cur-restart', 'CUR', kinds='SG', restart=1),
     # ---- one mutant per rule of the owner: each reverts one rule (or injects the defect named)
@@ -929,8 +929,8 @@ CONFIGS = [
 ]
 # each mutant's configuration again with the owner's rules and the new controller answers: it must hold everywhere
 # (the twin of mut-uncapped-cancel runs under the defect injection "every GREEN CANCEL refused, the edit kept", which
-# the controller cannot do (C15): the owner's cap ends the record after two refusals and logs it; I1 is the stated
-# residual of the CANCEL exception)
+# the controller cannot do. The owner ends the record after two refusals and logs it.
+# The forced failure can leave an orphaned edit, so the twin expects an I1/I2 violation.)
 CONFIGS += [replace(c, name='twin-' + c.name[4:], mut='', ctl='', expect='I1/I2' if c.cdefect else '') for c in CONFIGS
             if c.name.startswith('mut-')]
 
@@ -957,7 +957,7 @@ def main():
         print(f"live_edit_model_test FAILED: {len(bad)} of {len(todo)} configurations not as declared: {', '.join(bad)}")
         return 1
     print(f"live_edit_model_test passed: {len(todo)} configurations as declared, every run complete ({states} states: "
-          f"{sum(1 for c in todo if c.policy == 'CUR')} of the code before the owner, "
+          f"{sum(1 for c in todo if c.policy == 'CUR')} negative controls, "
           f"{sum(1 for c in todo if c.name.startswith('mut-'))} mutants caught, {sum(1 for c in todo if c.name.startswith('twin-'))} twins hold)")
     return 0
 

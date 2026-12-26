@@ -13,7 +13,7 @@ int UFS_ReadDir(uint32_t handle,void *record,void **result){
  unsigned char *r=record;(void)handle;
  /* generated: files f<generated-1>.srt .. f000.srt in descending (raw
   * directory) order, then one folder at the very end. */
- /* generated_dirs: folders !Folder000.. that sort before ".." (CP-3). */
+ /* generated_dirs: folders !Folder000.. that sort before "..". */
  if(generated_dirs){
   if(next_name==generated_dirs){*result=0;return 0;}
   r[10]=4;snprintf((char *)r+11,32,"!Folder%03u",next_name++);*result=record;return 0;
@@ -76,7 +76,7 @@ int main(void){
  for(uint32_t i=2;i<UB_MAX_ITEMS;i++){char want[16];snprintf(want,sizeof want,"F%03u.srt",i-2);assert(!strcmp(list.items[i].name,want));}
  assert(strstr(list.message,"limited to its first 64 entries"));generated=0;cases++;
  /* The synthetic parent row stays first and survives the limit, even when
-  * folder names sort before ".." (CP-3). */
+  * folder names sort before "..". */
  generated_dirs=3;
  assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==4);
  assert(!strcmp(list.items[0].name,"..")&&!strcmp(list.items[0].path,"/mnt/usb")&&!strcmp(list.items[1].name,"!Folder000"));cases++;

@@ -1,10 +1,10 @@
-/* engage faked for bdplay's step-6f tests, with Helper, host only: a process of its own (forked by the test; a restart
+/* engage faked for bdplay's bus tests, with Helper, host only: a process of its own (forked by the test; a restart
  * is a new process, so bdplay's client meets a new engage incarnation, bus.h: resumed 0) running the real bus server
  * (platform/bus/server.c), serving what bdplay's controller asks of engage: SYS_BDPLAY_HINT, the facts and the user's
  * sync save of the SUBMEM and ENCODINGS producer (STORE_STAGE_SUBMEM, STORE_COMMIT_SUBMEM, STORE_STAGE_ENC)
- * and STORE_GET(ENCODINGS), and GREEN's STYLE_GREEN_COMMIT (4.4, deferred until the test settles it). Every request is decoded with the production codecs and logged in
+ * and STORE_GET(ENCODINGS), and GREEN's STYLE_GREEN_COMMIT (deferred until the test settles it). Every request is decoded with the production codecs and logged in
  * memory shared with the test; the store's decisions are the test's (ef->*_mode, ef_settle): the store itself and the
- * real SUBMEM owner have their own tests (store_core_test K1-K21, submem_cover_test, submem_owner_test K20). A deferred
+ * real SUBMEM owner have their own tests (store_core_test, submem_cover_test, submem_owner_test). A deferred
  * COMMIT is settled on the fake's own thread when the test asks. ef_on_birth runs first in each new engage process:
  * the test makes it the engage the bus authenticates (its engage lock names its pid). Include after bdplay_units.h. */
 #ifndef UB_TEST_ENGAGE_FAKE_H

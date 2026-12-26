@@ -1,0 +1,97 @@
+{
+ "title": "The decoder child exits cleanly when its parent closes the lane",
+ "mutants": [
+  {
+   "name": "lane_reset_is_failure",
+   "what": "ECONNRESET (the parent closed with our record unread) counted as the child's failure",
+   "job": "pcm_source",
+   "cases": [
+    "peer_close"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " if (n==-2 || (n==-1 && errno==ECONNRESET)) d->closed=1;",
+     "new": " if (n==-2) d->closed=1;"
+    }
+   ]
+  },
+  {
+   "name": "lane_eof_is_failure",
+   "what": "EOF on the lane counted as the child's failure",
+   "job": "pcm_source",
+   "cases": [
+    "peer_close"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " if (n==-2 || (n==-1 && errno==ECONNRESET)) d->closed=1;",
+     "new": " if (n==-1 && errno==ECONNRESET) d->closed=1;"
+    }
+   ]
+  },
+  {
+   "name": "lane_pipe_is_failure",
+   "what": "EPIPE (a send after the parent's close) counted as the child's failure",
+   "job": "pcm_source",
+   "cases": [
+    "peer_close"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " if (r<0 && (errno==EPIPE || errno==ECONNRESET)) d->closed=1;",
+     "new": " if (r<0 && errno==ECONNRESET) d->closed=1;"
+    }
+   ]
+  },
+  {
+   "name": "lane_close_is_failure",
+   "what": "Exit with failure code 72 when the parent closes the lane",
+   "job": "pcm_source",
+   "cases": [
+    "peer_close"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " return session(d) || (d->closed && !d->refused);",
+     "new": " return session(d);"
+    }
+   ]
+  },
+  {
+   "name": "read_error_reply_dropped",
+   "what": "bdv closes after a failed stick read without stating it: the child exits 0 as for a revocation",
+   "job": "flac_test",
+   "cases": [
+    "read_failure_stated"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "   ub_bus_send_frame(s->fd,s->bytes,len);\n",
+     "new": "   (void)len;\n"
+    }
+   ]
+  },
+  {"name": "read_failure_as_revocation", "what": "bdv takes a failed stick read or media check for a revocation (no error reply)", "job": "flac_test", "cases": ["read_failure_stated"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (!current_media(r)) return wanted(r)?-1:0;", "new": "if (!current_media(r)) return 0;"}, {"file": "hosts/bdv/audio_io.c", "old": "if (!got) return wanted(r)?-1:0;", "new": "if (!got) return 0;"}]},
+  {
+   "name": "read_refusal_ignored",
+   "what": "The child forgets bdv's stated read failure once the lane closes (exit 0)",
+   "job": "flac_test",
+   "cases": [
+    "read_failure_stated"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": " return session(d) || (d->closed && !d->refused);",
+     "new": " return session(d) || d->closed;"
+    }
+   ]
+  },
+  {"name": "lane_open_after_revoked_call", "what": "a call a newer pick revoked leaves its lane open: a posted read follows it into the child", "job": "flac_test", "cases": ["muted_in_call"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (best->lane && best->lane->busy) stream_close(best);\n", "new": ""}]}
+ ]
+}

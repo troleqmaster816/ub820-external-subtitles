@@ -1,7 +1,7 @@
 /* Classic layout against native captures (ARM, qemu-arm, firmware FreeType).
  *   subtext_layout_test <libfreetype.so.6.3.22> <f015003t.ttf> [<native-layout-test dir>]
- * The capture set (TEST-native-layout.srt + captures/<settings>/<cue start>.raw from
- * ubsubcap) stays outside the repository. Each capture is the native 1498x408 window
+ * The capture set (TEST-native-layout.srt + captures/<settings>/<cue start>.raw)
+ * stays outside the repository. Each capture is the native 1498x408 window
  * for one cue at known player settings; the cue text comes from our own SRT parser,
  * the layout from st_classic_layout and the pixels from st_classic_draw. Every
  * capture must match bit for bit. Without the directory, only built-in checks run. */
@@ -42,7 +42,7 @@ static const struct { const char *dir; struct st_classic_attrs a; const char *sr
  {"default", {0, -15, 0, 122, 1}, "TEST-native-layout.srt"}, {"normal-pos0", {0, 0, 0, 122, 1}, "TEST-native-layout.srt"},
  {"large", {0, -15, 2, 122, 1}, "TEST-native-layout.srt"}, {"small-pos-15", {0, -15, 1, 122, 1}, "TEST-native-layout.srt"},
  {"normal-pos-15-bottom0", {0, -15, 0, 122, 0}, "TEST-native-layout.srt"},
- /* wrap edge cases, to be captured: Normal, menu position 0 */
+ /* wrap edge cases: Normal, menu position 0 */
  {"wrap-normal-pos0", {0, 0, 0, 122, 1}, "TEST-native-wrap.srt"}};
 
 static int compare(const char *path, const uint32_t *px) {
@@ -67,7 +67,7 @@ static int compare(const char *path, const uint32_t *px) {
  * without the set's SRT. */
 static int capture_set(struct st_heap *heap, struct st_gcache *cache, const struct st_fchain *font, const char *root, uint32_t s) {
  static const struct st_parse_limits lim = {200000, 4096, 16, 8192};
- static const struct st_classic_paint paint = {217u * 0x010101u, 0};   /* the owner's text_level of the captures */
+ static const struct st_classic_paint paint = {217u * 0x010101u, 0};   /* text_level used in the captures */
  char path[1024];
  uint32_t n = 0, bom, conf, rep, dn;
  uint8_t *srt, *dec;
@@ -254,7 +254,7 @@ int main(int argc, char **argv) {
          f.line[1].bytes == 2 && f.line[1].utf8[0] == 'W');
    st_classic_frame_release(&heap, &f);
   }
-  {  /* the player's own layout table (0x45974, 16 words, ubsubcap, Normal, menu -15):
+  {  /* the player's own layout table (0x45974, 16 words, Normal, menu -15):
       * window 1498x408 at (211, 779), wrap width 1498, slot tops 118/186/254/322 (our
       * baselines are one pixel lower: TiDrawStringUTF8), font size 52 */
    static const int32_t T[16] = {0, 0, 211, 779, 1498, 408, 1498, 118, 186, 254, 322, 52, 2, 4, 2, 4};

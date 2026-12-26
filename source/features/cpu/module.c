@@ -384,7 +384,7 @@ static void answer_refresh(uint32_t act,int valid,int code){
  * by an earlier run means that On never proved healthy (or the helper ended
  * within that interval, e.g. a power cycle), so startup does not turn it On
  * again; manual On still works. The marker is a CONFIG key: an automatic
- * attempt stages 1 with its own id, and only that stage's own settlement
+ * attempt stages a nonzero token with its own id, and only that stage's own settlement
  * SAVED, re-checked right before the launch, starts automatic On;
  * a clear not saved stays staged and goes with the
  * next flush. The marker holds this run's attempt token (nonzero; a 1 of an

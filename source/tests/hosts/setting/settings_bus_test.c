@@ -9,6 +9,7 @@
  *   P2  the Unlock disc controls row after DVD region while offered, no row while not
  *   P3  both offered: PAL DVD, then Unlock disc controls; every row at once fills SUB_ROWS_MAX, and the
  *       rows follow the focus (the focused row always in one of the ROWS slots)
+ *   P5  the SFTP row and its view (open, two acting rows, New password, the On/Off list, RETURN, the module leaving)
  *   U7  ub_original_ui_tick returning 0 stops a started adapter and closes its client (no GDK watch,
  *       the timer ends at its next call); afterwards neither a tick nor a render starts it again */
 #define main settings_tile_main
@@ -93,12 +94,68 @@ int main(void) {
   c=sub_rows(ids);
   assert(c==SUB_ROWS_MAX&&ids[0]==S_REGION&&ids[1]==S_DVD&&ids[2]==S_PAL&&ids[3]==S_UOP&&ids[4]==S_NETFLIX&&ids[c-1]==S_SAVE);
   /* more rows than slots: they follow the focus. Up from the first row wraps to the last, shown in the
-   * last slot (the rows from the second on); Down wraps back to the first slot's row (the fixture's
+   * last slot (the final ROWS entries); Down wraps back to the first slot's row (the fixture's
    * widgets are fakes: the last button text a render sets is the last slot's) */
   s.open=1;s.log_view=0;s.listing=LIST_NONE;s.selected=s.row_first=0;
   assert(sub_up()==1&&s.selected==c-1&&s.row_first==c-ROWS&&!strcmp(last_label,"Save log to USB"));
-  assert(sub_down()==1&&s.selected==0&&s.row_first==0&&!strcmp(last_label,"Helper log"));
+  assert(sub_down()==1&&s.selected==0&&s.row_first==0&&!strcmp(last_label,"SFTP"));   /* the ninth row: SFTP (then Dark menus, Helper log, Save log) */
   for(unsigned k=0;k<c;k++){assert(sub_down()==1&&s.selected-s.row_first<ROWS);}
+  s.open=0;
+ }
+ /* P4 a list open when its row stops being offered, or goes stale (the link lost), before the page redraws (the
+  * snapshot and the key in one tick): OK sends nothing and closes the list, as OK on such a row opens none */
+ {static uint8_t body[UB_SYS_TOPIC_MAX];struct ub_sys_snapshot snap;uint32_t n,t;
+  for(int lose=0;lose<2;lose++){
+   memset(&snap,0,sizeof snap);snap.hdr.epoch=9;snap.hdr.log_mode=UB_SYS_LOG_OFF;snap.facts.cpu_effective=0xffu;
+   for(unsigned id=1;id<=UB_SYS_O_LAST;id++){
+    struct ub_sys_option_rec *o=&snap.opt[id-1];o->id=(uint16_t)id;o->effect=UB_SYS_E_OK;o->requested=-1;o->saved=UB_SYS_SAVED_NONE;
+    o->avail=id==UB_SYS_O_BD_REGION||id==UB_SYS_O_DVD_REGION||id==UB_SYS_O_DVD_PAL;o->value=o->avail?0:-1;
+   }
+   for(unsigned id=1;id<=UB_SYS_A_LAST;id++){snap.act[id-1].id=(uint16_t)id;snap.act[id-1].saved=UB_SYS_SAVED_NONE;}
+   n=ub_sys_topic_put(body,sizeof body,&snap,UB_SYS_O_LAST,UB_SYS_A_LAST);assert(n);
+   helper_model_link(&hl.model,1);assert(!helper_model_system(&hl.model,body,n));
+   s.selected=2;s.listing=LIST_NONE;assert(sub_ok()==1&&s.listing==LIST_PAL);
+   if(lose)helper_model_link(&hl.model,0);
+   else{snap.opt[UB_SYS_O_DVD_PAL-1].avail=0;snap.opt[UB_SYS_O_DVD_PAL-1].value=-1;
+        n=ub_sys_topic_put(body,sizeof body,&snap,UB_SYS_O_LAST,UB_SYS_A_LAST);assert(n&&!helper_model_system(&hl.model,body,n));}
+   assert(hm_row_known(&hl.model,UB_SYS_O_DVD_PAL,&r)&&(lose?r.stale&&r.avail:!r.avail&&!r.stale));   /* the case itself */
+   t=hl.model.opt[UB_SYS_O_DVD_PAL].ticket;s.drop_sel=hm_choice_index(HM_LIST_ONOFF,UB_SYS_ON);
+   assert(sub_ok()==1&&s.listing==LIST_NONE&&hl.model.opt[UB_SYS_O_DVD_PAL].ticket==t);
+  }
+  helper_model_link(&hl.model,1);}
+ /* P5 SFTP: one row (after SSH, before Helper log) while the option is offered; OK opens the SFTP view; Up/Down
+  * only between SFTP and New password; OK on New password sends the action, on SFTP opens its On/Off list;
+  * RETURN closes the list, then the view (back on the row, the menu still open); the view closes when the
+  * option leaves */
+ {static uint8_t body[UB_SYS_TOPIC_MAX];struct ub_sys_snapshot snap;uint32_t n,t;unsigned c,k;
+  memset(&snap,0,sizeof snap);snap.hdr.epoch=10;snap.hdr.log_mode=UB_SYS_LOG_OFF;snap.facts.cpu_effective=0xffu;
+  snap.hdr.flags=UB_SYS_F_SSH_ENABLED;
+  for(unsigned id=1;id<=UB_SYS_O_LAST;id++){
+   struct ub_sys_option_rec *o=&snap.opt[id-1];o->id=(uint16_t)id;o->effect=UB_SYS_E_OK;o->requested=-1;o->saved=UB_SYS_SAVED_NONE;
+   o->avail=id==UB_SYS_O_BD_REGION||id==UB_SYS_O_SFTP;o->value=o->avail?0:-1;
+  }
+  for(unsigned id=1;id<=UB_SYS_A_LAST;id++){snap.act[id-1].id=(uint16_t)id;snap.act[id-1].saved=UB_SYS_SAVED_NONE;}
+  snap.act_note[UB_SYS_A_SFTP_NEW_PASS-1].len=8;memcpy(snap.act_note[UB_SYS_A_SFTP_NEW_PASS-1].text,"K7M3P9Q2",8);
+  n=ub_sys_topic_put(body,sizeof body,&snap,UB_SYS_O_LAST,UB_SYS_A_LAST);assert(n);
+  helper_model_link(&hl.model,1);assert(!helper_model_system(&hl.model,body,n));
+  c=sub_rows(ids);
+  assert(c==4&&ids[0]==S_REGION&&ids[1]==S_SSH&&ids[2]==S_SFTP&&ids[3]==S_LOG);
+  /* the keys with the view closed (as P1: the fixture's CTK makes no list window), the render below with it open */
+  s.open=0;s.log_view=0;s.sftp_view=0;s.listing=LIST_NONE;s.selected=2;s.row_first=0;
+  assert(sub_ok()==1&&s.sftp_view==1&&s.sftp_sel==0);
+  assert(sub_down()==1&&s.sftp_sel==1&&sub_down()==1&&s.sftp_sel==0&&sub_up()==1&&s.sftp_sel==1);
+  t=hl.model.act[UB_SYS_A_SFTP_NEW_PASS].ticket;k=hl.model.opt[UB_SYS_O_SFTP].ticket;
+  assert(sub_ok()==1&&hl.model.act[UB_SYS_A_SFTP_NEW_PASS].ticket!=t&&hl.model.opt[UB_SYS_O_SFTP].ticket==k&&s.sftp_view);
+  assert(sub_up()==1&&s.sftp_sel==0&&sub_ok()==1&&s.listing==LIST_SFTP&&option_of(LIST_SFTP)==UB_SYS_O_SFTP&&list_of(LIST_SFTP)==HM_LIST_ONOFF);
+  assert(sub_back()==1&&s.listing==LIST_NONE&&s.sftp_view);
+  s.window=(Widget)0x5005;
+  assert(sub_back()==1&&!s.sftp_view&&s.selected==2&&s.window==(Widget)0x5005);   /* back on the row: the menu stays (no close_sub) */
+  s.window=0;
+  /* the module leaves while the view is open: back to the rows */
+  assert(sub_ok()==1&&s.sftp_view);
+  snap.opt[UB_SYS_O_SFTP-1].avail=0;snap.opt[UB_SYS_O_SFTP-1].value=-1;
+  n=ub_sys_topic_put(body,sizeof body,&snap,UB_SYS_O_LAST,UB_SYS_A_LAST);assert(n&&!helper_model_system(&hl.model,body,n));
+  s.open=1;render_sub();assert(!s.sftp_view&&sub_rows(ids)==3);
   s.open=0;
  }
  /* a choice queued while engage does not answer */
@@ -114,6 +171,6 @@ int main(void) {
  ub_hook_render(view, 0, 0, 0);
  assert(!adapter_started && !hl.started && timeouts == before && gdk_inputs == 0);
  assert(ub_test_log_identities(UB_LOG_FILE, "setting", "ui_settings") == 1);   /* its identity line, once */
- puts("settings_bus_test passed (U4 start at first render, one timer, inert rows, a queued choice; P1 the PAL DVD row and P2 the disc-controls row only while offered, P3 both in order; U7 shutdown: stopped, closed, never restarted)");
+ puts("settings_bus_test passed (U4 start at first render, one timer, inert rows, a queued choice; P1 the PAL DVD row and P2 the disc-controls row only while offered, P3 both in order, P4 OK on an open list whose row is no longer offered or stale sends nothing; P5 the SFTP row and its view; U7 shutdown: stopped, closed, never restarted)");
  return 0;
 }

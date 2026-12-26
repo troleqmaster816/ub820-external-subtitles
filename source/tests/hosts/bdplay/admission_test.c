@@ -1,4 +1,4 @@
-/* The controller's admission (commit A), with Helper, host only: every request of bdplay.sock
+/* The controller's request admission, with Helper, host only: every request of bdplay.sock
  * through its one rule (ctl_rule_for, ctl_admit), through the real process() with the test engine in TEXT's place.
  * E1 between the controller's last life sample and a request is placed white-box and at once: the life record is
  * marked ENDING exactly as ub_hook_session_end's E1 does (state, ended_gen, the published words, under life_lock) while
@@ -13,13 +13,13 @@
  *                 malformed edit BAD_PATH
  *   admit_pure    an admission that answers GO read the life record exactly once (pre and post read none)
  *   admit_clock   the admission's clock fails: an untimed op is admitted, a timed one is BUSY with no effect; a record whose
- *                 clock fails later is late (P3 ends the sync COMMIT UNKNOWN)
- * Commit B (scopes, checked effect functions), on the manual deadline clock (ub_test_ctl_clock; the lifecycle's own for
+ *                 clock fails later is late (P3 is the sync save timeout, reported as UNKNOWN)
+ * Scope and effect checks use the manual deadline clock (ub_test_ctl_clock; the lifecycle's own for
  * the natural Open):
  *   due_boundary  per waiting record (SELECT, its RESTORE, A1, CP_ENC, LINE, ENC, the sync COMMIT's and GREEN's results):
  *                 read at due - 1 applied, at the due not; the due reached during the engine's snapshot; a LINE answer
- *                 after E1 (G1b); a due across the 32-bit wrap
- *   failure_paths a probe refusal and an engine failure at the due: TIMEOUT; after E1: K5's ABORTED, never REFUSED; the
+ *                 after E1; a due across the 32-bit wrap
+ *   failure_paths a probe refusal and an engine failure at the due: TIMEOUT; after E1: ABORTED by ctl_settle (K5), never REFUSED; the
  *                 return's probe past its own due is never posted
  *   sleep_no_spin the loop sleeps at most until a waiting record's due, never on an open engage ticket after P3; GREEN
  *                 and SET_ENCODING admitted before the first listing settle on their due turn (G10)
@@ -80,7 +80,7 @@ static void setup(void){
  assert(!ub_hook_set_display(0));ub_test_tick();
  ub_test_adm_clock_fail=0;
 }
-/* E1 as ub_hook_session_end makes it (lifecycle.c: ENDING, ended_gen, the published words, under life_lock), the
+/* E1 as ub_hook_session_end makes it (life_record.c: ENDING, ended_gen, the published words, under life_lock), the
  * controller taking no pass; and its undoing (test only: the same playback live again, nothing of it settled) */
 static void e1(void){life_lock();life.state=UB_LIFE_ENDING;life.ended_gen=life.gen;life_publish_locked();life_unlock();}
 static void e1_undo(void){life_lock();life.state=UB_LIFE_ACTIVE;life_publish_locked();life_unlock();}
@@ -238,7 +238,7 @@ static void admit_clock(void){
   cases++;}
 }
 
-/* ==== commit B: scopes, checked effect functions, facts by disc, the loop's dues ==== */
+/* ==== scopes, checked effect functions, facts by disc, the loop's dues ==== */
 static const char discA[]="0123456789abcdef0123456789abcdef",discB[]="fedcba9876543210fedcba9876543210",discC[]="00000000111111112222222233333333";
 /* the last receipt of request id (the diagnostic ring): 1 when there is one */
 static int rcpt(uint32_t id,uint32_t *outcome,int32_t *detail,int32_t *value){
@@ -287,7 +287,7 @@ static void due_boundary(void){
   clock_to(due+UB_RESTORE_EXTRA_MS-1u+(uint32_t)late);fe.ready=1;ub_test_tick();
   assert(rcpt(id,&o,&det,&val)&&o==UB_BUS_O_REFUSED&&det==(int32_t)UB_SUBTITLE_WHY_TIMEOUT&&val==(late?0:1));cases++;
  }
- /* G8: the clock reaches the due while the engine's snapshot is taken (under the engine's lock): the outcome read in
+ /* The clock reaches the due while the engine's snapshot is taken (under the engine's lock): the outcome read in
   * that snapshot is late, not committed */
  setup();prep_select();fe.ready_at_start=0;
  id=sel("/mnt/usb/sub/b.srt");ub_test_tick();due=bd.cand.scope.due;
@@ -327,7 +327,7 @@ static void due_boundary(void){
   clock_to(due-1u+(uint32_t)late);ub_test_tick();
   assert(rcpt(lid,&o,0,0)&&o==(late?UB_BUS_O_STALE:UB_BUS_O_APPLIED)&&sync_now()==(late?1500:2500));cases++;
  }
- /* G1b: an answer read after E1 (before K5) is not applied; K5 ends the question ABORTED */
+ /* An answer read after E1 (before K5) is not applied; K5 ends the question ABORTED */
  {uint32_t lid;
   setup();prep_line();assert(edit(UB_SUB_EDIT_LINE,UB_LIVE_SYNC,1)==UB_OK);
   ub_test_ctl_lock();lid=bd.line_q.txn.id;
@@ -369,7 +369,7 @@ static void due_boundary(void){
  assert(rcpt(id,&o,0,0)&&o==UB_BUS_O_APPLIED);cases++;
 }
 
-/* ---- failure_paths: a failure is a result too (G11): at its due TIMEOUT, after E1 K5's ABORTED, never REFUSED ---- */
+/* ---- failure_paths: a failure is a result too: at its due TIMEOUT, after E1 K5's ABORTED, never REFUSED ---- */
 static void failure_paths(void){
  uint32_t id,o,due;int32_t det,val;int probes;
  /* a probe refusal read in time: its own reason (C1: the committed file plays on); at its due: TIMEOUT */
@@ -404,7 +404,7 @@ static void failure_paths(void){
  }
 }
 
-/* ---- sleep_no_spin (A7): the loop sleeps on the dues of waiting records only, by phase, never by ticket ---- */
+/* ---- sleep_no_spin: the loop sleeps on the dues of waiting records only, by phase, never by ticket ---- */
 static int slept=-1;static void on_timeout(int t){slept=t;}
 static int sleep_once(int caller){uint32_t seen;ub_test_ctl_lock();seen=ub_precision_wake_generation(&bds.wake);slept=-1;ctl_sleep(&seen,caller);ub_test_ctl_unlock();return slept;}
 static void sleep_no_spin(void){
@@ -424,7 +424,7 @@ static void sleep_no_spin(void){
  assert(!bd.first_done&&rcpt(eid,&o,0,0)&&o==UB_BUS_O_STALE&&rcpt(gid,&o,&det,0)&&o==UB_BUS_O_APPLIED&&det==UB_SUB_BRIGHT_UNKNOWN);cases++;
 }
 
-/* ---- first_submission_due (G7): a save not submitted by its due is never submitted ---- */
+/* ---- first_submission_due: a save not submitted by its due is never submitted ---- */
 static void first_submission_due(void){
  uint32_t due,cid,o,t;int32_t det;
  /* the sync COMMIT behind a stage in flight; the slot opens at due - 1: sent; at its due: its D a stage (LATER) for its
@@ -523,7 +523,7 @@ static void natural_scopes(void){
  nat_abandon();ub_test_tick();assert(!bd.cand.phase&&life.open.phase==UB_OPEN_ABANDONED&&fe.starts==starts);
  ub_test_io_mode(IO_AUTO);cases++;
  /* C3 under the job: the remembered file's start fails; the job reaches its due during that start (fe.on_start): no
-  * decision (the hook's own end); in time: "no engine" decided with the notice, sub.srt never probed (the owner's rule) */
+  * decision (the hook's own end); in time: "no engine" decided with the notice, sub.srt never probed */
  for(int late=0;late<2;late++){
   nat_setup();g=nat_post(3000);fe.start_rc=-1;nat_due_v=bd.cand.scope.due;if(late)fe.on_start=nat_start_late;
   nat_hint(g,"/mnt/usb/sub/b.srt");probes=fe.probes;ub_test_tick();
@@ -836,7 +836,7 @@ static void owned_parts(void){
  }
 }
 
-/* ---- F6: the cases below ---- */
+/* ---- F6: ordering of overlapping requests and session changes ---- */
 static void late_then_e1_at_stop(const char *p){(void)p;clock_to(late_to);fe.on_stop=e1_hook_now;}
 static uint32_t adv_ms;static void seam_adv(int w){if(w==1&&adv_ms){clock_to((uint32_t)mclock+adv_ms);adv_ms=0;}}
 static void weighted_fixes(void){
@@ -890,7 +890,7 @@ static void weighted_fixes(void){
   id=sel("/mnt/usb/sub/c.srt");ub_test_slow_seam=0;
   assert(!seam_e1_at&&playdat_b5()==0&&__atomic_load_n(&ub_test_display_facts,__ATOMIC_RELAXED)==facts);
   ub_test_tick();assert(rcpt(id,&o,0,0)&&o==UB_BUS_O_ABORTED&&rcount(id)==1);cases++;}
- /* added site (late_stop_e1): the start ends after the candidate's due, no previous file; E1 inside the late
+ /* late_stop_e1: the start ends after the candidate's due, no previous file; E1 inside the late
   * engine's stop: no REFUSED from C4; K5 ends it ABORTED, once */
  setup();prep_select();fe.ready_at_start=0;ub_test_io_mode(IO_STEPPED);
  id=sel("/mnt/usb/sub/b.srt");
@@ -920,7 +920,7 @@ static void weighted_fixes(void){
   ub_test_ctl_unlock();cases++;}
 }
 
-/* ---- F7: more fixes of F6's own steps ---- */
+/* ---- F7: reopening a file, claim timing and clock failures ---- */
 static int post_pending;static uint32_t post_gen;
 static void seam_post_open(int w){   /* inside the old playback's cleanup: 2 s pass, then a new Open is posted */
  unsigned i;const char *path=UB_DEFAULT_SRT;
@@ -986,6 +986,6 @@ int main(void){
  a1b_and_regressions();
  {char p[200];const char *names[]={"play","lock",0};for(unsigned i=0;names[i];i++){snprintf(p,sizeof p,"%s/%s",dir,names[i]);unlink(p);}}
  (void)rmdir(dir);
- printf("admission_test passed: %u cases; every op has one rule; after E1 every playback-scoped op answers its row's ended code with no effect and is admitted while live (one life view each); CANCEL admitted after E1; L15 BUSY; another epoch first; LAG, IO_ERROR, BUSY after liveness; untimed ops never fail on the clock, timed ones BUSY with no effect; commit B: due_boundary, failure_paths, sleep_no_spin, first_submission_due, natural_scopes, fact_disc\n",cases);
+ printf("admission_test passed: %u cases; every op has one rule; after E1 every playback-scoped op answers its row's ended code with no effect and is admitted while live (one life view each); CANCEL admitted after E1; L15 BUSY; another epoch first; LAG, IO_ERROR, BUSY after liveness; untimed ops never fail on the clock, timed ones BUSY with no effect; timing and ownership: due_boundary, failure_paths, sleep_no_spin, first_submission_due, natural_scopes, fact_disc\n",cases);
  return 0;
 }

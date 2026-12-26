@@ -1,0 +1,156 @@
+{
+ "title": "External Audio resume after HOME and end-of-file reporting",
+ "mutants": [
+  {
+   "name": "hold_without_selection",
+   "what": "Start the audio host and hold the playlist open with selection disabled",
+   "job": "audio_test",
+   "cases": [
+    "no_hold_without_selection"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "if (path && ub_bdv_audio_selected() && (number",
+     "new": "if (path && (number"
+    }
+   ]
+  },
+  {
+   "name": "hold_never",
+   "what": "Never hold the first playlist open",
+   "job": "audio_test",
+   "cases": [
+    "first_open_waits_for_inject"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "while ((int32_t)(until-ms) > 0 && audio_coming() && !composable(mm_id)) {",
+     "new": "while (0 && (int32_t)(until-ms) > 0 && audio_coming() && !composable(mm_id)) {"
+    }
+   ]
+  },
+  {
+   "name": "hold_bound_doubled",
+   "what": "Hold twice the bound",
+   "job": "audio_test",
+   "cases": [
+    "first_open_bound"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "t0+UB_AUD_HOLD_MS",
+     "new": "t0+2*UB_AUD_HOLD_MS"
+    }
+   ]
+  },
+  {
+   "name": "hold_renewed_each_open",
+   "what": "Renew the hold at every open (no per-session budget)",
+   "job": "audio_test",
+   "cases": [
+    "hold_budget_per_session"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "if (__atomic_load_n(&aud.hold_mm, __ATOMIC_ACQUIRE) != mm_id) {",
+     "new": "if (1) {"
+    }
+   ]
+  },
+  {
+   "name": "hold_ignores_stop",
+   "what": "Keep holding while the audio host stops",
+   "job": "audio_test",
+   "cases": [
+    "hold_ends_when_stopped"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "return s == AH_STARTING || s == AH_RUNNING || (s == AH_NEW && ub_bdv_source_started());",
+     "new": "return s != AH_NEW || ub_bdv_source_started();"
+    }
+   ]
+  },
+  {
+   "name": "hold_waits_failed_start",
+   "what": "Hold the playlist open even when the payload thread could not start",
+   "job": "audio_test",
+   "cases": [
+    "hold_ends_when_start_fails"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "(s == AH_NEW && ub_bdv_source_started())",
+     "new": "s == AH_NEW"
+    }
+   ]
+  },
+  {
+   "name": "hold_single_shot",
+   "what": "The first open uses up the session's budget",
+   "job": "audio_test",
+   "cases": [
+    "budget_spans_early_open"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "uint32_t until = __atomic_load_n(&aud.hold_until, __ATOMIC_ACQUIRE);",
+     "new": "uint32_t until = __atomic_exchange_n(&aud.hold_until, t0, __ATOMIC_ACQ_REL);"
+    }
+   ]
+  },
+  {
+   "name": "silent_pass_through",
+   "what": "Pass a playlist through without the not-served line",
+   "job": "audio_test",
+   "cases": [
+    "first_open_bound"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "if (waited != UINT32_MAX)   /* never a silent pass-through with selection */",
+     "new": "if (0)"
+    }
+   ]
+  },
+  {"name": "ended_reason_dropped", "what": "A file that simply ends publishes no reason", "job": "flac_test", "cases": ["file_ends_with_reason"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "!h->action && (!h->reason || h->stays)) h->reason = UB_AI_ENDED;", "new": "!h->action && 0) h->reason = UB_AI_ENDED;"}]},
+  {
+   "name": "not_served_every_open",
+   "what": "Log the not-served line at every open",
+   "job": "audio_test",
+   "cases": [
+    "not_served_once"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "(__atomic_fetch_or(&aud.hold_said, 1u << why, __ATOMIC_ACQ_REL) & 1u << why)) return;",
+     "new": "(__atomic_fetch_or(&aud.hold_said, 1u << why, __ATOMIC_ACQ_REL) & 0u)) return;"
+    }
+   ]
+  },
+  {
+   "name": "stopped_called_starting",
+   "what": "Call a host that will not come \"starting\"",
+   "job": "audio_test",
+   "cases": [
+    "not_served_once"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "4u) : audio_coming() ? 0u : 1u, waited);",
+     "new": "4u) : 0u, waited);"
+    }
+   ]
+  }
+ ]
+}

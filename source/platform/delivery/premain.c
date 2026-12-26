@@ -7,6 +7,7 @@
 #include "platform/os/sys.h"
 #include <dirent.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,18 +33,14 @@ const struct ub_premain_program ub_premain_programs[4]={
 static const char *const libev_pins[]={"e5391f9728f1b6e3e30f61e6b1672eef9f43ee692694b8b6b513feaf23969c8d","d48123aecb85995a14cb762b7e1ba6e43a6ae49f973ebd5b6307648f3584844d",0};
 static const char *const libufs_pins[]={"52bc9da9a053ee61ce72d36fba2c3c85d542f2b3b387a8763f547b4d53a25ae1","c79b3d230b5107de7c6cdba9737e1192b2ddc258e0b3162cb638af68b9582b5c",0};
 
-/* SHA-256 once per file and boot: (dev, ino, size) on the read-only romfs and
- * cramfs names the content (platform/delivery/plan.h). */
-static struct { struct ub_plan_identity id; char sha[65]; } known[16];
-static unsigned known_count;
+/* SHA-256 once per file and boot (ub_file_identity, the one cache): (dev, ino, size) on the
+ * read-only romfs and cramfs names the content (platform/delivery/plan.h). */
 static int identify(const char *path,struct ub_plan_identity *id,char sha[65]){
- struct ub_stat st;unsigned i;
- if(ub_stat(path,&st)||!S_ISREG(st.mode)||st.size<=0)return -1;
- id->dev=st.dev;id->ino=st.ino;id->size=(uint64_t)st.size;
- for(i=0;i<known_count;i++)if(known[i].id.dev==id->dev&&known[i].id.ino==id->ino&&known[i].id.size==id->size){if(sha)memcpy(sha,known[i].sha,65);return 0;}
- i=known_count<16?known_count++:15;
- if(ub_hash_file(path,known[i].sha)){if(i==known_count-1)known_count--;return -1;}
- known[i].id=*id;if(sha)memcpy(sha,known[i].sha,65);return 0;
+ struct ub_file_sha f;
+ if(ub_file_identity(path,&f))return -1;
+ id->dev=f.dev;id->ino=f.ino;id->size=(uint64_t)f.size;
+ if(sha)memcpy(sha,f.sha,65);
+ return 0;
 }
 static int pinned(const char *path,const char *const *pins,struct ub_plan_identity *id){
  char sha[65];
@@ -63,7 +60,12 @@ int ub_premain_library(struct ub_plan_builder *b,const struct ub_patch_variant *
  return v?ub_premain_module(b,v->module,v->module_sha256):-1;
 }
 
-static struct { int published; uint32_t flags,launch; char digest[65]; } state[4];
+/* What a build left out of a plan and why, one line per unit with the refusal's evidence: said
+ * by the publication when it differs from what was said for that program (notes), never by the
+ * build itself, which the 1 s refresh runs as its change detector. */
+#define NOTES_MAX 1024
+struct build_out { uint32_t flags,launch; size_t used; char notes[NOTES_MAX]; };
+static struct { int published; uint32_t flags,launch; char digest[65]; char notes[NOTES_MAX]; } state[4];
 static uint32_t generation;
 static unsigned char buffer[1024*1024] __attribute__((aligned(8)));
 static struct ub_plan_builder builder;
@@ -89,12 +91,30 @@ static void generation_load(void){
 static void generation_save(void){char text[32];int n=snprintf(text,sizeof text,"%u\n",generation);if(n>0)write_file(UB_PREMAIN_DIR "/generation",text,(size_t)n);}
 
 #define FOR_PARTS(m,p) for(struct ub_module *const *mm=ub_modules;(m=*mm);mm++) for(unsigned pi=0;pi<m->part_count&&(p=&m->parts[pi]);pi++)
-/* One program's plan into buffer, its launch requests in launch_out; 0 when
- * nothing can be built. */
-static size_t build(unsigned index,int write_mem,uint32_t gen,uint32_t *flags_out,uint32_t *launch_out){
+/* One line into o->notes; a line that does not fit whole is cut at the end of the buffer (the
+ * notes stay deterministic, so the comparison in publish is still exact). */
+static void note(struct build_out *o,const char *fmt,...) __attribute__((format(printf,2,3)));
+static void note(struct build_out *o,const char *fmt,...){
+ va_list ap;int n;
+ if(o->used+2>=sizeof o->notes)return;
+ va_start(ap,fmt);n=vsnprintf(o->notes+o->used,sizeof o->notes-o->used-1,fmt,ap);va_end(ap);
+ if(n<0)return;
+ o->used+=(size_t)n<sizeof o->notes-o->used-1?(size_t)n:sizeof o->notes-o->used-2;
+ o->notes[o->used++]='\n';o->notes[o->used]=0;
+}
+/* The library a payload variant's hooks lie in, as the refusal names it. */
+static void library_seen(char *out,size_t cap,const struct ub_payload_variant *v){
+ struct ub_file_sha f;int is185=v->firmware&&!strcmp(v->firmware,"1.85");
+ ub_firmware_describe(out,cap,v->module,ub_file_identity(v->module,&f)?0:f.sha,is185?0:v->module_sha256,is185?v->module_sha256:0);
+}
+/* One program's plan into buffer, its launch requests and what it left out in out; 0 when
+ * nothing can be built. Pure apart from the file-hash cache: it never logs (publish says the
+ * notes). */
+static size_t build(unsigned index,int write_mem,uint32_t gen,struct build_out *out){
  const struct ub_premain_program *prog=&ub_premain_programs[index];
  struct ub_plan_identity exe,lib;char sha[65];uint32_t flags=write_mem?UB_PLAN_WRITE_MEM:0;
  struct ub_module *m;struct ub_part *p;
+ out->flags=out->launch=0;out->used=0;out->notes[0]=0;
  if(identify(prog->path,&exe,sha))return 0;
  /* A Class A child is never stopped (platform/delivery/injector.c): a part of one with a
   * ptrace payload could never install, and build.py refuses such a manifest. */
@@ -104,43 +124,56 @@ static size_t build(unsigned index,int write_mem,uint32_t gen,uint32_t *flags_ou
  FOR_PARTS(m,p){
   int include;
   if(!m->enabled||p->tripped||!p->process||strcmp(p->process,prog->name))continue;
-  builder.launch_request=0;
+  builder.launch_request=0;builder.pending_count=0;
   include=p->plan?p->plan(p,&builder,sha):1;
   if(include&&p->payload&&p->payload->premain){
    const struct ub_payload_variant *v=ub_payload_variant(p->payload,sha);
    /* hooks in a library: that very build of it, or the unit stays out */
    int module=v&&v->module?ub_premain_module(&builder,v->module,v->module_sha256):0;
-   if(!v)ub_log("premain",UB_INFO,"%s: no %s variant for this firmware; not in the plan",prog->name,p->payload->name);
-   else if(module<0)ub_log("premain",UB_INFO,"%s: %s differs from the build %s was made for; not in the plan",prog->name,v->module,p->payload->name);
-   else if(ub_plan_add_payload_in(&builder,p->payload,v,0,0,module)>=0)builder.launch|=builder.launch_request;
+   char seen[256];
+   if(!v){
+    const char *a,*b;ub_firmware_pins(p->payload,0,&a,&b);ub_firmware_describe(seen,sizeof seen,prog->path,sha,a,b);
+    note(out,"%s: no %s variant for this firmware (%s); not in the plan",prog->name,p->payload->name,seen);
+   }else if(module<0){
+    library_seen(seen,sizeof seen,v);
+    note(out,"%s: %s differs from the build %s was made for (%s); not in the plan",prog->name,v->module,p->payload->name,seen);
+   }else if(ub_plan_add_payload_in(&builder,p->payload,v,builder.pending,builder.pending_count,module)>=0)builder.launch|=builder.launch_request;
   }
-  builder.launch_request=0;
+  builder.launch_request=0;builder.pending_count=0;
  }
- *flags_out=flags;*launch_out=builder.launch;
+ out->flags=flags;out->launch=builder.launch;
  return ub_plan_finish(&builder,buffer,sizeof buffer);
 }
+/* The notes of a build that differ from those said for program i: each line once, then kept. */
+static void notes_say(unsigned i,const struct build_out *o){
+ const char *c=o->notes;
+ if(!strcmp(o->notes,state[i].notes))return;
+ while(*c){size_t n=strcspn(c,"\n");ub_log("premain",UB_ALWAYS,"%.*s",(int)n,c);c+=n;if(*c)c++;}
+ memcpy(state[i].notes,o->notes,sizeof state[i].notes);
+}
 int ub_premain_publish(int write_mem){
- int bits=0;struct ub_stat st;
+ int bits=0;struct ub_stat st;struct build_out out;
  if((mkdir(UB_PREMAIN_DIR,0700)&&errno!=EEXIST)||ub_stat(UB_PREMAIN_DIR,&st)||!S_ISDIR(st.mode))return -1;
  if((mkdir(UB_PREMAIN_RECEIPTS,0700)&&errno!=EEXIST)||ub_stat(UB_PREMAIN_RECEIPTS,&st)||!S_ISDIR(st.mode))return -1;
  generation_load();
  for(unsigned i=0;i<4;i++){
-  char path[128],digest[65];uint32_t flags=0,launch=0;size_t n;
+  char path[128],digest[65];size_t n;
   snprintf(path,sizeof path,UB_PREMAIN_DIR "/%s.plan",ub_premain_programs[i].name);
   /* compared without the generation (built with 0): only real changes count */
-  n=build(i,write_mem,0,&flags,&launch);
+  n=build(i,write_mem,0,&out);
+  notes_say(i,&out);
   if(!n){
    if(state[i].published){unlink(path);state[i].published=0;ub_log("premain",UB_ALWAYS,"%s: no launch plan (program or plan unavailable); it starts stock",ub_premain_programs[i].name);}
    continue;
   }
   ub_hash_bytes(buffer,n,digest);
   if(!state[i].published||strcmp(digest,state[i].digest)||access(path,F_OK)){
-   generation++;n=build(i,write_mem,generation,&flags,&launch);
+   generation++;n=build(i,write_mem,generation,&out);
    if(!n||write_file(path,buffer,n)){state[i].published=0;unlink(path);ub_log("premain",UB_ALWAYS,"%s: launch plan not written",ub_premain_programs[i].name);continue;}
    generation_save();memcpy(state[i].digest,digest,65);
    ub_log("premain",UB_ALWAYS,"%s: launch plan generation %u, %zu bytes, %u unit(s), never stopped by ptrace",ub_premain_programs[i].name,generation,n,builder.units);
   }
-  state[i].published=1;state[i].flags=flags;state[i].launch=launch;bits|=(int)ub_premain_programs[i].bit;
+  state[i].published=1;state[i].flags=out.flags;state[i].launch=out.launch;bits|=(int)ub_premain_programs[i].bit;
  }
  return bits;
 }
@@ -150,7 +183,7 @@ uint32_t ub_premain_launch(void){
  return launch;
 }
 void ub_premain_clear(void){
- for(unsigned i=0;i<4;i++){char path[128];snprintf(path,sizeof path,UB_PREMAIN_DIR "/%s.plan",ub_premain_programs[i].name);unlink(path);state[i].published=0;}
+ for(unsigned i=0;i<4;i++){char path[128];snprintf(path,sizeof path,UB_PREMAIN_DIR "/%s.plan",ub_premain_programs[i].name);unlink(path);state[i].published=0;state[i].notes[0]=0;}
 }
 int ub_premain_only(const char *name){
  for(unsigned i=0;i<4;i++){
@@ -199,10 +232,10 @@ static void receipt_code(const char *c,struct ub_code_ranges *r){
  if(t.gateways!=gws||(*c&&*c!=' '&&*c!='\n'))return;
  *r=t;
 }
-int ub_premain_adopt_code(int pid,unsigned long long born,const char *unit,char *why,size_t why_size,struct ub_code_ranges *code){
- char path[128],text[UB_PREMAIN_RECEIPT_MAX],lease[64],link[160],info[512],want[96];const char *c;unsigned long long owner,birth,fd,flags;int n;ssize_t got;
+static int live_receipt(int pid,unsigned long long born,char *text){
+ char path[128],lease[64],link[160],info[512];const char *c;unsigned long long owner,birth,fd,flags;int n;ssize_t got;
  snprintf(path,sizeof path,UB_PREMAIN_RECEIPTS "/%d",pid);
- n=ub_native_wait_read(path,text,sizeof text);
+ n=ub_native_wait_read(path,text,UB_PREMAIN_RECEIPT_MAX);
  if(n<=0||strncmp(text,"UBR1 ",5))return -1;
  c=text+5;
  if(ub_native_wait_number(&c,10,&owner)||*c++!=' '||owner!=(unsigned)pid||ub_native_wait_number(&c,10,&birth)||*c++!=' '||birth!=born)return -1;
@@ -215,6 +248,10 @@ int ub_premain_adopt_code(int pid,unsigned long long born,const char *unit,char 
  if(ub_native_wait_read(lease,info,sizeof info)<0||!(c=strstr(info,"flags:")))return -1;
  for(c+=6;*c==' '||*c=='\t';c++){}
  if(ub_native_wait_number(&c,8,&flags)||!(flags&O_CLOEXEC))return -1;
+ return n;
+}
+static int receipt_unit(const char *text,const char *unit,char *why,size_t why_size,struct ub_code_ranges *code){
+ char want[96];const char *c;int n;
  {const char *r=strstr(text," refused=");if(r){snprintf(why,why_size,"%.*s",(int)strcspn(r+9," \n"),r+9);return 0;}}
  snprintf(want,sizeof want," unit=%s:",unit);
  if(!(c=strstr(text,want))){snprintf(why,why_size,"not in the plan");return 0;}
@@ -222,6 +259,16 @@ int ub_premain_adopt_code(int pid,unsigned long long born,const char *unit,char 
  n=(int)strcspn(c,":\n ");
  if(n==9&&!strncmp(c,"installed",9)){if(code)receipt_code(c+n,code);return 1;}
  snprintf(why,why_size,"%.*s",n,c);return 0;
+}
+int ub_premain_adopt_code(int pid,unsigned long long born,const char *unit,char *why,size_t why_size,struct ub_code_ranges *code){
+ char text[UB_PREMAIN_RECEIPT_MAX];
+ if(live_receipt(pid,born,text)<0)return -1;
+ return receipt_unit(text,unit,why,why_size,code);
+}
+int ub_premain_pair(int pid,unsigned long long born,const char *first,const char *second){
+ char text[UB_PREMAIN_RECEIPT_MAX],why[96];
+ int n=live_receipt(pid,born,text);
+ return n>0&&text[n-1]=='\n'&&receipt_unit(text,first,why,sizeof why,0)==1&&receipt_unit(text,second,why,sizeof why,0)==1;
 }
 unsigned ub_premain_sweep(void){
  struct ub_dir d;const char *name;unsigned removed=0;

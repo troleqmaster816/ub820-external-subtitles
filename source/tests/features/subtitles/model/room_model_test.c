@@ -35,7 +35,7 @@ static void tables(void) {
   rm_doc_new(d);CHECK(!rm_set_preset(d, "classic") && !rm_set_text(d, RM_SCOPE_BASE, RMK_SHADOW_ON, "off") &&
                       !rm_set_text(d, RM_SCOPE_BASE, 19, "9px") && !rm_inert(d, RM_SCOPE_BASE, RMK_OUTLINE_MODE));   /* a disabled shadow's offset does not count */
   free(d);}
- /* F3: text_rules.overlap changes nothing since D8 (every look stacks): a look carrying it is still Classic, the room
+ /* text_rules.overlap changes nothing (every look stacks): a look carrying it is still Classic, the room
   * never offers it, and an old file with it reads without a problem (the key is kept, never refused) */
  {struct rm_doc *d = malloc(sizeof *d);
   static const char old[] = "[style]\ntext_rules.overlap = stack\n";

@@ -20,7 +20,7 @@ int st_read_file(struct st_heap *h, const char *path, uint32_t max_bytes, uint8_
 
 /* ----------------------------------------------------------- encodings */
 /* Detect the encoding of a subtitle file: BOM (UTF-32 too), BOM-less UTF-16, strict UTF-8
- * (pure ASCII included), then 8-bit: charcode 1 forces GB2312, charcode 0 scores
+ * (pure ASCII included), then GB2312 (charcode 1 or strong match), else score
  * every 8-bit code page by the languages it serves (st_enc.c: CP1250, ISO-8859-2,
  * CP1252, CP1251, ISO-8859-15, CP1254, ISO-8859-9, CP1257, ISO-8859-13, KOI8-R,
  * ISO-8859-5, CP1253, ISO-8859-7, CP1255, CP1256; ties to the earlier). *bom = BOM
@@ -360,8 +360,8 @@ struct st_styled_params {
 };
 struct st_styled;
 /* The fonts of a styled layout: [0] the style's, then the fallbacks tried, in order, for a
- * character it lacks. The cues of a frame in key order (the earliest-starting first); more
- * than one only when they are stacked (text_rules.overlap = stack). Glyph cache epochs are
+ * character it lacks. Cues stack in key order, earliest start first, regardless of
+ * the value of text_rules.overlap. Glyph cache epochs are
  * the caller's (one st_gcache_begin per public call): the functions below do not open one. */
 #define ST_STYLED_FONTS 8
 #define ST_STYLED_CUES 8

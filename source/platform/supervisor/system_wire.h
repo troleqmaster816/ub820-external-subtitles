@@ -30,7 +30,9 @@ enum ub_sys_option {
  UB_SYS_O_CPU_OPTIMIZE   = 8,  /* cpu.optimize, EFFECT */
  UB_SYS_O_DVD_PAL        = 9,  /* dvd_pal.play_pal (appended) */
  UB_SYS_O_UOP            = 10, /* uop.unlock (appended) */
- UB_SYS_O_LAST           = 10
+ UB_SYS_O_SFTP           = 11, /* sftp.active, EFFECT (appended): the SFTP server runs */
+ UB_SYS_O_DARK_MENUS     = 12, /* ui.dark_menus (appended): apl_dispsrv's and apl_setting's own menus dark */
+ UB_SYS_O_LAST           = 12
 };
 enum ub_sys_class { UB_SYS_C_NONE = 0, UB_SYS_C_RAM = 1, UB_SYS_C_EFFECT = 2, UB_SYS_C_READONLY = 3 };
 
@@ -46,6 +48,8 @@ enum ub_sys_class { UB_SYS_C_NONE = 0, UB_SYS_C_RAM = 1, UB_SYS_C_EFFECT = 2, UB
 #define UB_SYS_VALUES_CPU_OPTIMIZE(X)   X("off") X("on")
 #define UB_SYS_VALUES_DVD_PAL(X)        X("off") X("on")
 #define UB_SYS_VALUES_UOP(X)            X("off") X("on")
+#define UB_SYS_VALUES_SFTP(X)           X("off") X("on")
+#define UB_SYS_VALUES_DARK_MENUS(X)     X("off") X("on")
 #define UB_SYS_VALUE_NAME(s) s,
 #define UB_SYS_VALUE_ONE(s) +1
 /* named values the handlers and the UI use */
@@ -68,13 +72,15 @@ static inline uint32_t ub_sys_option_values(uint32_t id) {
  case UB_SYS_O_CPU_OPTIMIZE:   return 0 UB_SYS_VALUES_CPU_OPTIMIZE(UB_SYS_VALUE_ONE);
  case UB_SYS_O_DVD_PAL:        return 0 UB_SYS_VALUES_DVD_PAL(UB_SYS_VALUE_ONE);
  case UB_SYS_O_UOP:            return 0 UB_SYS_VALUES_UOP(UB_SYS_VALUE_ONE);
+ case UB_SYS_O_SFTP:           return 0 UB_SYS_VALUES_SFTP(UB_SYS_VALUE_ONE);
+ case UB_SYS_O_DARK_MENUS:     return 0 UB_SYS_VALUES_DARK_MENUS(UB_SYS_VALUE_ONE);
  default:                      return 0;
  }
 }
 static inline uint32_t ub_sys_option_class(uint32_t id) {
  switch (id) {
  case UB_SYS_O_INTERNET_KEY: return UB_SYS_C_READONLY;
- case UB_SYS_O_AUTO_OFF: case UB_SYS_O_CPU_OPTIMIZE: return UB_SYS_C_EFFECT;
+ case UB_SYS_O_AUTO_OFF: case UB_SYS_O_CPU_OPTIMIZE: case UB_SYS_O_SFTP: return UB_SYS_C_EFFECT;
  default: return ub_sys_option_values(id) ? UB_SYS_C_RAM : UB_SYS_C_NONE;
  }
 }
@@ -128,7 +134,9 @@ static inline int ub_sys_done_get(const uint8_t *body, uint16_t len, uint32_t *c
 #define UB_SYS_ACTION_BYTES 4u
 enum ub_sys_action {
  UB_SYS_A_NONE = 0, UB_SYS_A_LOG_SAVE = 1, UB_SYS_A_SSH_START = 2, UB_SYS_A_SSH_STOP = 3, UB_SYS_A_CPU_REFRESH = 4,
- UB_SYS_A_LAST = 4
+ UB_SYS_A_SFTP_NEW_PASS = 5,   /* appended: a new SFTP password; the action's note is the password in use */
+ UB_SYS_A_FONTS_REFRESH = 6,   /* appended: the font list was opened: the stick's sub/fonts listed again */
+ UB_SYS_A_LAST = 6
 };
 static inline void ub_sys_action_put(uint8_t out[UB_SYS_ACTION_BYTES], uint16_t action) {
  ub_bus_put16(out, action); ub_bus_put16(out + 2, 0);
@@ -155,9 +163,9 @@ static inline int ub_sys_action_get(const uint8_t *body, uint16_t len, uint16_t 
 #define UB_SYS_TOPIC_ACTIONS  UB_SYS_A_LAST
 #define UB_SYS_TOPIC_MAX (UB_SYS_TOPIC_HDR + UB_SYS_TOPIC_OPTIONS * UB_SYS_OPTION_REC + UB_SYS_TOPIC_ACTIONS * UB_SYS_ACTION_REC + \
                           UB_SYS_FACTS_BYTES + (UB_SYS_TOPIC_OPTIONS + UB_SYS_TOPIC_ACTIONS) * (1u + UB_SYS_NOTE_MAX))
-/* 1536 B with the first eight options; 1792 B with DVD_PAL and UOP appended (ids are appended,
- * the header carries the count) */
-_Static_assert(UB_SYS_TOPIC_MAX == 1792u && UB_SYS_TOPIC_MAX <= UB_BUS_BODY_MAX, "SYSTEM topic fits a frame");
+/* 1536 B with the first eight options; 1792 B with DVD_PAL and UOP appended; 2040 B with SFTP and
+ * SFTP_NEW_PASS; 2160 B with FONTS_REFRESH; 2288 B with DARK_MENUS (ids are appended, the header carries the count) */
+_Static_assert(UB_SYS_TOPIC_MAX == 2288u && UB_SYS_TOPIC_MAX <= UB_BUS_BODY_MAX, "SYSTEM topic fits a frame");
 
 enum ub_sys_flag {
  UB_SYS_F_EXTSUB      = 1u << 0,  /* external subtitles enabled */
@@ -166,7 +174,8 @@ enum ub_sys_flag {
  UB_SYS_F_CPU_ENABLED = 1u << 3,
  UB_SYS_F_SSH_ENABLED = 1u << 4,
  UB_SYS_F_MENU_KNOWN  = 1u << 5,  /* the CONFIG view was current (or verified absent) at module start */
- UB_SYS_F_ALL         = (1u << 6) - 1u
+ UB_SYS_F_ALT_DIGITS  = 1u << 6,  /* optional remote shortcuts, set at startup */
+ UB_SYS_F_ALL         = (1u << 7) - 1u
 };
 enum ub_sys_log_mode { UB_SYS_LOG_OFF = 0, UB_SYS_LOG_MENU = 1, UB_SYS_LOG_ALWAYS = 2 };
 /* the effect of an option's newest admitted change (RAM options are OK at once) */
@@ -205,11 +214,23 @@ struct ub_sys_action_rec {
  uint16_t code;
  uint32_t media_gen, reserved;
 };
+/* What the SFTP server states about itself (facts sftp_flags): each bit is set by the sftp module,
+ * which knows it; the menus show one line for the first bit set, in this order. */
+enum ub_sys_sftp_flag {
+ UB_SYS_SFTP_F_FAILED     = 1u << 0,  /* it could not start (the Helper log says why) */
+ UB_SYS_SFTP_F_NO_NETWORK = 1u << 1,  /* no IPv4 address on the LAN */
+ UB_SYS_SFTP_F_PORT_ALT   = 1u << 2,  /* the configured port was in use: it listens on the fallback port */
+ UB_SYS_SFTP_F_READ_ONLY  = 1u << 3,  /* writes are off on this stick or firmware: browse and download only */
+ UB_SYS_SFTP_F_PASS_RAM   = 1u << 4,  /* the password could not be saved on the stick: valid until restart */
+ UB_SYS_SFTP_F_ALL        = (1u << 5) - 1u
+};
 struct ub_sys_facts {
  uint8_t disc_region, player_region;  /* PSR20 values 1, 2, 4, 7; 0 unknown */
  uint8_t ssh_running, cpu_effective;  /* cpu_effective 0 off, 1 on, 0xff unknown */
  int32_t ssh_code;
- uint32_t reserved[2];
+ uint8_t sftp_ip[4];                  /* the player's IPv4 address in display order; 0.0.0.0 none */
+ uint16_t sftp_port;                  /* the port SFTP listens on, or would listen on (0: none) */
+ uint8_t sftp_flags, reserved;        /* enum ub_sys_sftp_flag; reserved 0 */
 };
 struct ub_sys_note { uint8_t len; char text[UB_SYS_NOTE_MAX]; };
 _Static_assert(sizeof(struct ub_sys_topic_hdr) == UB_SYS_TOPIC_HDR && offsetof(struct ub_sys_topic_hdr, log_mode) == 8, "topic header");
@@ -217,7 +238,9 @@ _Static_assert(sizeof(struct ub_sys_option_rec) == UB_SYS_OPTION_REC && offsetof
                offsetof(struct ub_sys_option_rec, saved) == 24 && offsetof(struct ub_sys_option_rec, media_gen) == 28, "option record");
 _Static_assert(sizeof(struct ub_sys_action_rec) == UB_SYS_ACTION_REC && offsetof(struct ub_sys_action_rec, saved) == 12 &&
                offsetof(struct ub_sys_action_rec, media_gen) == 16, "action record");
-_Static_assert(sizeof(struct ub_sys_facts) == UB_SYS_FACTS_BYTES && offsetof(struct ub_sys_facts, ssh_code) == 4, "facts");
+_Static_assert(sizeof(struct ub_sys_facts) == UB_SYS_FACTS_BYTES && offsetof(struct ub_sys_facts, ssh_code) == 4 &&
+               offsetof(struct ub_sys_facts, sftp_ip) == 8 && offsetof(struct ub_sys_facts, sftp_port) == 12 &&
+               offsetof(struct ub_sys_facts, sftp_flags) == 14, "facts");
 
 /* A whole snapshot in decoded form (the render's input, the decoder's output). */
 struct ub_sys_snapshot {
@@ -290,7 +313,9 @@ static inline uint32_t ub_sys_topic_put(uint8_t *out, uint32_t cap, struct ub_sy
   for (unsigned i = 0; i < option_count; i++, o += UB_SYS_OPTION_REC) ub_sys_option_rec_put(o, &s->opt[i]);
   for (unsigned i = 0; i < action_count; i++, o += UB_SYS_ACTION_REC) ub_sys_action_rec_put(o, &s->act[i]);
   o[0] = s->facts.disc_region; o[1] = s->facts.player_region; o[2] = s->facts.ssh_running; o[3] = s->facts.cpu_effective;
-  ub_bus_put32(o + 4, (uint32_t)s->facts.ssh_code); ub_bus_put32(o + 8, s->facts.reserved[0]); ub_bus_put32(o + 12, s->facts.reserved[1]);
+  ub_bus_put32(o + 4, (uint32_t)s->facts.ssh_code);
+  for (unsigned k = 0; k < 4; k++) o[8 + k] = s->facts.sftp_ip[k];
+  ub_bus_put16(o + 12, s->facts.sftp_port); o[14] = s->facts.sftp_flags; o[15] = s->facts.reserved;
   o += UB_SYS_FACTS_BYTES;
   for (unsigned i = 0; i < option_count + action_count; i++) {
    const struct ub_sys_note *t = i < option_count ? &s->opt_note[i] : &s->act_note[i - option_count];
@@ -335,8 +360,10 @@ static inline int ub_sys_topic_get(const uint8_t *body, uint32_t len, struct ub_
   for (unsigned k = 0; k < i; k++) if (s->act[k].id == r->id) return -1;
  }
  s->facts.disc_region = p[0]; s->facts.player_region = p[1]; s->facts.ssh_running = p[2]; s->facts.cpu_effective = p[3];
- s->facts.ssh_code = (int32_t)ub_bus_get32(p + 4); s->facts.reserved[0] = ub_bus_get32(p + 8); s->facts.reserved[1] = ub_bus_get32(p + 12);
- if (s->facts.reserved[0] || s->facts.reserved[1] || s->facts.ssh_running > 1 ||
+ s->facts.ssh_code = (int32_t)ub_bus_get32(p + 4);
+ for (unsigned k = 0; k < 4; k++) s->facts.sftp_ip[k] = p[8 + k];
+ s->facts.sftp_port = ub_bus_get16(p + 12); s->facts.sftp_flags = p[14]; s->facts.reserved = p[15];
+ if (s->facts.reserved || (s->facts.sftp_flags & ~(unsigned)UB_SYS_SFTP_F_ALL) || s->facts.ssh_running > 1 ||
      (s->facts.cpu_effective > 1 && s->facts.cpu_effective != 0xffu) ||
      !ub_sys_psr20_ok(s->facts.disc_region) || !ub_sys_psr20_ok(s->facts.player_region)) return -1;
  p += UB_SYS_FACTS_BYTES;

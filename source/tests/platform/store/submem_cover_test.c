@@ -1,4 +1,4 @@
-/* K14 (invariant I8): a GONE producer with a deferred COMMIT, on the
+/* K14: a GONE producer with a deferred COMMIT, on the
  * REAL bus server (platform/bus/server.c and client.c over AF_UNIX, one session slot) and the real store
  * (store.c with the scripted tool store_fake_ufs), the player with Helper as a host model:
  *   1. a library client of role BDPLAY sends STORE_COMMIT_SUBMEM; the store defers it (a ref) and starts
@@ -16,6 +16,7 @@
 #include "platform/store/store_wire.h"
 #include <poll.h>
 #include <time.h>
+int ub_log_line(const char *channel, const char *fmt, ...) { (void)channel; (void)fmt; return 0; }
 
 #define W "/tmp/w"
 extern const char *ub_store_root;
@@ -38,7 +39,7 @@ static int stick_is(const char *rel, const char *text) {
 }
 static uint64_t real_ms(void *ctx) { struct timespec t; (void)ctx; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u; }
 
-/* ---- a one-key domain with a revision and a frozen copy (M1-M4) ---------------------- */
+/* ---- a one-key domain with a revision and a frozen copy ---------------------- */
 static struct { char v[32], fv[32], staged[32]; uint32_t rev, frev, mark, marks; int dirty, settled, covered, viewed; } dom;
 static uint32_t d_freeze(void *u) { (void)u; dom.marks++; memcpy(dom.fv, dom.v, sizeof dom.fv); dom.frev = dom.rev; dom.mark = dom.marks; return dom.marks; }
 static int d_compose(void *u, uint32_t mark, const uint8_t *base, uint32_t n, int source, uint8_t *out, uint32_t cap, uint32_t *used) {

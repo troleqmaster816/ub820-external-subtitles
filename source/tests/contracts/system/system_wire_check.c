@@ -1,6 +1,6 @@
-/* The step-4 contract's SYSTEM wire (platform/supervisor/system_wire.h), the engage.sock registry
+/* The SYSTEM wire format (platform/supervisor/system_wire.h), the engage.sock registry
  * additions (platform/bus/ops.h) and the store's reason names (store_wire.h): golden bytes from the
- * contract's layout, decoders on malformed and unaligned input, the value tables.
+ * wire layout, decoders on malformed and unaligned input, the value tables.
  * Run by tests/run_tests.py: host unit system_wire_check (sanitizers), static for ARM under qemu
  * (job system_headers). */
 #include "platform/supervisor/system_wire.h"
@@ -9,12 +9,15 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <assert.h>
+#define UB_CASE_TEST "system_wire_check"
+#include "tests/ub_test_case.h"
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 /* epoch 0x11223344, flags EXTSUB|MENU_KNOWN, log menu; AUTO_OFF on, chg 5 effect OK saved SAVED on
  * media 9; LOG_SAVE ok on media 9; facts disc A, player A, ssh running, cpu on, ssh_code -1;
- * notes "ok" and "" (from the contract's table, encoded independently) */
+ * notes "ok" and "" (encoded independently) */
 static const uint8_t golden_topic[92] = {
  0x44,0x33,0x22,0x11,0x21,0x00,0x00,0x00,0x01,0x01,0x20,0x01,0x18,0x10,0x00,0x00,
  0x07,0x00,0x01,0x03,0x01,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x05,0x00,0x00,0x00,0x05,0x00,0x00,0x00,
@@ -29,7 +32,7 @@ static void golden_snapshot(struct ub_sys_snapshot *s) {
  s->hdr.epoch = 0x11223344u; s->hdr.flags = UB_SYS_F_EXTSUB | UB_SYS_F_MENU_KNOWN; s->hdr.log_mode = UB_SYS_LOG_MENU;
  s->opt[0] = (struct ub_sys_option_rec){UB_SYS_O_AUTO_OFF, 1, UB_SYS_E_OK, 1, 1, 5, 5, 5, UB_STORE_SAVED, 0, 0, 9};
  s->act[0] = (struct ub_sys_action_rec){UB_SYS_A_LOG_SAVE, UB_SYS_AS_IDLE, UB_SYS_OC_OK, 2, 2, UB_STORE_SAVED, 0, 0, 9, 0};
- s->facts = (struct ub_sys_facts){4, 1, 1, 1, -1, {0, 0}};
+ s->facts = (struct ub_sys_facts){4, 1, 1, 1, -1, {0, 0, 0, 0}, 0, 0, 0};
  s->opt_note[0].len = 2; memcpy(s->opt_note[0].text, "ok", 2);
 }
 
@@ -56,7 +59,7 @@ static void topic(void) {
   {0, 0}, /* epoch 0 needs all four: below */ {6, 0x40}, {8, 3}, {9, 9}, {10, 33}, {11, 5}, {12, 25}, {13, 17}, {14, 1},
   {16, 0}, {18, 2}, {19, 6}, {40, 4}, {41, 14},                      /* option: id 0, avail, effect, saved, reason */
   {50, 2}, {51, 5}, {60, 4}, {68, 1},                                /* action: state, outcome, saved, reserved */
-  {74, 2}, {75, 2}, {80, 1},                                         /* facts: ssh_running, cpu_effective, reserved */
+  {74, 2}, {75, 2}, {86, 0x20}, {87, 1},                            /* facts: ssh_running, cpu_effective, sftp_flags outside the mask, reserved */
   {88, 96}, {88, 3}, {91, 1},                                       /* note longer than its room, past the end */
   {72, 3}, {73, 5},                                                  /* PSR20 values: 0 1 2 4 7 only */
   {20, 2}, {24, 9}};                                                 /* AUTO_OFF value / requested beyond its values */
@@ -165,7 +168,7 @@ static void registry(void) {
   }
  }
  CHECK(UB_ENGAGE_TOPIC_RECEIPT == 0 && UB_ENGAGE_TOPIC_SYSTEM == 1 && UB_ENGAGE_TOPIC_STORE_STATE == 2 && UB_ENGAGE_TOPIC_STYLE == 3 &&
-       UB_ENGAGE_TOPIC_COUNT == 4);
+       UB_ENGAGE_TOPIC_AUDIO == 4 && UB_ENGAGE_TOPIC_PROTECTED == 5 && UB_ENGAGE_TOPIC_COUNT == 6 && UB_ENGAGE_SUB_AUDIO == 16u);
  CHECK(UB_ENGAGE_SUB_SYSTEM == 2u && UB_ENGAGE_SUB_STORE_STATE == 4u && UB_ENGAGE_SUB_STYLE == 8u);
  CHECK(UB_SYS_TOPIC_MAX <= UB_BUS_BODY_MAX && UB_SYS_SET_OPTION_BYTES <= UB_BUS_MUTATE_BODY_MAX && UB_SYS_DONE_BYTES <= UB_BUS_MUTATE_ANSWER_MAX);
  /* the store's reasons: one distinct name each, a fallback beyond */
@@ -180,8 +183,20 @@ static void registry(void) {
  CHECK(!strcmp(ub_store_reason_name(UB_STORE_W_SUPERSEDED + 1), "unknown reason"));
 }
 
+static void digit_flag(void) {
+ uint8_t bytes[sizeof golden_topic];
+ struct ub_sys_snapshot s;
+ memcpy(bytes, golden_topic, sizeof bytes);
+ bytes[4] = 0x40;
+ assert(!ub_sys_topic_get(bytes, sizeof bytes, &s) && s.hdr.flags == UB_SYS_F_ALT_DIGITS);
+ bytes[4] = 0x80;
+ assert(ub_sys_topic_get(bytes, sizeof bytes, &s) == -1);
+}
+
 int main(void) {
- topic(); domains(); bodies(); values(); registry();
+ if (ub_case_begin("digit_flag", 0)) { digit_flag(); ub_case_end(0, 0); }
+ if (ub_case_begin("wire", 0)) { topic(); domains(); bodies(); values(); registry(); ub_case_end(0, fails); }
+ if (ub_case_finish()) return 1;
  printf("system_wire_check %s\n", fails ? "FAILED" : "passed: golden bytes, malformed and unaligned input, values, registry");
  return fails != 0;
 }

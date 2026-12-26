@@ -46,11 +46,12 @@ enum { UB_UNIT_PAYLOAD=1, UB_UNIT_PATCH=2 };
  * (32 bytes each) of the guard files' whole contents: on removable media
  * (UDF/ISO discs) (dev, ino, size) is no content identity. */
 enum { UB_UNIT_GUARD_DIGESTS=1u, UB_UNIT_FLAGS=1u };
-#define UB_PLAN_MAX_GUARD_FILE (1024u*1024u)
+/* Include the full pinned libavd.so (1.82, 1,177,032 bytes). */
+#define UB_PLAN_MAX_GUARD_FILE (1152u*1024u)
 /* Header flags. */
 enum {
  UB_PLAN_WRITE_MEM=1u,       /* write code through /proc/self/mem (never changes protections); else mprotect */
- /* 2u was LEGACY_RECEIPT (the EVW2 stop receipt), gone with it */
+ /* Bit 2u is reserved and must be clear. */
  UB_PLAN_FLAGS=1u
 };
 /* EV wait shield of the loader (platform/delivery/loader/wait.h scopes). */

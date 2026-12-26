@@ -27,7 +27,7 @@
 /* What the picker, the Subtitle Settings panel and the windows show: bdplay's STATUS and its last complete
  * catalogue (the catalogue's own result and line: shown when not OK). */
 struct sub_view {
- uint32_t epoch;              /* STATUS play_gen: the playback every mutation names (0: no status) */
+ uint32_t epoch;              /* STATUS play_gen: the target of playback-scoped mutations (0: no status) */
  uint32_t active,enabled,display_intent,subtitle_state;
  uint32_t brightness_percent,brightness_known,brightness_available,text_level;
  uint32_t edit_id,edit_owner,edit_param,edit_phase;
@@ -51,6 +51,8 @@ uint32_t sub_link_server(void);                  /* the server incarnation's num
  * Level-triggered: their users read them at their own pump; nothing is called back. */
 int  sub_link_ready(void);
 uint32_t sub_link_incarnation(void);
+uint32_t sub_link_server_role(void);             /* while READY: the player serving (UB_BUS_ROLE_BDPLAY or _DVDV), its
+                                                  * executable authenticated by the client; else UB_BUS_ROLE_NONE */
 int  sub_link_refused(void);
 void sub_link_view(struct sub_view *v);          /* the latest status and complete catalogue (zero when none) */
 const struct ub_sub_status *sub_link_status(void);   /* 0 while not up */
@@ -64,6 +66,10 @@ int  sub_link_abandon(uint32_t ticket);          /* 0 abandoned (it was not admi
  * the one sub_link_listed follows: 1 once when its catalogue is complete (sub_link_view has it), -1 once when it
  * was superseded or lost (another listing, another engine), 0 while it runs or none. */
 int  sub_link_list(int flat, const char *path);
+int sub_link_audio_list(int flat,const char *path);
+int sub_link_audio_end(void);
+/* Borrowed until the next pull. Only this requester's completed catalogue. */
+const struct ub_sub_cat *sub_link_audio(const struct ub_item **rows);
 int  sub_link_listed(void);
 int  sub_link_listing(void);                     /* a listing of ours runs */
 /* The room's preview: 0 sent; -1 no engine or refused locally; -2 no room for its blob now (sent again at the next

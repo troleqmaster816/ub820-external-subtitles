@@ -7,7 +7,7 @@
  * Its well-formed lines write only traces the real tool can emit (platform/store/ufs_grammar.h); gap,
  * noprobe, nobegin, noreplaced, badrc, gap2, skiplast and raw break the grammar or its exit rule on purpose.
  * It logs its argv and what it inherited to /tmp/fake/log, then behaves as the line says:
- *   ok                 every op as the real tool would on the fake stick /tmp/fake/stick
+ *   ok                 every op as the real tool would on the fake stick /tmp/fake/stick (list: an empty listing)
  *   sleep MS           sleeps, then ok              hold   waits until /tmp/fake/release exists, then ok
  *   holdexit           ok, then writes /tmp/fake/endack (every record, END included, delivered) and waits
  *                      for /tmp/fake/release before it exits
@@ -93,6 +93,7 @@ static uint8_t opcode(const char *op) {
  if (!strncmp(op, "read", 4)) return UB_UFS_OP_READ;
  if (!strncmp(op, "load", 4)) return UB_UFS_OP_LOAD;
  if (!strncmp(op, "write", 5)) return UB_UFS_OP_WRITE;
+ if (!strncmp(op, "list", 4)) return UB_UFS_OP_LIST;
  return UB_UFS_OP_MKDIR;
 }
 int main(int argc, char **argv) {
@@ -176,11 +177,19 @@ int main(int argc, char **argv) {
    else rec(UB_UFS_P_PROBE, UB_UFS_GRAM_FIRST_CHECK[code], 0, 0);
    probed = 1;
    if (!strcmp(word, "latefail")) {                   /* the op's next check site (ufs_grammar.h) */
-    uint8_t site = code == UB_UFS_OP_WRITE ? UB_UFS_C_OPEN_BACK : code == UB_UFS_OP_MKDIR ? UB_UFS_C_MKDIR : UB_UFS_C_CLOSE_SRC;
+    uint8_t site = code == UB_UFS_OP_WRITE ? UB_UFS_C_OPEN_BACK : code == UB_UFS_OP_MKDIR ? UB_UFS_C_MKDIR :
+                   code == UB_UFS_OP_LIST ? UB_UFS_C_CLOSEDIR : UB_UFS_C_CLOSE_SRC;
     rec(UB_UFS_P_CHECK_FAIL, site, 0, (uint32_t)arg); rec(UB_UFS_P_END, 0, 13, 0); return 13;
    }
   }
   if (code == UB_UFS_OP_PROBE) { i += 1; }
+  else if (argc == 11 && (!strcmp(op,"readh") || !strcmp(op,"reads"))) {
+   char path[1024];
+   if (mode != 'v' || strtoul(argv[i+1],0,16) != strlen(argv[i+4])) return 2;
+   snprintf(path,sizeof path,"/tmp/fake/stick/%s%s",argv[i+4],op[4] == 's' ? ".sync" : "");
+   cls = copy(path,argv[i+5]) ? UB_UFS_ABSENT : UB_UFS_DONE;
+   i += 6;
+  }
   else if (code == UB_UFS_OP_READ || code == UB_UFS_OP_LOAD) {
    if (!strcmp(word, "die")) kill(getpid(), SIGKILL);
    stick_path(a, sizeof a, argv[i + 1], "");
@@ -188,7 +197,9 @@ int main(int argc, char **argv) {
    else {
     stick_path(b, sizeof b, argv[i + 1], ".old");
     if (code == UB_UFS_OP_LOAD && !access(b, F_OK)) {
-     if (mode == 'v') { rec(UB_UFS_P_FROM_OLD, UB_UFS_C_OPEN_OLD, 0, 0); cls = copy(b, argv[i + 2]) ? 14 : 0; }
+     stick_path(a, sizeof a, argv[i+1], ".new");
+     if (mode=='v' && access(a,F_OK)) cls=UB_UFS_ABSENT;
+     else if (mode == 'v') { rec(UB_UFS_P_FROM_OLD, UB_UFS_C_OPEN_OLD, 0, 0); cls = copy(b, argv[i + 2]) ? 14 : 0; }
      else cls = 14;
     } else cls = 12;
    }
@@ -199,32 +210,42 @@ int main(int argc, char **argv) {
    else {
     int exists = !access(b, F_OK);
     rec(UB_UFS_P_STAGED, UB_UFS_C_CLOSE_BACK, 0, 0);
-    if (!strcmp(word, "failed")) cls = 14;
+    if (!strcmp(word, "failed")) { rec(UB_UFS_P_CALL_FAIL, UB_UFS_C_RAW,-1,0); cls = 14; }
     else if (!strcmp(word, "die_before_intent")) { kill(getpid(), SIGKILL); }
     else {
      uint8_t intent = exists || !strcmp(word, "restored") ? UB_UFS_C_RENAME_R1 : UB_UFS_C_RENAME_R2;
      rec(UB_UFS_P_REPLACE_INTENT, intent, 0, 0);
      if (!strcmp(word, "die_after_intent")) kill(getpid(), SIGKILL);
      if (!strcmp(word, "unknown")) { rec(UB_UFS_P_CALL_FAIL, intent, -1, 0); cls = 10; }   /* the intent's rename */
-     else if (!strcmp(word, "restored")) { rec(UB_UFS_P_CALL_FAIL, UB_UFS_C_RENAME_R2, -1, 0); cls = 15; }
+     else if (!strcmp(word, "restored")) { rec(UB_UFS_P_CALL_FAIL, UB_UFS_C_RENAME_R2, -1, 1); cls = 15; }
      else {
       cls = copy(argv[i + 1], b) ? 10 : 0;
       if (!cls) rec(UB_UFS_P_REPLACED, UB_UFS_C_RENAME_R2, 0, 0);
       else {                                             /* R2 failed; after R1 the rollback failed too */
        rec(UB_UFS_P_CALL_FAIL, UB_UFS_C_RENAME_R2, -1, 0);
-       if (intent == UB_UFS_C_RENAME_R1) rec(UB_UFS_P_CALL_FAIL, UB_UFS_C_RENAME_BACK, -1, 0);
+
       }
      }
     }
    }
    i += 3;
   } else if (code == UB_UFS_OP_MKDIR) { stick_path(a, sizeof a, argv[i + 1], ""); mkdir(a, 0700); i += 2; }
+  else if (code == UB_UFS_OP_LIST) {                       /* an empty listing (the folder's entries are not walked) */
+   uint8_t hdr[UB_UFS_LIST_HDR];
+   struct ub_ufs_list_hdr h = {0, 0, 0, 0, 0};
+   FILE *o = fopen(argv[i + 2], "wb");
+   ub_ufs_list_put_header(hdr, &h);
+   cls = !o || fwrite(hdr, 1, sizeof hdr, o) != sizeof hdr;
+   if (o && fclose(o)) cls = 1;
+   if (cls) cls = 14;
+   i += 3;
+  }
   else return 2;
   rec(UB_UFS_P_END, 0, !strcmp(word, "badrc") && cur_op == 0 ? 77 : cls, 0);
   if (cls && cls != 12 && !worst) worst = cls;
   if (!strcmp(word, "skiplast")) return 0;
   if (!strcmp(word, "closehold") && i >= argc) { close(3); hold(); }
-  if (cls == 10 || cls == 13 || cls == 15 || (bang && cls)) stop = 1;
+  if (cls == 10 || cls == 13 || cls == 15 || (ub_ufs_op_writes(code) && cls) || (bang && cls)) stop = 1;
   cur_op++;
  }
  if (!strcmp(word, "holdexit")) {                       /* the acknowledgment comes after the last record */

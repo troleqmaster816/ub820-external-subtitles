@@ -418,7 +418,7 @@ static void pipeline(struct ub_st_engine *e, struct ub_st_style *s) {
  free(px);
 }
 
-/* D5: subs_check (ABI 1.6), what of a file a style cannot show as written: characters no
+/* subs_check (ABI 1.6), what of a file a style cannot show as written: characters no
  * font has (Hangul: no font here), Hebrew and Arabic (left to right), per character and per
  * cue; a Latin file loses nothing. And the report's sizes: a pre-1.6 report is still filled. */
 static void test_subs_check(const char *ttf) {
@@ -514,8 +514,8 @@ static void test_render_ft213(const char *ttf) {
   A->subs_free(sb); sb = 0;
   po.size = 4; CHECK(A->subs_parse(e, pl, sizeof pl - 1, &po, &sb, &rp) == UB_ST_EINVAL);   /* too small for any version */
  }
- {  /* ABI 1.5: the encoding chooser (equal, on 169 files, to the encoding-ui prototype's
-     records: analysis encodings-20261130/measure/choice_parity.c) */
+ {  /* ABI 1.5: the encoding chooser compares distinct readings and
+     asks only when the sample can show the difference. */
   static const char ask[] = "1\x0A" "00:00:01,000 --> 00:00:02,000\x0ALes caract\xE8res sp\xE9" "ciaux du r\xE9pertoire.\x0A\x0A";   /* French in CP1252, one line: CP1250 reads it as well */
   static const char zh[] = "1\x0A" "00:00:01,000 --> 00:00:01,500\x0A\xBD\xF1\xCC\xEC\xCC\xEC\xC6\xF8\xBA\xDC\xBA\xC3\xA1\xA3\x0A\x0A" "2\x0A" "00:00:02,000 --> 00:00:02,500\x0A\xCE\xD2\xC3\xC7\xC8\xA5\xB9\xAB\xD4\xB0\xC9\xA2\xB2\xBD\xB0\xC9\xA1\xA3\x0A\x0A" "3\x0A" "00:00:03,000 --> 00:00:03,500\x0A\xCB\xFB\xCB\xB5\xCB\xFB\xB2\xBB\xD6\xAA\xB5\xC0\xA1\xA3\x0A\x0A" "4\x0A" "00:00:04,000 --> 00:00:04,500\x0A\xD5\xE2\xCA\xC7\xCE\xD2\xB5\xC4\xC5\xF3\xD3\xD1\xA1\xA3\x0A\x0A" "5\x0A" "00:00:05,000 --> 00:00:05,500\x0A\xCE\xD2\xC3\xC7\xC3\xF7\xCC\xEC\xBC\xFB\xA1\xA3\x0A\x0A";
   static const char ru[] = "1\x0A" "00:00:01,000 --> 00:00:01,500\x0A\xF0\xD2\xC9\xD7\xC5\xD4, \xCB\xC1\xCB \xC4\xC5\xCC\xC1\x3F\x0A\x0A" "2\x0A" "00:00:02,000 --> 00:00:02,500\x0A\xFC\xD4\xCF \xCD\xCF\xD1 \xD0\xC5\xD2\xD7\xC1\xD1 \xCB\xD2\xC1\xD6\xC1.\x0A\x0A" "3\x0A" "00:00:03,000 --> 00:00:03,500\x0A\xEE\xC5 \xD0\xCF\xD2\xD4\xD8 \xCD\xCE\xC5 \xC4\xC5\xC2\xC0\xD4.\x0A\x0A";
@@ -612,7 +612,7 @@ static void test_render_ft213(const char *ttf) {
   static const char *const drawn[][2] = {
    {"text.color", "#FFFF00"}, {"text.brightness", "80%"}, {"outline.color", "#202020"}, {"render.backend", "ft213"},
    {"shadow.blur", "6px"}, {"box.color", "#123456"}, {"font.size", "40px"}, {"layout.margin_v", "80px"}, {"layout.anchor", "8"},
-   {"text_rules.overlap", "stack"}};   /* F3: every look stacks (D8), the key changes nothing */
+   {"text_rules.overlap", "stack"}};   /* Every look stacks, the key changes nothing */
   uint32_t i;
   for (i = 0; i < sizeof refused / sizeof refused[0]; i++) {
    struct ub_st_style_doc *d2 = 0;
@@ -712,13 +712,13 @@ static double ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &
  *   the live playback contract: the screen layer clears the previous regions itself, so
  *   the engine renders with flags 0; Large 4 lines with CLEAR is reported for
  *   information only (it is the DDR write ceiling of a 2.1 MB region, not CPU work).
- * qemu on the PC is not the A53. Factors A53/qemu, from the same library measured both
- * ways (ubsubtext_bench on the player during a film, load 14, libubsubtext-
- * 4134046a363265d0, and under qemu): cold 2.6 (measured up to 2.5 earlier, Large 4 lines);
- * cached with CLEAR 4.5 (measured 3.7-4.3); cached without CLEAR 4.8 (measured 4.7). The fastest of several runs is used (host
- * noise only slows runs down). The hard check is opt-in (UB820_BUDGET_GUARD=1), since
- * qemu time depends on the host CPU; by default an over-budget prediction is a warning.
- * ubsubtext_bench on the player gives the real figure. */
+ * To estimate A53 costs from qemu times, use ratios measured with the same
+ * library during playback with Helper and under qemu. Allow a factor of 2.6
+ * for cold rendering (up to 2.5 measured with Large, 4 lines), 4.5 for cached
+ * rendering with CLEAR (3.7-4.3 measured) and 4.8 without CLEAR (4.7 measured).
+ * Use the fastest run to reduce the effect of host load. The prediction still
+ * depends on host CPU speed, so exceeding the budget warns by default.
+ * Set UB820_BUDGET_GUARD=1 to enforce these limits. */
 static void test_budget(const char *ttf) {
  static const struct { const char *name; int32_t size_step; uint32_t flags; int binding; const char *text; } C[] = {
   {"61 glyphs, 2 lines, Normal, CLEAR", 0, UB_ST_RENDER_CLEAR, 1, "Ju\xC5\xBC prawie sko\xC5\x84" "czy\xC5\x82" "am, ciiiii\xE2\x80\xA6\n"
@@ -781,8 +781,8 @@ static void test_budget(const char *ttf) {
  * - Classic: a CJK cue draws exactly what Classic with ZYXiHei as its own font draws
  *   (same ppem and hinting); a Latin cue is unchanged bit for bit; no chain = the old
  *   picture (F015T's .notdef);
- * - a look: a cue mixing Polish, CJK and kana stays styled (without the fallback it is
- *   shown as Classic, the fail-safe);
+ * - a look: a cue mixing Polish, CJK and kana stays styled even without a
+ *   fallback font, in which case missing characters use boxes;
  * - memory: the mapping costs the heap little; 400 cues of distinct ideographs stay
  *   inside the glyph cache's limit (evictions, not growth). */
 static void cjk_render(struct ub_st_engine *e, struct ub_st_style *s, const char *text, uint32_t *px, struct ub_st_rect *r) {
@@ -869,7 +869,7 @@ static void test_cjk_fallback(const char *ttf, uint32_t backend) {
  CHECK(ink(a) > 2000 && !memcmp(a, b, (size_t)1920 * 1080 * 4));
  memset(&st, 0, sizeof st); st.size = sizeof st;
  CHECK(A->engine_stats(e, &st) == 0 && st.backend_classic == backend);
- /* a look: the mixed cue stays styled with the fallback, Classic (fail-safe) without */
+ /* a look: the mixed cue stays styled with and without the fallback */
  {
   static const char cfg[] = "[style]\nshadow.enabled = on\n";
   struct ub_st_style_doc *d = 0, *dn = 0;
@@ -932,7 +932,7 @@ static void test_cjk_fallback(const char *ttf, uint32_t backend) {
  A->engine_destroy(e); A->engine_destroy(ref); A->engine_destroy(none);
  free(map); free(a); free(b);
 }
-/* The owner's TV check: U+30FB KATAKANA MIDDLE DOT in "東京・大阪" was a box. No
+/* Check U+30FB KATAKANA MIDDLE DOT in "東京・大阪". No
  * ROM font has it (F015T, NimbusSans, F015T-Bold, ZYXiHei GB18030: all have U+00B7), so it
  * is drawn as its equivalent, in every look: each look's picture of U+30FB is its picture
  * of U+00B7, never the picture of a code point no font has (U+9FFF: the .notdef box), and
@@ -998,7 +998,7 @@ static void test_middle_dot_looks(const char *ttf, uint32_t backend) {
   cjk_render(e, s, nofont, c, &r);
   if (memcmp(a, b, (size_t)1920 * 1080 * 4) || !memcmp(a, c, (size_t)1920 * 1080 * 4)) printf("middle dot wrong in look %s\n", looks[k]);
   CHECK(ink(a) > 1000 && !memcmp(a, b, (size_t)1920 * 1080 * 4) && memcmp(a, c, (size_t)1920 * 1080 * 4));
-  {  /* the owner's TV check: CJK taken from the fallback font keeps the look (outline, shadow,
+  {  /* CJK taken from the fallback font keeps the look (outline, shadow,
       box): its dark effect pixels against its light text pixels are in the proportion of
       the look's Latin, and the line stays on the styled path */
    static const char cj[] = "\xe6\x9d\xb1\xe4\xba\xac\xe5\xa4\xa7\xe9\x98\xaa";   /* 東京大阪, from ZYXiHei */
@@ -1028,8 +1028,8 @@ static void test_middle_dot_looks(const char *ttf, uint32_t backend) {
  A->engine_destroy(e);
  free(map); free(a); free(b); free(c);
 }
-/* D8: overlapping cues are shown together in every look, stacked; gate
- * T47. Classic draws a stack exactly as one cue whose lines are the cues, the latest on top
+/* Overlapping cues stack in every look.
+ * Classic draws a stack exactly as one cue whose lines are the cues, the latest on top
  * and the earliest at the bottom (text_layout of that text is the oracle, pixel for pixel);
  * a nested cue appears; more than 8 visible: the 8 that started first; more than 16 lines:
  * a later cue that does not fit whole waits; a look stacks whatever text_rules.overlap says. */
@@ -1095,7 +1095,7 @@ static void test_stack(const char *ttf) {
  /* 20 lines: the later cue waits whole; then it shows alone */
  CHECK(stack_same(e, s, subs, 90 * 75000, "F1\nF2\nF3\nF4\nF5\nF6\nF7\nF8\nF9\nF10", 2));
  CHECK(stack_same(e, s, subs, 90 * 82000, "G1\nG2\nG3\nG4\nG5\nG6\nG7\nG8\nG9\nG10", 1));
- /* F3: Classic with text_rules.overlap = stack is Classic, bit-exact: the key changes nothing (an old file's) */
+ /* Classic with text_rules.overlap = stack is Classic, bit-exact: the key changes nothing (an old file's) */
  {
   static const char cfg2[] = "[style]\nrender.backend = ft213\ntext_rules.overlap = stack\n";
   static uint32_t a[1920 * 1080], b[1920 * 1080];

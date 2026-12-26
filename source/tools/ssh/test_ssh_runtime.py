@@ -514,7 +514,7 @@ def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=Path(__file__).resolve().parent / "bin")
-    parser.add_argument("--report-dir", type=Path, default=REPO / "analysis/ssh-runtime/e2e")
+    parser.add_argument("--report-dir", type=Path, default=REPO / "source/build/ssh-runtime")
     parser.add_argument("--namespace-child", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, help=argparse.SUPPRESS)
     arguments = parser.parse_args()

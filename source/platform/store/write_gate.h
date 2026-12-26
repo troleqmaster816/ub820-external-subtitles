@@ -6,9 +6,9 @@
  *
  *   X(storage set, "the passing test on the player and what it proved")
  *
- * One run on any firmware of a set opens the whole set: firmware whose storage components are identical
- * (the storage-set tool proves it offline from the firmware extracts) needs no run
- * of its own. An entry is added only with its run's evidence; nothing else turns a gate on (no caller
+ * A qualifying run on any firmware in a set covers the whole set. Members share the same
+ * storage components after normalisation (storage_set.h). Each entry requires evidence
+ * from a run. Nothing else turns a gate on (no caller
  * flag, no config file). Set 0 (no known set) is never listed: raw reads and writes stay off there.
  *
  * The lists as struct ub_store_cfg takes them (the trailing 0 keeps an empty list a valid array):
@@ -39,8 +39,16 @@
 #define UB_STORE_WRITE_SETS(X) \
  X(1, "fw 1.82 with Helper: the raw runs, real writes and their values after a restart: PASS")
 
+/* SFTP user-file writes ([sftp]: tools/sftp/ub-sftp-ufs; never at owned destinations, the secrets or the
+ * loader file): a set needs an entry here AND its UB_STORE_WRITE_SETS entry, with the stick VERIFIED.
+ * engage's [sftp] module states the result as the READ_ONLY fact (system_wire.h); the server obeys that fact.
+ * Qualify each set separately from the store's own writes. */
+#define UB_SFTP_WRITE_SETS(X) \
+ X(1, "fw 1.82 with Helper: user writes and audio protection PASS")
+
 #define UB_STORE_GATE_ID(set, run) (uint32_t)(set),
 #define UB_STORE_GATE_ONE(set, run) + 1u
 #define UB_STORE_RAW_SET_COUNT   (0u UB_STORE_RAW_SETS(UB_STORE_GATE_ONE))
 #define UB_STORE_WRITE_SET_COUNT (0u UB_STORE_WRITE_SETS(UB_STORE_GATE_ONE))
+#define UB_SFTP_WRITE_SET_COUNT  (0u UB_SFTP_WRITE_SETS(UB_STORE_GATE_ONE))
 #endif

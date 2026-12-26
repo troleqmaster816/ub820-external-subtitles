@@ -4,7 +4,7 @@
  * sign-extended (ldrsb); byte5 == 1 means External On. The vendor also stores the external-caption toggle in
  * byte5. This unit is Helper's only writer of it (engage writes none): the natural Open's start
  * bytes from the start-up hint, the viewer's On/Off (b5) and D's mirror (b3). Helper holds the same lock and
- * writes only the bytes it changes, so the bytes it does not own (1, 6, 7) cannot be clobbered. Called on the
+ * writes only the bytes it changes, so the bytes it does not own (0, 1, 6, 7) cannot be clobbered. Called on the
  * controller's thread only, which never waits: the lock is tried once without blocking, and a held lock
  * (the stock srt thread holds it about once a second for well under a millisecond) is the caller's busy. No
  * state. */
@@ -12,7 +12,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-#include "hosts/bdplay/bdplay.h"
+#include "features/subtitles/host/sub_host.h"
 
 #ifndef UB_PLAY_DAT
 #define UB_PLAY_DAT "/tmp/apl_play3dlib_play_dat.dat"
@@ -57,17 +57,17 @@ int ub_playdat_set_sync(int8_t sync) {
  rc=h.record[3]==want?0:ub_playdat_write(&h,3,want);
  ub_playdat_end(&h);return rc;
 }
-/* The natural Open's start bytes from the start-up hint: b0 position,
- * b2 size, b3 sync seconds, b4 character code and, when on >= 0, b5 External On; bytes 1, 6 and 7 as they are.
- * One pwrite of the whole record, only when a byte differs. 0 written (or already so), -2 busy, -1 failed. */
+/* Keep the stock native position and luminance untouched. Even writing
+ * their old snapshot back could undo a concurrent menu change. */
 int ub_playdat_start(int8_t position,uint8_t size,int8_t sync,uint8_t code,int on) {
- struct ub_playdat h;unsigned char b[8];int rc=ub_playdat_begin(&h);
+ struct ub_playdat h;int rc=ub_playdat_begin(&h);
+ (void)position;   /* only the DVD adapter stores Classic here */
  if(rc)return rc;
- for(unsigned i=0;i<8;i++)b[i]=h.record[i];
- b[0]=(unsigned char)position;b[2]=size;b[3]=(unsigned char)sync;b[4]=code;
- if(on>=0)b[5]=on?1:0;
- rc=0;
- for(unsigned i=0;i<8;i++)if(b[i]!=h.record[i]){rc=pwrite(h.data_fd,b,8,0)==8?0:-1;break;}
+ unsigned char b[4]={size,(uint8_t)sync,code,(uint8_t)on};
+ unsigned lo=0,hi=on<0?3:4;
+ while(lo<hi&&h.record[2+lo]==b[lo])lo++;
+ while(hi>lo&&h.record[1+hi]==b[hi-1])hi--;
+ if(hi>lo)rc=pwrite(h.data_fd,b+lo,hi-lo,2+lo)==(ssize_t)(hi-lo)?0:-1;
  ub_playdat_end(&h);return rc;
 }
 /* Stock 0x1894c's record after its own Open (one try: -2 busy, -1 unreadable). */

@@ -1,8 +1,8 @@
-/* The presenter contract's frozen headers (features/subtitles/model/sub_present.h, hosts/bdplay/present/present.h)
+/* The presenter contract's frozen headers (features/subtitles/model/sub_present.h, features/subtitles/present/present.h)
  * and their pure helpers (tags, clock snapshot). Run by tests/run_tests.py: host unit presenter_check (sanitizers),
  * ARM under qemu and payload-style PIC with -DUB_FREESTANDING (job presenter_headers). */
 #include "features/subtitles/model/sub_present.h"
-#include "hosts/bdplay/present/present.h"
+#include "features/subtitles/present/present.h"
 #ifndef UB_FREESTANDING
 #include <stdio.h>
 #endif

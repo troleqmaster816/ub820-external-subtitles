@@ -10,6 +10,8 @@
 #include <stdlib.h>
 
 static int failures;
+#define UB_CASE_TEST "plan_test"
+#include "tests/ub_test_case.h"
 #define CHECK(c) do{if(!(c)){printf("FAIL plan_test:%d: %s\n",__LINE__,#c);failures++;}}while(0)
 static unsigned char buf[1024*1024] __attribute__((aligned(8))),work[1024*1024] __attribute__((aligned(8)));
 
@@ -68,6 +70,7 @@ static size_t check_plan(const char *what,struct ub_plan_builder *b,unsigned ite
 int main(int argc,char **argv){
  unsigned iterations=argc>1?(unsigned)strtoul(argv[1],0,10):20000;
  struct ub_plan_builder b;const struct ub_payload_variant *v;unsigned char choice[3];size_t total=0;
+ {int ub_b0=failures;if(ub_case_begin("fw_units",0)){   /* the real payloads of both firmware (L1-L5) */
  for(unsigned fw=0;fw<2;fw++){
   /* apl_bdv: precision source + BD region at the source, with a guard */
   const struct ub_payload *p=&ub_payload_external_subtitles_precision_source;v=&p->variants[fw];
@@ -87,11 +90,11 @@ int main(int argc,char **argv){
   CHECK(ub_plan_add_payload(&b,p,v,0,0)==0);
   total+=check_plan("apl_meda_bdplay",&b,iterations);
   p=&ub_payload_ui_settings;v=&p->variants[fw];
-  CHECK(ub_plan_begin(&b,v->sha256,id(7,1003,1500000),2,UB_PLAN_SHIELD_SETTINGS,3)<0);   /* 2 was the EVW2 legacy flag */
+  CHECK(ub_plan_begin(&b,v->sha256,id(7,1003,1500000),2,UB_PLAN_SHIELD_SETTINGS,3)<0);   /* flag 2 is reserved */
   CHECK(!ub_plan_begin(&b,v->sha256,id(7,1003,1500000),0,UB_PLAN_SHIELD_SETTINGS,3));
   CHECK(ub_plan_add_payload(&b,p,v,0,0)==0);
   total+=check_plan("apl_setting",&b,iterations);
-  /* apl_meda_dvdv: region_dvd in libnavi_api.so (M3); the patch names
+  /* apl_meda_dvdv: region_dvd in libnavi_api.so; the patch names
    * that module, and a library's sites are refused in the program's */
   {static const char *const dvdv[2]={"8ab24aac32c99775c2452d87cd5864b25f66e092cdebef3411100735df75835e","9942a855ebec8d85a12353f27d25b8bc8d7b29ac24bb86442c2544282e0b072e"};
    const struct ub_patch_variant *dv=ub_patch_variant(&ub_patches_region_dvd,dvdv[fw]);unsigned char dc[2];int m;
@@ -127,8 +130,19 @@ int main(int argc,char **argv){
    CHECK(!ub_plan_begin(&b,lv.sha256,id(7,1005,500000),0,UB_PLAN_SHIELD_UFS,5));CHECK(ub_plan_add_module(&b,"libufs.so",id(7,78,600000),0,0)==1);
    CHECK(ub_plan_add_payload_in(&b,ep,&lv,0,0,1)<0);                                    /* L3 another library */
    CHECK(!ub_plan_begin(&b,lv.sha256,id(7,1005,500000),0,UB_PLAN_SHIELD_UFS,5));CHECK(ub_plan_add_module(&b,"libnavi_api.so",id(7,79,365000),0,0)==1);
-   CHECK(ub_plan_add_payload_in(&b,ep,&ep->variants[fw],0,0,1)<0);}                     /* L4 the program's hooks in a library */
+   CHECK(ub_plan_add_payload_in(&b,ep,&ep->variants[fw],0,0,1)<0);                      /* L4 the program's hooks in a library */
+   /* L5 a library variant with hooks in the program too (in_program): those name module 0, the others the library */
+   {struct ub_hook_spec mixed[UB_PLAN_MAX_SITES];unsigned nh=lv.hook_count<UB_PLAN_MAX_SITES?lv.hook_count:UB_PLAN_MAX_SITES;
+    memcpy(mixed,lv.hooks,nh*sizeof *mixed);for(unsigned k=0;k<nh;k+=2)mixed[k].in_program=1;lv.hooks=mixed;lv.hook_count=nh;
+    CHECK(nh>=2&&!ub_plan_begin(&b,lv.sha256,id(7,1005,500000),0,UB_PLAN_SHIELD_UFS,5));
+    CHECK((m=ub_plan_add_module(&b,"libnavi_api.so",id(7,79,365000),0,UB_PLAN_ROLE_NONE))==1);
+    CHECK(ub_plan_add_payload_in(&b,ep,&lv,0,0,m)==0);
+    n=ub_plan_finish(&b,tmp,sizeof tmp);CHECK(n&&!ub_plan_validate(&w,tmp,n));
+    if(n){const struct ub_plan_unit *pu=ub_plan_unit_at(&w,0);CHECK(pu->site_count==nh);
+     for(uint32_t k=0;k<pu->site_count;k++)CHECK(ub_plan_hooks(&w,pu)[k].module==(k%2?1u:0u));}}}
  }
+ ub_case_end(ub_b0,failures);}}
+ {int ub_b1=failures;if(ub_case_begin("builder_rules",0)){
  /* guard digests: all or none per unit; the validator's rules */
  {static unsigned char gbuf[64*1024] __attribute__((aligned(8)));struct ub_plan_view gv;size_t gn;
   const struct ub_patch_variant *pv2=ub_patch_variant(&ub_patches_region_bd_source,ub_payload_external_subtitles_precision_source.variants[0].sha256);
@@ -172,6 +186,8 @@ int main(int argc,char **argv){
    k->trampoline_length=8;CHECK(ub_plan_validate(&v2,work,n)==-14);k->trampoline_length=12;k->target=0xfffffffcu;CHECK(ub_plan_validate(&v2,work,n)==-14);}
   memcpy(work,buf,n);((struct ub_plan_unit *)(void *)(work+h->unit_offset))->site_count=0;CHECK(ub_plan_validate(&v2,work,n)==-11);
  }
+ ub_case_end(ub_b1,failures);}}
+ if(ub_case_finish())failures++;
  printf("plan_test: %lu mutated plans, %lu accepted and walked, %lu refused; %zu plan bytes from real payloads (1.82 and 1.85)\n",accepted+refused,accepted,refused,total);
  printf("plan_test %s\n",failures?"FAILED":"passed");
  return failures?1:0;

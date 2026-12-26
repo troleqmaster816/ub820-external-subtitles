@@ -1,5 +1,5 @@
-/* The tests' reader of the one RAM log (platform/log/log.h): the byte demux of one channel, the grammar
- * the device tools' log demux follows (keep the lines whose envelope "<digits>.<digit> <channel>: " names the
+/* The tests' reader of the one RAM log (platform/log/log.h): extract one channel without decoding
+ * the body (keep the lines whose envelope "<digits>.<digit> <channel>: " names the
  * channel, after optional spaces; strip exactly the envelope; no decoding). One copy for every test that
  * reads a channel back (log_lines_test, the engines' and the lifecycle's tests). */
 #ifndef UB_TEST_LOG_DEMUX_H

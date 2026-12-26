@@ -4,12 +4,12 @@ Helper's modules: engage's style owner (features/subtitles/helper/style_owner.h)
 the room's bus client and the room (features/subtitles/ui/room.c), bdplay's GREEN. Pure Python, no build, no device.
 Run by tests/run_tests.py (job style_save_model_check).
 
-What it covers, honestly: it executes a model of the code (shape S), not the
-code. Every action names the function it mirrors; the C code's agreement with each rule is the business of
-style_owner_test (S11), green_two_hop_test (G1o-G1q) and room_ui_test (the shape-S cases), each with a C mutant. This
-file holds the small configurations only (each explored completely within the caps; a cut run fails): rules S pass,
-today's code before shape S (CUR) fails, and each rule's mutant (S with that one rule as before) fails on the
-configuration that shows it.
+Each Python action models a transition in the C implementation. The corresponding
+C tests include style_owner_test (S11), green_two_hop_test (G1o-G1q) and room_ui_test.
+S is the intended set of save rules. CUR is a negative control that combines several
+unsafe choices. Each mutant changes one rule or a pair of interacting rules.
+The test requires exhaustive completion within the configured limits for S and
+a counterexample to the expected invariant for each negative control.
 
 Invariants:
   I1s  a target write that keeps no .before copy over present stick bytes T that differ from the frozen document needs
@@ -97,29 +97,29 @@ STALE, R_BLOB = 'STALE', 'R_BLOB'
 
 # ---- rule sets --------------------------------------------------------------------------------------------
 S_RULES = dict(
-    admit='pub',            # S: base from the one publication record; CUR: 'cut' (view_generation/pub_gen, SO:297)
-    promote='clean',        # S: promotion only with nothing pending; CUR: 'always' (SO:158)
-    lag_busy=True,          # BUSY while a named document's blob is due (SO:275), kept in S
-    green_move=True,        # recovery moves GREEN's generation (SO:546-551), kept in S
+    admit='pub',            # S: base from the one publication record; CUR: 'cut' (view_generation/pub_gen)
+    promote='clean',        # S: promotion only with nothing pending; CUR: 'always'
+    lag_busy=True,          # BUSY while a named document's blob is due, kept in S
+    green_move=True,        # recovery moves GREEN's generation, kept in S
     green_recover_put=True, # S: GREEN's own successful put that ends a lag moves GREEN too; CUR: only the step
-    green_scoped=True,      # one GREEN record per scope; CUR: one record (SO:67)
-    yours_unknown=True,     # Your style's committed base is always unknown (rule D); CUR: as the look (SO:297)
-    known_bump=True,        # a change of what readers see always has a new generation (T9); CUR: none (SO:172)
-    base_on_done=False,     # CUR: DONE moves the room's base (RO:609) and generation (RO:607)
-    yours_guard=False,      # CUR: the rebase keeps the base while Your style waits (RO:1535)
-    unchanged_moves=True,   # S: the rebase's unchanged-bytes branch moves the base too; CUR: not (RO:1528)
-    unknown_terminal=False, # CUR: the room takes UNKNOWN as final and drops its blobs (RO:567, :576)
-    epoch_pair=True,        # S: the request's base is paired with the epoch it was read in; CUR: topic epoch (RO:548)
-    pair_keys=True,         # S: change detection on (epoch, generation) (F6); CUR: generation alone (RO:1518,1521,1552)
-    r1b=True,               # S: after DONE{g} the next request waits for a read snapshot >= g (R1b)
-    unlock=True,            # S: a locked look unlocks on the first readable snapshot while Classic is dirty (R4)
-    c1=True,                # S r2 (C1): a rebase whose draft and the new look changed the same key keeps the base
-    r5=True,                # S r2 (C2, R5): parts engage admitted but the topic never showed SAVED are sent again
-                            # to a new engage, merged from the look they were made from
-    r5_keys=False,          # the rejected alternative (mutant m-r5-stick-wins): R5's merge leaves every key the new
-                            # look changed since `pre` to the stick; S: the room's value goes out, a conflict holds the
-                            # base (R1c), so the stick's bytes are kept as .before
-    r5_all=True,            # X1: R5's re-send keeps the room's whole document; any difference from the new engage's
+    green_scoped=True,      # one GREEN record per scope; CUR: one record
+    yours_unknown=True,     # Your style's committed base is always unknown; CUR: as the look
+    known_bump=True,        # a change of what readers see always has a new generation; CUR: none
+    base_on_done=False,     # CUR: DONE moves the room's base and generation
+    yours_guard=False,      # CUR: the rebase keeps the base while Your style waits
+    unchanged_moves=True,   # S: the rebase's unchanged-bytes branch moves the base too; CUR: not
+    unknown_terminal=False, # CUR: the room takes UNKNOWN as final and drops its blobs
+    epoch_pair=True,        # S: the request's base is paired with the epoch it was read in; CUR: topic epoch
+    pair_keys=True,         # S: change detection on (epoch, generation); CUR: generation alone
+    r1b=True,               # S: after DONE{g} the next request waits for a read snapshot >= g
+    unlock=True,            # S: a locked look unlocks on the first readable snapshot while Classic is dirty
+    c1=True,                # S: hold the base when the draft conflicts with the newly published look
+    r5=True,                # S: send admitted parts with no SAVED confirmation again
+                            # to the new engage after a restart
+    r5_keys=False,          # Mutant m-r5-stick-wins leaves keys changed in the new
+                            # look since the prior publication to the stick. S sends the draft and keeps the
+                            # base on conflict so the stick's bytes survive as .before.
+    r5_all=True,            # Retry the whole room document. Any difference from the new engage's
                             # look holds the base (mutant m-r5-own-changes: only the room's own changes since `pre`)
 )
 CUR_RULES = dict(admit='cut', promote='always', lag_busy=True, green_move=True, green_recover_put=False,
@@ -148,14 +148,14 @@ MUTANTS = {
     'm-no-r5': dict(r5=False),
     'm-r5-stick-wins': dict(r5_keys=True, r5_all=False),
     'm-r5-own-changes': dict(r5_all=False),
-    # pairs: a rule whose single mutant another rule masks (section 6.4)
+    # pairs: a rule whose single mutant another rule masks
     'm-base-on-done+no-r1b': dict(base_on_done=True, r1b=False),
     'm-no-unlock+no-r5': dict(unlock=False, r5=False),
 }
 
 # ---- configurations (budgets of each perturbation and user action) --------------------------------------------
 CONFIGS = {
-    # the quick configuration, ported as a test under source/tests/
+    # Two room edits, one GREEN edit and one failed publication
     'quick':   dict(room=2, green=1, stash=0, classic=0, putfail=1, wfail=0, swap=0, restart=0, unknown=0),
     'green2':  dict(room=1, green=2, stash=0, classic=0, putfail=1, wfail=0, swap=0, restart=0, unknown=0),
     'yours':   dict(room=1, green=1, stash=1, classic=0, putfail=0, wfail=0, swap=0, restart=0, unknown=0),
@@ -176,13 +176,13 @@ CONFIGS = {
     'abswap':  dict(room=1, green=0, stash=0, classic=1, putfail=0, wfail=0, swap=1, restart=0, unknown=0, absent=1),
     'abswaps': dict(room=1, green=0, stash=1, classic=0, putfail=0, wfail=0, swap=1, restart=0, unknown=0, absent=1),
     'swap2g':  dict(room=1, green=1, stash=0, classic=0, putfail=0, wfail=0, swap=2, restart=0, unknown=0),
-    # r2: C1 with GREEN (a held base and GREEN's re-application), R5 without a stick write and with Your style
+    # Conflicts with GREEN and restarts with a pending write or an edit to Your style
     'c1g':     dict(room=2, green=1, stash=0, classic=0, putfail=0, wfail=0, swap=1, restart=0, unknown=0),
     'r5y':     dict(room=1, green=0, stash=1, classic=0, putfail=0, wfail=0, swap=0, restart=1, unknown=0),
     'r5g':     dict(room=1, green=1, stash=0, classic=0, putfail=0, wfail=0, swap=0, restart=1, unknown=0),
     'c1gs':    dict(room=1, green=1, stash=0, classic=0, putfail=0, wfail=0, swap=1, restart=0, unknown=0),
     'r5w':     dict(room=2, green=0, stash=0, classic=0, putfail=0, wfail=1, swap=0, restart=1, unknown=0),
-    # (X4)
+    # GREEN and room edits with a failed publication
     'g1p':     dict(room=1, green=1, stash=0, classic=0, putfail=1, wfail=0, swap=0, restart=0, unknown=0),
     'g2':      dict(room=1, green=2, stash=0, classic=0, putfail=0, wfail=0, swap=0, restart=0, unknown=0),
     'ab1s':    dict(room=1, green=0, stash=1, classic=0, putfail=0, wfail=0, swap=0, restart=0, unknown=0, absent=1),
@@ -267,7 +267,7 @@ def initial(cfg):
     s = St.__new__(St); s._k = None
     cfg = dict(cfg); sticks = STICKS_ABSENT if cfg.pop('absent', 0) else STICKS0
     cfg['restart_write'] = 9                           # a composed write landing after a restart: no budget
-    # engage just started (style_start SO:520-534): generation 1 is the first one any topic shows
+    # At engage startup (style_start), the first published generation is 1.
     s.g = dict(stick=0, sticks=sticks, bud=tuple(sorted(cfg.items())), epoch=1, gen=1, pubgen=1, green=(),
                reqq=(), busyq=(), answers=(), alive=frozenset(), anc=frozenset(), taint=frozenset(), swapped=0,
                restarted=0, n_room=0, n_green=0, n_stash=0, bef_over=0, eseq=0, attach=0)
@@ -357,13 +357,13 @@ def is_edit(v):
     return v is not None and v >= 100
 
 
-# ---- engage: the style owner (SO) -------------------------------------------------------------------------------
-def advance(s):                                        # style_advance SO:77
+# ---- engage: the style owner -------------------------------------------------------------------------------
+def advance(s):                                        # style_advance
     s.g['gen'] += 1
 
 
 def visible(d):
-    """What a reader of the topic can read of the document (SO:216-217, :234-235)."""
+    """Return the document state a subscriber can read from the topic."""
     if d['ref']:
         return (HSH, d['refc'])
     if d['known'] and not d['present']:
@@ -371,18 +371,18 @@ def visible(d):
     return (UNK, None)
 
 
-def publish(s, R):                                     # style_publish SO:76, shape S: the publication record
+def publish(s, R):                                     # style_publish: the publication record
     if R['admit'] == 'pub':
         for d in s.d:
             v = visible(d)
             if (d['pub'][1], d['pub'][2]) != v:
                 if R['known_bump'] and s.g['gen'] == s.g['pubgen']:
-                    advance(s)                         # a visible change never reuses a published generation (T9)
+                    advance(s)                         # a visible change never reuses a published generation
                 d['pub'] = (s.g['gen'], v[0], v[1])
     s.g['pubgen'] = s.g['gen']
 
 
-def doc_blob(s, R, ch, i):                             # style_doc_blob SO:121-137
+def doc_blob(s, R, ch, i):                             # style_doc_blob
     d = s.d[i]
     if d['present'] and ch.pick(s, 'putfail'):
         if not d['due']:
@@ -397,45 +397,45 @@ def doc_blob(s, R, ch, i):                             # style_doc_blob SO:121-1
     return 0
 
 
-def dirty(d):                                          # ub_ledger_dirty LG:54
+def dirty(d):                                          # ub_ledger_dirty
     return d['pend'] or d['fly']
 
 
-def on_view(s, R, ch, i, content):                     # style_dom_event VIEWED SO:163-183
+def on_view(s, R, ch, i, content):                     # style_dom_event VIEWED
     d = s.d[i]
-    d['known'] = 1                                     # SO:164
-    if dirty(d):                                       # SO:166
+    d['known'] = 1
+    if dirty(d):
         publish(s, R); return
-    d['base'] = (ABS, None) if content is None else (HSH, content)   # SO:167-168
+    d['base'] = (ABS, None) if content is None else (HSH, content)
     present = 1 if content is not None else 0
-    if present == d['present'] and (not present or content == d['act']):   # SO:172 identical
+    if present == d['present'] and (not present or content == d['act']):   # identical
         if present:
             d['seen'] = d['seen'] | {content}
         publish(s, R); return
-    advance(s); d['view_gen'] = s.g['gen']             # SO:179
-    d['act'] = content; d['present'] = present        # style_doc_set SO:138-142
+    advance(s); d['view_gen'] = s.g['gen']
+    d['act'] = content; d['present'] = present        # style_doc_set
     d['seen'] = frozenset([content]) if present else frozenset()
     doc_blob(s, R, ch, i)
     if not d['due']:
-        d['pub_gen'] = s.g['gen']                      # SO:181
+        d['pub_gen'] = s.g['gen']
     publish(s, R)
 
 
-def stage(s, i):                                       # style_stage_doc SO:199-203, ub_ledger_stage LG:55
+def stage(s, i):                                       # style_stage_doc, ub_ledger_stage
     d = s.d[i]; d['version'] = s.g['gen']; d['pend'] = s.g['gen']
 
 
-def on_settled(s, R, i, saved):                        # style_dom_event SETTLED SO:146-161 (mark != 0)
+def on_settled(s, R, i, saved):                        # style_dom_event SETTLED (mark != 0)
     d = s.d[i]
-    if d['fly']:                                       # ub_ledger_settled LG:84-95
+    if d['fly']:                                       # ub_ledger_settled
         if saved:
-            d['saved_ver'] = d['fly']                  # the component's SAVED version (u->last_chg, SO:220)
+            d['saved_ver'] = d['fly']                  # the component's SAVED version (u->last_chg)
         if not saved and not d['pend']:
             d['pend'] = d['fly']
         d['fly'] = 0
-    if saved and (R['promote'] == 'always' or not d['pend']):   # SO:158; S: only a clean unit
+    if saved and (R['promote'] == 'always' or not d['pend']):   # S promotes the base only if no newer change is pending
         d['base'] = (HSH, d['frz'][0])
-    d['frz'] = None                                    # SO:159
+    d['frz'] = None
     publish(s, R)
 
 
@@ -443,17 +443,17 @@ def green_records(s):
     return dict(s.g['green'])
 
 
-def style_request(s, R, ch, req):                      # SO:261-309
+def style_request(s, R, ch, req):
     tk, bep, bgen, what, lookc, looks, yoursc, fp = req
-    if bep != s.g['epoch']:                            # SO:271
+    if bep != s.g['epoch']:
         return (REFUSED, STALE)
     have = [bool(what & W_L), bool(what & W_Y)]
     if R['lag_busy']:
         for i in (L, Y):
-            if have[i] and s.d[i]['due']:              # SO:275
+            if have[i] and s.d[i]['due']:
                 return (BUSY, None)
     stg = [None, None]
-    for i in (L, Y):                                   # style_prepare SO:252-260
+    for i in (L, Y):                                   # style_prepare
         if not have[i]:
             continue
         if tk not in s.g['alive']:
@@ -462,23 +462,23 @@ def style_request(s, R, ch, req):                      # SO:261-309
         if i == L:
             c = list(c)
             for scope, (ggen, pct) in green_records(s).items():
-                if bgen < ggen:                        # SO:256
+                if bgen < ggen:
                     c[scope] = pct
             c = tuple(c)
         stg[i] = c
-    if (have[0] or have[1]) and ch.pick(s, 'putfail'):  # SO:279-281
+    if (have[0] or have[1]) and ch.pick(s, 'putfail'):
         return (BUSY, None)
     prev = s.g['gen']
-    gen = prev + 1                                     # SO:283
-    s.g['gen'] = gen                                   # SO:287 (DONE sent before: ub_bus_done SO:285)
+    gen = prev + 1
+    s.g['gen'] = gen                                   # ub_bus_done sends DONE before this update
     for i in (L, Y):
         if not have[i]:
             continue
         d = s.d[i]
-        d['act'] = stg[i]; d['present'] = 1          # SO:291
+        d['act'] = stg[i]; d['present'] = 1
         d['seen'] = looks if i == L else frozenset()
-        d['pubn'] += 1; d['ref'] = (s.g['epoch'], i, d['pubn']); d['refc'] = stg[i]; d['due'] = 0   # SO:292-293
-        if R['admit'] == 'cut':                        # SO:297
+        d['pubn'] += 1; d['ref'] = (s.g['epoch'], i, d['pubn']); d['refc'] = stg[i]; d['due'] = 0
+        if R['admit'] == 'cut':                        # Compare the draft's base with view and publication generations
             if bgen < d['view_gen'] or bgen < d['pub_gen']:
                 d['base'] = (UNK, None)
             if i == Y and R['yours_unknown']:
@@ -486,7 +486,7 @@ def style_request(s, R, ch, req):                      # SO:261-309
         else:
             pf, pk, pc = d['pub']
             if i == Y and R['yours_unknown']:
-                d['base'] = (UNK, None)            # rule D
+                d['base'] = (UNK, None)            # Your style has no verified base on the stick
             elif pf and pk != UNK and pf <= bgen <= prev:
                 d['base'] = (pk, pc)
             else:
@@ -496,32 +496,32 @@ def style_request(s, R, ch, req):                      # SO:261-309
     return (DONE, gen)
 
 
-def green_request(s, R, ch, scope, val):               # style_green_request SO:468-517 (gate open, stick verified)
+def green_request(s, R, ch, scope, val):               # style_green_request (gate open, stick verified)
     d = s.d[L]
     if not d['present']:
-        return                                          # CONFIG only (SO:488), no look edit
+        return                                          # CONFIG only, no look edit
     old = d['act']
     new = list(old); anc_add(s, val, (L, scope), [old[scope]]); new[scope] = val; new = tuple(new)
-    advance(s)                                          # SO:504
-    d['act'] = new; d['present'] = 1                   # SO:505
+    advance(s)
+    d['act'] = new; d['present'] = 1
     d['seen'] = d['seen'] | {old}
     was_due, due = d['due'], d['due_gen']
-    doc_blob(s, R, ch, L)                              # SO:506
+    doc_blob(s, R, ch, L)
     if was_due and not d['due'] and R['green_recover_put']:
-        green_recovered(s, R, due)                     # S: GREEN's own put ends the lag too (O5)
-    stage(s, L)                                        # SO:507
+        green_recovered(s, R, due)                     # S: GREEN's own put ends the lag too
+    stage(s, L)
     g = green_records(s)
     if not R['green_scoped']:
         g = {}
-    g[scope] = (s.g['gen'], val)                       # SO:508
+    g[scope] = (s.g['gen'], val)
     s.g['green'] = tuple(sorted(g.items()))
     look_version = s.g['gen']
     publish(s, R)
-    if s.g['gen'] != look_version:                     # C5: the join's look_version (SO:513) must name this version
-        raise Viol('O1-join', 'style_publish moved the generation GREEN\'s join records (SO:509 then :513)')
+    if s.g['gen'] != look_version:                     # The join's look_version must still name GREEN's own change
+        raise Viol('O1-join', 'style_publish moved the generation GREEN\'s join records')
 
 
-def blob_step(s, R, ch):                               # style_blob_step SO:539-553
+def blob_step(s, R, ch):                               # style_blob_step
     done = [0, 0]
     for i in (L, Y):
         d = s.d[i]
@@ -536,33 +536,33 @@ def blob_step(s, R, ch):                               # style_blob_step SO:539-
     advance(s)
     for i in (L, Y):
         if done[i]:
-            s.d[i]['pub_gen'] = s.g['gen']             # SO:550
-    if done[0]:                                        # SO:546, :551
+            s.d[i]['pub_gen'] = s.g['gen']
+    if done[0]:                                        # The look is readable again
         green_recovered(s, R, s.d[L]['due_gen'])
     publish(s, R)
 
 
 def green_recovered(s, R, due):
     """The look's lag ended at this generation: every GREEN edit made since it became due (never readable until
-    now) is re-applied against this generation (SO:546-551, per scope in S)."""
+    now) is re-applied against this generation, per scope in S."""
     if not R['green_move']:
         return
     g = green_records(s)
     s.g['green'] = tuple(sorted((k, (s.g['gen'], p) if gg >= due else (gg, p)) for k, (gg, p) in g.items()))
 
 
-def compose(d, T):                                     # style_dom_compose SO:100-114
+def compose(d, T):                                     # style_dom_compose
     F, seen, fb = d['frz']
     if T is not None and T == F:
-        return 1                                       # SO:107 (source TARGET)
+        return 1                                       # (source TARGET)
     if T is None:
-        return 0                                       # SO:108
+        return 0                                       # No target on the stick
     if fb == (HSH, T):
-        return 0                                       # SO:112
-    return 2                                           # SO:113
+        return 0                                       # The frozen base matches the target
+    return 2                                           # Preserve the other version as .before
 
 
-def topic(s):                                          # style_topic_build SO:211-237
+def topic(s):                                          # style_topic_build
     kb = 0
     for i in (L, Y):
         d = s.d[i]
@@ -572,14 +572,14 @@ def topic(s):                                          # style_topic_build SO:21
 
 
 def blob_get(s, ref, i):
-    """ub_bus_blob_get of engage's blob: only the currently published ref exists (SO:133, :292 drop the old)."""
+    """Model ub_bus_blob_get. Publishing a replacement drops the previous reference."""
     d = s.d[i]
     if ref and ref == d['ref'] and ref[0] == s.g['epoch']:
         return d['refc']
     return False
 
 
-# ---- the store (ST) -------------------------------------------------------------------------------------------
+# ---- the store -------------------------------------------------------------------------------------------
 def stick_doc(s, i):
     return s.g['sticks'][s.g['stick']][2 * i]
 
@@ -589,7 +589,7 @@ def set_stick(s, i, target, before):
     k = s.g['stick']
     if before is not False:
         if sticks[k][2 * i + 1] is not None and sticks[k][2 * i + 1] != before:
-            s.g['bef_over'] += 1                       # F10: a .before replaces another one
+            s.g['bef_over'] += 1                       # a .before replaces another one
         sticks[k][2 * i + 1] = before
     sticks[k][2 * i] = target
     s.g['sticks'] = tuple(tuple(x) for x in sticks)
@@ -616,31 +616,31 @@ def write_target(s, i, F, seen, rc, T, where):
     set_stick(s, i, F, T if rc == 2 else False)
 
 
-def st_read(s, R, ch, i):                              # ST:971 K_READ, finish ST:742-751, dom_view ST:613
+def st_read(s, R, ch, i):                              # K_READ, finish, dom_view
     s.d[i]['need_read'] = 0
     on_view(s, R, ch, i, stick_doc(s, i))
 
 
-def st_freeze(s, R, ch, i):                            # freeze ST:838, style_dom_freeze SO:91-96, LG:62
+def st_freeze(s, R, ch, i):                            # freeze, style_dom_freeze, ub_ledger_freeze
     d = s.d[i]
     d['fly'] = d['pend']; d['pend'] = 0
     d['frz'] = (d['act'], d['seen'], d['base'])
     d['job'] = ('F', s.g['stick'])
 
 
-def st_read1(s, R, ch, i):                             # flush_between ST:1023-1061
+def st_read1(s, R, ch, i):                             # flush_between
     d = s.d[i]; _, stick = d['job']
     if stick != s.g['stick']:
         d['job'] = None; on_settled(s, R, i, False); return    # pinned attachment gone: W_CONTINUITY
     T = stick_doc(s, i)
-    on_view(s, R, ch, i, T)                            # dom_view ST:1035 (the owner is dirty: known only)
+    on_view(s, R, ch, i, T)                            # dom_view (the owner is dirty: known only)
     rc = compose(d, T)
     if rc == 1:
-        d['job'] = None; on_settled(s, R, i, True); return    # ST:1038 DURABLE without a write
+        d['job'] = None; on_settled(s, R, i, True); return    # DURABLE without a write
     d['job'] = ('W', stick, rc, T)
 
 
-def st_write(s, R, ch, i):                             # run 2: .before (STOP_ON_FAIL) then the target; finish ST:719-741
+def st_write(s, R, ch, i):                             # Write .before first (STOP_ON_FAIL), then the target
     d = s.d[i]; _, stick, rc, T = d['job']
     d['job'] = None
     if stick != s.g['stick']:
@@ -651,16 +651,16 @@ def st_write(s, R, ch, i):                             # run 2: .before (STOP_ON
             set_stick(s, i, T, T)                      # the .before copy written, the target write failed
         on_settled(s, R, i, False); return
     write_target(s, i, F, seen, rc, T, 'flush')
-    on_view(s, R, ch, i, F)                            # ST:728 the written bytes viewed (fly set: known only)
+    on_view(s, R, ch, i, F)                            # the written bytes viewed (fly set: known only)
     on_settled(s, R, i, True)
 
 
-# ---- the room (RO) --------------------------------------------------------------------------------------------
+# ---- the room --------------------------------------------------------------------------------------------
 def keyeq(R, a, b):
     return a == b if R['pair_keys'] else a[1] == b[1]
 
 
-def r_topic(s, R, ch):                                 # room_style_topic RO:425-431
+def r_topic(s, R, ch):                                 # room_style_topic
     r = s.r; t = topic(s)
     if r['topic'] is not None and t[0] != r['topic'][0]:
         r['saved_gen'] = 0; r['known'] = (r['known'][0], 0)
@@ -668,9 +668,9 @@ def r_topic(s, R, ch):                                 # room_style_topic RO:425
             r['base'] = 0; r['need'] = None
         r['hold'] = 0
         if R['r5'] and r['unsaved']:
-            r5_resend(s, R, r['unsaved'])               # R5: what the dead engage admitted but never saved
+            r5_resend(s, R, r['unsaved'])               # what the dead engage admitted but never saved
             r['unsaved'] = 0
-    elif R['r5'] and r['unsaved']:                     # R5: a part is saved once its component shows it SAVED
+    elif R['r5'] and r['unsaved']:                     # a part is saved once its component shows it SAVED
         for i, bit in ((L, W_L), (Y, W_Y)):
             if (r['unsaved'] & bit) and t[5 + i] >= r['ugen'][i]:
                 r['unsaved'] &= ~bit
@@ -678,8 +678,8 @@ def r_topic(s, R, ch):                                 # room_style_topic RO:425
 
 
 def r5_resend(s, R, parts):
-    """R5: parts a dead engage admitted and never showed SAVED go out again: the look merged from the published look
-    it was made from (its own changes replayed onto the new engage's look by the next rebase), Your style as kept."""
+    """Retry parts that the previous engage admitted without confirming SAVED.
+    Restore the look's merge base for the next rebase and retain Your style as submitted."""
     r = s.r
     if parts & W_L:
         r['base_text'] = r['pre']; r['dirty'] = 1; r['retry'] |= W_L; r['r5m'] = 1
@@ -687,7 +687,7 @@ def r5_resend(s, R, parts):
         r['dirty_yours'] = 1
 
 
-def load_doc(s, R):                                    # ro_load_doc RO:456-469 (look)
+def load_doc(s, R):                                    # ro_load_doc (look)
     t = s.r['topic']
     if t is None:
         return 'UNREADABLE', EMPTY
@@ -710,12 +710,12 @@ def read_adopt(s, R, c, g):
         r['need'] = None
 
 
-def r_load(s, R):                                      # ro_load RO:1254-1272
+def r_load(s, R):                                      # ro_load
     r = s.r; t = r['topic']
     if t is not None:
         r['generation'] = (t[0], t[1])
     if r['loaded'] and (r['wait'] or r['dirty'] or r['dirty_yours'] or r['retry'] or (R['r5'] and r['unsaved'])):
-        return                                         # R5: admitted parts not yet SAVED are the room's own work
+        return                                         # admitted parts not yet SAVED are the room's own work
     r['loaded'] = 1; r['dirty'] = r['dirty_yours'] = 0; r['retry'] = 0; r['stale_epoch'] = 0
     r['base'] = r['generation'][1]; r['base_ep'] = r['generation'][0]
     r['fp'] = r['saved_fp']
@@ -735,7 +735,7 @@ def replay(pub, doc, base):                            # rm_replay: the draft's 
     return tuple(doc[k] if doc[k] != base[k] else pub[k] for k in range(3))
 
 
-def r_rebase(s, R, before_save):                       # ro_rebase RO:1515-1537
+def r_rebase(s, R, before_save):                       # ro_rebase
     r = s.r; t = r['topic']
     if r['wait'] or r['locked'] or not r['base_ok']:
         return 0
@@ -743,7 +743,7 @@ def r_rebase(s, R, before_save):                       # ro_rebase RO:1515-1537
         return 0
     if t is None:
         return 0
-    rc, c = load_doc(s, R)                             # ro_published RO:728-734
+    rc, c = load_doc(s, R)                             # ro_published
     if rc == 'UNREADABLE':
         return -1
     g = (t[0], t[1])
@@ -751,18 +751,18 @@ def r_rebase(s, R, before_save):                       # ro_rebase RO:1515-1537
         return 0
     text = c if c is not None else EMPTY
     if r['sent_unknown'] and r['sent_text'] == text:
-        r['base_text'] = r['sent_text']                # RO:1523
+        r['base_text'] = r['sent_text']
     r['sent_unknown'] = 0
-    r['known'] = g; r['generation'] = g               # RO:1526
-    old = r['base_text']; r['base_text'] = text       # RO:1527
+    r['known'] = g; r['generation'] = g
+    old = r['base_text']; r['base_text'] = text
     r5m = r['r5m']; r['r5m'] = 0
-    if old == text:                                    # RO:1529 the look the draft started from, unchanged
+    if old == text:                                    # the look the draft started from, unchanged
         if R['unchanged_moves'] and not r['hold']:
             r['base'] = g[1]; r['base_ep'] = g[0]
         read_adopt(s, R, c, g)
         return 0
     if r5m and R['r5_all']:
-        # X1: the room's whole document goes again; any difference from the new engage's look holds the base, so the
+        # Retry the entire room document. A difference from the new engage's look holds the base, so the
         # stick's bytes (older or newer: bytes cannot tell) are kept as .before
         if text != r['doc']:
             r['hold'] = 1
@@ -771,23 +771,23 @@ def r_rebase(s, R, before_save):                       # ro_rebase RO:1515-1537
         read_adopt(s, R, c, g)
         return 1
     if r5m and R['r5_keys']:
-        # R5's re-send: only keys the new engage's look still has as `pre` get the room's value; a key it already
+        # For the stick-wins mutant only, apply the draft where the stick still matches the base. A key it already
         # changed (the admitted write, or a later one made from it, reached the stick) keeps the stick's value
         r['doc'] = tuple(r['doc'][k] if text[k] == old[k] else text[k] for k in range(3))
     elif R['c1'] and any(r['doc'][k] != old[k] and text[k] != old[k] and r['doc'][k] != text[k] for k in range(3)):
-        r['hold'] = 1                                  # C1: the draft wins a key the new look changed too: the
+        r['hold'] = 1                                  # the draft wins a key the new look changed too: the
                                                        # base stays older, so the stick's bytes are kept as .before
-    r['doc'] = replay(text, r['doc'], old)             # RO:1530-1531
+    r['doc'] = replay(text, r['doc'], old)
     r['look_hash'] = text
     if (not R['yours_guard'] or (not r['dirty_yours'] and not (r['retry'] & W_Y))) and not r['hold']:
-        r['base'] = g[1]; r['base_ep'] = g[0]          # RO:1535
+        r['base'] = g[1]; r['base_ep'] = g[0]
     read_adopt(s, R, c, g)
     if r['doc'] != text:
         r['dirty'] = 1
     return 1
 
 
-def r_save(s, R):                                      # ro_save RO:523-562
+def r_save(s, R):                                      # ro_save
     r = s.r
     if r['wait'] or (not r['dirty'] and not r['dirty_yours'] and not r['retry']):
         return
@@ -801,7 +801,7 @@ def r_save(s, R):                                      # ro_save RO:523-562
         return
     if R['r1b'] and r['need'] is not None:
         if r['need'][0] == t[0]:
-            return                                     # R1b: the published result first
+            return                                     # the published result first
         r['need'] = None
     what = 0; h = r['look_hash']
     if not r['locked']:
@@ -826,26 +826,26 @@ def r_save(s, R):                                      # ro_save RO:523-562
            r['yours'] if what & W_Y else None, r['fp'])
     s.g['reqq'] = s.g['reqq'] + (req,); s.g['alive'] = s.g['alive'] | {tk}
     r['wait'] = 1; r['what'] = what; r['ticket'] = tk; r['sent_fp'] = r['fp']
-    r['cand_pre'] = r['pre'] if (r['unsaved'] & W_L) else r['base_text']   # R5: the look this draft was made from
+    r['cand_pre'] = r['pre'] if (r['unsaved'] & W_L) else r['base_text']   # the look this draft was made from
 
 
-def r_answer(s, R, ch):                                # room_style_answer RO:564-569 (the client's event)
+def r_answer(s, R, ch):                                # room_style_answer (the client's event)
     (tk, state, gen), rest = s.g['answers'][0], s.g['answers'][1:]
     s.g['answers'] = rest
     r = s.r
     if not r['wait'] or tk != r['ticket']:
         return
     if state == UNKNOWN and not R['unknown_terminal']:
-        return                                         # R3: UNKNOWN is not terminal
+        return                                         # UNKNOWN is not terminal
     r['answer'] = (state, gen)
 
 
-def r_save_poll(s, R):                                 # ro_save_poll RO:573-612
+def r_save_poll(s, R):                                 # ro_save_poll
     r = s.r
     if not r['wait'] or r['answer'] is None:
         return 0
     state, gen = r['answer']; r['answer'] = None; r['wait'] = 0
-    s.g['alive'] = s.g['alive'] - {r['ticket']}       # ro_drop_sent RO:576
+    s.g['alive'] = s.g['alive'] - {r['ticket']}       # ro_drop_sent
     if state not in (DONE, REFUSED):
         r['retry'] |= r['what']
         if r['what'] & W_L:
@@ -854,7 +854,7 @@ def r_save_poll(s, R):                                 # ro_save_poll RO:573-612
     applied = r['what'] if state == DONE else 0
     r['retry'] &= ~applied
     if applied and R['r5'] and r['topic'] is not None and r['topic'][0] != r['sent_epoch']:
-        # R5: admitted by an engage that is already gone: sent again as if never answered
+        # admitted by an engage that is already gone: sent again as if never answered
         r['pre'] = r['cand_pre']
         r5_resend(s, R, applied & (W_L | W_Y))
         r['retry'] |= applied & W_C
@@ -862,13 +862,13 @@ def r_save_poll(s, R):                                 # ro_save_poll RO:573-612
     if state == REFUSED:                               # only STALE is reachable here
         r['retry'] |= r['what']; r['stale_epoch'] = r['sent_epoch']
     if applied & W_L:
-        r['look_hash'] = r['sent_text']; r['base_text'] = r['sent_text']   # RO:599
+        r['look_hash'] = r['sent_text']; r['base_text'] = r['sent_text']
     if applied & W_C:
         r['saved_fp'] = r['sent_fp']
     if r['doc'] != r['look_hash'] or r['fp'] != r['saved_fp']:
         r['dirty'] = 1
     if applied & W_L:
-        r['hold'] = 0                                  # C1: the draft that won the conflict went out (base older)
+        r['hold'] = 0                                  # the draft that won the conflict went out (base older)
     if applied and R['r5']:
         if (applied & W_L) and not (r['unsaved'] & W_L):
             r['pre'] = r['cand_pre']
@@ -880,15 +880,15 @@ def r_save_poll(s, R):                                 # ro_save_poll RO:573-612
     if applied:
         r['saved_gen'] = gen
         if R['base_on_done']:
-            r['generation'] = (r['generation'][0], gen)   # RO:607
+            r['generation'] = (r['generation'][0], gen)
             if (applied & (W_L | W_Y)) and not r['dirty_yours'] and not (r['retry'] & W_Y):
-                r['base'] = gen                        # RO:609
+                r['base'] = gen
         if R['r1b'] and (applied & W_L):
-            r['need'] = (r['sent_epoch'], gen)         # R1b: only a look save makes the room wait for its result
+            r['need'] = (r['sent_epoch'], gen)         # only a look save makes the room wait for its result
     return 1
 
 
-def r_tick(s, R, ch, quiet, poll):                     # room_tick RO:1541-1561
+def r_tick(s, R, ch, quiet, poll):                     # room_tick
     r = s.r
     r_save_poll(s, R)
     if r['dirty'] and quiet:
@@ -904,9 +904,9 @@ def r_tick(s, R, ch, quiet, poll):                     # room_tick RO:1541-1561
     changed = not keyeq(R, g, r['generation'])
     if (changed and not r['wait'] and not r['dirty'] and not r['dirty_yours'] and not r['retry'] and
             not (R['r5'] and r['unsaved'])):
-        r['loaded'] = 0; r_load(s, R)                  # RO:1553
+        r['loaded'] = 0; r_load(s, R)
     elif R['unlock'] and r['locked'] and changed and not r['wait']:
-        rc, c = load_doc(s, R)                         # R4: the look unlocks, Classic's dirty values kept
+        rc, c = load_doc(s, R)                         # the look unlocks, Classic's dirty values kept
         r['generation'] = g
         if rc == 0:
             text = c if c is not None else EMPTY
@@ -918,11 +918,11 @@ def r_tick(s, R, ch, quiet, poll):                     # room_tick RO:1541-1561
         r_rebase(s, R, 0)
 
 
-def r_open(s, R, ch):                                  # room_opened RO:1285 -> ro_load
+def r_open(s, R, ch):                                  # room_opened -> ro_load
     s.r['open'] = 1; r_load(s, R)
 
 
-def r_edit(s, R, ch, key, v=None):                     # an edit in the room (ro_changed RO:235)
+def r_edit(s, R, ch, key, v=None):                     # an edit in the room (ro_changed)
     r = s.r
     if v is None:
         s.g['n_room'] += 1; v = 100 + s.g['n_room']
@@ -930,7 +930,7 @@ def r_edit(s, R, ch, key, v=None):                     # an edit in the room (ro
     d = list(r['doc']); d[key] = v; r['doc'] = tuple(d); r['dirty'] = 1
 
 
-def r_stash(s, R, ch):                                 # ro_take_look RO:656 with ro_stash_yours RO:645-655
+def r_stash(s, R, ch):                                 # ro_take_look with ro_stash_yours
     r = s.r
     s.g['n_stash'] += 1; yv = 300 + s.g['n_stash']
     anc_add(s, yv, (Y, 0), [r['yours'][0]] if r['yours_valid'] else [])
@@ -942,13 +942,13 @@ def r_classic(s, R, ch):
     s.r['fp'] += 1; s.r['dirty'] = 1
 
 
-# ---- the bus client of the room (CL) and engage's restart ---------------------------------------------------------
+# ---- the bus client of the room and engage's restart ---------------------------------------------------------
 def e_process(s, R, ch):                               # engage's bus pass: the head request
     req, rest = s.g['reqq'][0], s.g['reqq'][1:]
     s.g['reqq'] = rest
     state, x = style_request(s, R, ch, req)
     if state == BUSY:
-        s.g['busyq'] = s.g['busyq'] + (req,)          # CL:428-432: kept queued at the head
+        s.g['busyq'] = s.g['busyq'] + (req,)          # kept queued at the head
     else:
         s.g['answers'] = s.g['answers'] + ((req[0], state, x if state == DONE else 0),)
 
@@ -958,30 +958,30 @@ def cl_requeue(s, R, ch):
     s.g['busyq'] = rest; s.g['reqq'] = (req,) + s.g['reqq']
 
 
-def cl_abandon(s, R, ch):                              # CL:619-624 give-up: ABANDONED
+def cl_abandon(s, R, ch):                              # give-up: ABANDONED
     req, rest = s.g['busyq'][0], s.g['busyq'][1:]
     s.g['busyq'] = rest; s.g['answers'] = s.g['answers'] + ((req[0], ABANDONED, 0),)
 
 
-def cl_unknown(s, R, ch):                              # CL:626-629 sent and no answer in time: UNKNOWN (keeps waiting)
+def cl_unknown(s, R, ch):                              # sent and no answer in time: UNKNOWN (keeps waiting)
     spend(s, 'unknown')
     s.g['answers'] = s.g['answers'] + ((s.g['reqq'][0][0], UNKNOWN, 0),)
 
 
-def e_restart(s, R, ch):                               # engage replaced: a new epoch (SO:520-534), the store again
+def e_restart(s, R, ch):                               # engage replaced: a new epoch, the store again
     spend(s, 'restart'); s.g['restarted'] = 1
     # the restart residual (I2 counts it apart): GREEN's edits on no stick (only engage had them; bdplay's join gets
-    # LOST, SO:400-408). Room edits are never exempt: R5 (and the room's own retry) must bring them back.
+    # LOST). Room edits are never exempt. Retry after restart must bring them back.
     on_stick = set()
     for k in range(2):
         for x in s.g['sticks'][k]:
             if x is not None:
                 on_stick |= set(x)
-    # X2: a GREEN value in a look engage admitted for the room and never saved (R5 sends that look again, whole: X1) is
+    # A GREEN value included in a room save that engage accepted but never saved (retried in full) is
     # not lost with engage; one the room only shows, or carries in a draft as the value of its merge base (a rebase keeps
-    # only the draft's own changes), is a known limit. The wider wording ("in doc, pre,
-    # base_text or the sent text") fails S with exactly that limit (st_read0 > green_H > r_topic > r_open >
-    # restart: a clean room; and ... > r_open > r_edit_L > restart: a draft whose own change is another key).
+    # only the draft's own changes), can be lost. Two examples start with the same sequence
+    # st_read0 > green_H > r_topic > r_open. Restart immediately for a clean room or
+    # run r_edit_L before the restart for a draft that changes a different key.
     r = s.r
     held = set(r['doc']) | set(r['pre']) if r['unsaved'] & W_L else set()
     s.g['taint'] = s.g['taint'] | frozenset(v for v, _, _, _ in s.g['anc'] if 200 <= v < 300 and v not in on_stick
@@ -996,10 +996,10 @@ def e_restart(s, R, ch):                               # engage replaced: a new 
     s.g['reqq'] = s.g['busyq']; s.g['busyq'] = ()    # queued, never admitted: sent to the new engage (STALE)
     s.g['epoch'] += 1; s.g['gen'] = 0; s.g['pubgen'] = 0; s.g['green'] = ()
     s.d = [doc_reset(), doc_reset()]
-    advance(s); publish(s, R)                          # SO:532-533
+    advance(s); publish(s, R)
 
 
-def e_swap(s, R, ch):                                  # another attachment (ST:1227-1261 demotes the old view)
+def e_swap(s, R, ch):                                  # another attachment demotes the old view
     spend(s, 'swap'); s.g['swapped'] = 1
     s.g['stick'] ^= 1; s.g['attach'] = s.g['eseq']    # I2': edits made from here on are for this stick
     for d in s.d:
@@ -1104,7 +1104,7 @@ def check_quiescent(s):
                 if e != f and f in anc_star(s, e):
                     if (s.g['restarted'] and 200 <= e < 300 and stick[2 * i + 1] is not None and
                             stick[2 * i + 1][k] == e):
-                        continue                       # restart residual 2b: a saved GREEN edit R5's re-send replaced,
+                        continue                       # A saved GREEN edit replaced by the retry after restart,
                                                        # kept as .before (counted in explore())
                     raise Viol('I2' if not s.g['swapped'] else "I2'",
                                'doc %d key %d: the stick holds %r, which edit %r replaced knowingly' % (i, k, f, e))
@@ -1197,7 +1197,7 @@ def explore(cfg_name, R, limit=3_000_000, first=False):
             bef = set(tgt[1] or ())
             if any(v not in held for v in s.g['taint']) or (s.g['restarted'] and any(
                     200 <= v < 300 and v not in held and v in bef for v, _, _, _ in s.g['anc'])):
-                stats['restart_residual'] += 1          # GREEN lost with a dead engage's RAM, or kept only as .before (7.2)
+                stats['restart_residual'] += 1          # GREEN lost with a dead engage's RAM, or kept only as .before
         for label, fn in actions(s, R):
             try:
                 outs = run_branches(fn, s, R)
@@ -1291,8 +1291,8 @@ def rules_of(name):
 
 # The test: (configuration, rules, expected verdict, the invariant a FAIL must show). S on small configurations that
 # finish in seconds; CUR and every rule's mutant on the configuration whose first counterexample shows it (the
-# X1 mutant m-r5-own-changes on r5g). The larger S runs (r5g, r5w, r5y, lock, g1p, g2) are
-# the explorer's evidence (python style_save_model_check.py CONFIG S, under the 120 s cap), not part of this test.
+# mutant m-r5-own-changes on r5g). The larger S runs (r5g, r5w, r5y, lock, g1p, g2) are
+# available separately with python style_save_model_check.py CONFIG S (120 s cap).
 PLAN = [
     ('absent0', 'S', 'PASS', None), ('ab1s', 'S', 'PASS', None), ('ys0', 'S', 'PASS', None),
     ('absent0', 'CUR', 'FAIL', 'P-lock'), ('swap2r', 'CUR', 'FAIL', 'I3'),

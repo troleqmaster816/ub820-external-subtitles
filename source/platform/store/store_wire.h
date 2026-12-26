@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "platform/bus/wire.h"
+#include "platform/store/ufs_abi.h"
 
 /* ---- store domains (also the durable-id domain numbers) ------------------ */
 enum ub_store_domain_id {
@@ -21,16 +22,18 @@ enum ub_store_domain_id {
  UB_STORE_D_ENCODINGS   = 3,  /* ub820_encodings.cfg: absolute choice per file key; producer bdplay */
  UB_STORE_D_STYLE_LOOK  = 4,  /* subtitle_style.cfg: whole document; producer engage (style owner) */
  UB_STORE_D_STYLE_YOURS = 5,  /* subtitle_style.yours.cfg: whole document; producer engage */
- UB_STORE_D_MAX         = 8   /* table size; ids 6, 7 unassigned */
+ UB_STORE_D_AUDMEM      = 6,  /* ub820_audio.cfg: per-disc audio choices, producer engage */
+ UB_STORE_D_SFTP        = 7,  /* ub820_sftp.cfg: the SFTP password and host key seed; producer engage ([sftp]) */
+ UB_STORE_D_MAX         = 8   /* table size */
 };
 
 /* ---- ops and topic (registered in ops.h) -------------------------------- */
-#define UB_STORE_OP_COMMIT_SUBMEM 0x0201u  /* MUTATE, deferred (own family S1), role BDPLAY: the user's save */
+#define UB_STORE_OP_COMMIT_SUBMEM 0x0201u  /* MUTATE, deferred (own family S1), roles BDPLAY | DVDV: the user's save */
 /* 0x0202 reserved: STORE_COMMIT_ENC is not built; the store refuses it E_OP */
-#define UB_STORE_OP_STAGE_SUBMEM  0x0203u  /* MUTATE, family 0, role BDPLAY: learned facts; DONE(UB_BUS_OK), then staged; no ref */
-#define UB_STORE_OP_STAGE_ENC     0x0204u  /* MUTATE, family 0, role BDPLAY: the encoding choice; same */
-#define UB_STORE_OP_GET           0x0210u  /* QUERY, roles BDPLAY | DISPSRV | SETTING | CTL */
-#define UB_STORE_TOPIC_STATE      0x0201u  /* EVENT, roles BDPLAY | DISPSRV | SETTING | CTL */
+#define UB_STORE_OP_STAGE_SUBMEM  0x0203u  /* MUTATE, family 0, roles BDPLAY | DVDV: learned facts; DONE(UB_BUS_OK), then staged; no ref */
+#define UB_STORE_OP_STAGE_ENC     0x0204u  /* MUTATE, family 0, roles BDPLAY | DVDV: the encoding choice; same */
+#define UB_STORE_OP_GET           0x0210u  /* QUERY, roles BDPLAY | DVDV | DISPSRV | SETTING | CTL */
+#define UB_STORE_TOPIC_STATE      0x0201u  /* EVENT, roles DISPSRV | SETTING | CTL | SFTP */
 #define UB_STORE_COMMIT_DEFER_MAX_MS 120000u  /* defer_max_ms of COMMIT_SUBMEM */
 
 /* ---- durability vocabulary (shared with SYSTEM / STYLE receipts) ---------
@@ -63,8 +66,8 @@ enum ub_store_reason {
  UB_STORE_W_GATE        = 9,   /* write gate closed on this firmware */
  UB_STORE_W_LOCK        = 10,  /* usb_owner.lock held by another owner (the tool of an earlier engage, an external tool) */
  UB_STORE_W_LATE        = 11,  /* the job passed its deadline; this is its late, true result */
- UB_STORE_W_RESTORED    = 12,  /* a replacement began and was rolled back, verified: target unchanged */
- UB_STORE_W_UNVERIFIABLE = 13, /* no safe save on this stick: not exactly one FAT32 volume, or no Helper
+ UB_STORE_W_RESTORED    = 12,  /* old value verified intact after refusal, possibly in the interrupted pair */
+ UB_STORE_W_UNVERIFIABLE = 13, /* no safe save on this stick: not exactly one supported volume, or no Helper
                                 * anchor file: READABLE only */
  UB_STORE_W_SUPERSEDED  = 14   /* replaced by a newer value before it was saved (a COMMIT's receipt only,
                                 * never in a job result, STATE or a fence) */
@@ -95,7 +98,7 @@ static inline const char *ub_store_reason_name(uint32_t reason) {
  case UB_STORE_W_GATE:         return "writes not enabled on this firmware";
  case UB_STORE_W_LOCK:         return "USB lock held by another owner";
  case UB_STORE_W_LATE:         return "deadline passed (late result, or not started in time)";
- case UB_STORE_W_RESTORED:     return "replacement rolled back";
+ case UB_STORE_W_RESTORED:     return "old value kept";
  case UB_STORE_W_UNVERIFIABLE: return "USB stick cannot be checked";
  case UB_STORE_W_SUPERSEDED:   return "replaced by a newer value before it was saved";
  default:                      return "unknown reason";
@@ -140,7 +143,7 @@ _Static_assert(sizeof(struct ub_store_get_hdr) == UB_STORE_GET_HDR, "get header 
 _Static_assert(sizeof(struct ub_store_answer_hdr) == UB_STORE_ANSWER_HDR &&
                offsetof(struct ub_store_answer_hdr, view_rev) == 16, "answer header 24 B");
 
-/* STATE topic body: 32 bytes + 8 per served domain (<= 96 bytes).
+/* STATE topic body: 64 bytes + 8 per served domain (<= 128 bytes).
  *   +0  u32 store_boot_lo  +4 u32 store_boot_hi  (random, nonzero, per engage incarnation)
  *   +8  u32 media_gen      0 in NONE, AMBIGUOUS, UNREADABLE; nonzero in READABLE and VERIFIED
  *   +12 u8 media_state     enum ub_store_media
@@ -150,7 +153,8 @@ _Static_assert(sizeof(struct ub_store_answer_hdr) == UB_STORE_ANSWER_HDR &&
  *   +16 u32 job_id         0 = idle
  *   +20 u32 overdue_ms     ms past the running job's deadline (0 unless OVERDUE)
  *   +24 u32 media_reason   enum ub_store_reason for a state other than VERIFIED
- *   +28 u32 reserved       0
+ *   +28 u32 write_hold     independent of firmware and attachment
+ *   +32 ub_ufs_media       T2 identity in VERIFIED, otherwise all zero
  * per domain (8): +0 u8 domain  +1 u8 flags (enum ub_store_dflag)  +2 u16 reserved(0)  +4 u32 view_rev */
 /* Media states. UNREADABLE: one sd disk whose identity cannot be read. READABLE: the kernel identity is
  * readable; the mount is checked by every run (mode r reads run only where the state allows). VERIFIED:
@@ -159,22 +163,24 @@ _Static_assert(sizeof(struct ub_store_answer_hdr) == UB_STORE_ANSWER_HDR &&
  * exactly in READABLE and VERIFIED, the same number in both: it changes only with the kernel identity. */
 enum ub_store_media { UB_STORE_M_NONE = 0, UB_STORE_M_AMBIGUOUS = 1, UB_STORE_M_UNREADABLE = 2,
                       UB_STORE_M_READABLE = 3, UB_STORE_M_VERIFIED = 4 };
-/* REAPING is published as RUNNING. Topic events are coalesced snapshots (bus 11). */
+/* REAPING is published as RUNNING. Topic events are coalesced snapshots. */
 enum ub_store_slot  { UB_STORE_S_IDLE = 0, UB_STORE_S_RUNNING = 1, UB_STORE_S_BETWEEN = 2,
                       UB_STORE_S_OVERDUE = 3, UB_STORE_S_LOCKED_OUT = 4 };
 enum ub_store_dflag { UB_STORE_F_DIRTY = 1, UB_STORE_F_CURRENT = 2, UB_STORE_F_RETRY_WAIT = 4,
                       UB_STORE_F_UNKNOWN_HELD = 8, UB_STORE_F_COVERED = 16 };
-#define UB_STORE_STATE_HDR 32u
+enum ub_write_hold { UB_HOLD_NONE, UB_HOLD_IO, UB_HOLD_INTERRUPTED };
+#define UB_STORE_STATE_HDR 64u
 #define UB_STORE_STATE_DOM 8u
 #define UB_STORE_STATE_MAX (UB_STORE_STATE_HDR + UB_STORE_D_MAX * UB_STORE_STATE_DOM)
 struct ub_store_state_hdr {
  uint32_t boot_lo, boot_hi, media_gen;
  uint8_t media_state, write_gate, slot_state, domain_count;
- uint32_t job_id, overdue_ms, media_reason, reserved;
+ uint32_t job_id, overdue_ms, media_reason, write_hold;
+ struct ub_ufs_media volume;
 };
 struct ub_store_state_dom { uint8_t domain, flags; uint16_t reserved; uint32_t view_rev; };
 _Static_assert(sizeof(struct ub_store_state_hdr) == UB_STORE_STATE_HDR &&
-               offsetof(struct ub_store_state_hdr, job_id) == 16, "state header 32 B");
+               offsetof(struct ub_store_state_hdr, job_id) == 16, "state header 64 B");
 _Static_assert(sizeof(struct ub_store_state_dom) == UB_STORE_STATE_DOM, "state domain 8 B");
 _Static_assert(UB_STORE_STATE_MAX <= UB_BUS_BODY_MAX, "state fits a frame");
 
@@ -207,7 +213,8 @@ static inline void ub_store_state_hdr_put(uint8_t out[UB_STORE_STATE_HDR], const
  ub_bus_put32(out, h->boot_lo); ub_bus_put32(out + 4, h->boot_hi); ub_bus_put32(out + 8, h->media_gen);
  out[12] = h->media_state; out[13] = h->write_gate; out[14] = h->slot_state; out[15] = h->domain_count;
  ub_bus_put32(out + 16, h->job_id); ub_bus_put32(out + 20, h->overdue_ms);
- ub_bus_put32(out + 24, h->media_reason); ub_bus_put32(out + 28, h->reserved);
+ ub_bus_put32(out + 24, h->media_reason); ub_bus_put32(out + 28, h->write_hold);
+ ub_ufs_media_put(out + 32, &h->volume);
 }
 /* GET request header: 0 valid (key follows, key_len bytes), -1 refuse E_LENGTH. */
 static inline int ub_store_get_hdr_get(const uint8_t *body, uint16_t body_len, struct ub_store_get_hdr *h) {
@@ -236,8 +243,12 @@ static inline int ub_store_state_get(const uint8_t *body, uint16_t body_len, str
  h->boot_lo = ub_bus_get32(body); h->boot_hi = ub_bus_get32(body + 4); h->media_gen = ub_bus_get32(body + 8);
  h->media_state = body[12]; h->write_gate = body[13]; h->slot_state = body[14]; h->domain_count = body[15];
  h->job_id = ub_bus_get32(body + 16); h->overdue_ms = ub_bus_get32(body + 20);
- h->media_reason = ub_bus_get32(body + 24); h->reserved = ub_bus_get32(body + 28);
- if (h->reserved || !(h->boot_lo | h->boot_hi) || h->domain_count > UB_STORE_D_MAX || h->media_state > UB_STORE_M_VERIFIED ||
+ h->media_reason = ub_bus_get32(body + 24); h->write_hold = ub_bus_get32(body + 28);
+ ub_ufs_media_get(body + 32, &h->volume);
+ if (h->media_state == UB_STORE_M_VERIFIED) {
+  if (!h->media_gen || !ub_ufs_media_pinned(&h->volume) || h->volume.disk_sectors > (1ull << 54)) return -1;
+ } else for (unsigned i = 32; i < UB_STORE_STATE_HDR; i++) if (body[i]) return -1;
+ if (h->write_hold > UB_HOLD_INTERRUPTED || !(h->boot_lo | h->boot_hi) || h->domain_count > UB_STORE_D_MAX || h->media_state > UB_STORE_M_VERIFIED ||
      h->slot_state > UB_STORE_S_LOCKED_OUT || h->write_gate > 1u ||
      body_len != UB_STORE_STATE_HDR + (uint16_t)h->domain_count * UB_STORE_STATE_DOM) return -1;
  for (unsigned i = 0; i < h->domain_count; i++) {

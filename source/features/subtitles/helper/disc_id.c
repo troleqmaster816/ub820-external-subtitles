@@ -1,7 +1,8 @@
-/* Disc identifier for the subtitle memory (disc_id.h). Uses only the 4.4
- * syscalls in sys.c (stat64, getdents64), no statx/opendir. */
+/* Disc identifier for the subtitle memory and external audio (disc_id.h): engage and the apl_bdv
+ * payload's io thread link this one implementation. Uses only the 4.4 syscalls in fs.c (stat64,
+ * getdents64), no statx/opendir, and no 64-bit division or time call (payload code). */
 #include "disc_id.h"
-#include "platform/os/sys.h"
+#include "platform/os/fs.h"
 #include "platform/os/sha256.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -24,21 +25,24 @@
 static int join(char *out,size_t cap,const char *a,const char *b,const char *c){
  int n=snprintf(out,cap,"%s%s%s",a,b,c);return n<0||(size_t)n>=cap?-1:0;
 }
-static int has_index(const char *root){
+static int has_file(const char *root,const char *rel){
  char path[512];struct ub_stat st;
- return !join(path,sizeof path,root,"/BDMV/index.bdmv","")&&!ub_stat(path,&st)&&S_ISREG(st.mode);
+ return !join(path,sizeof path,root,rel,"")&&!ub_stat(path,&st)&&S_ISREG(st.mode);
 }
-int ub_disc_root(char *out,size_t size){
+/* /mnt/odd, else the first UDF/ISO 9660 mount, holding the regular file rel */
+static int root_holding(char *out,size_t size,const char *rel){
  static char text[16384];char *line,*save,dev[200],dir[200],type[40];
  if(!size)return 0;
- if(has_index(UB_DISC_ODD))return !join(out,size,UB_DISC_ODD,"","");
+ if(has_file(UB_DISC_ODD,rel))return !join(out,size,UB_DISC_ODD,"","");
  if(ub_read_file(UB_DISC_MOUNTS,text,sizeof text)<0)return 0;
  for(line=strtok_r(text,"\n",&save);line;line=strtok_r(0,"\n",&save)){
   if(sscanf(line,"%199s %199s %39s",dev,dir,type)!=3||(strcmp(type,"udf")&&strcmp(type,"iso9660")))continue;
-  if(has_index(dir))return !join(out,size,dir,"","");
+  if(has_file(dir,rel))return !join(out,size,dir,"","");
  }
  return 0;
 }
+int ub_disc_root(char *out,size_t size){return root_holding(out,size,"/BDMV/index.bdmv");}
+int ub_dvd_disc_root(char *out,size_t size){return root_holding(out,size,"/VIDEO_TS/VIDEO_TS.IFO");}
 
 static void feed_u64(struct ub_sha256 *h,uint64_t v){
  unsigned char b[8];for(unsigned i=0;i<8;i++)b[i]=(unsigned char)(v>>(56-8*i));ub_sha256_feed(h,b,8);
@@ -112,6 +116,15 @@ int ub_disc_id(const char *root,char id[33]){
  feed_tag(&h,"UB820 disc id v1");
  if(feed_file(&h,root,"BDMV/index.bdmv",1)||feed_file(&h,root,"BDMV/MovieObject.bdmv",0)||
     feed_dir(&h,root,"BDMV/PLAYLIST")||feed_dir(&h,root,"BDMV/STREAM"))return -1;
+ ub_sha256_end(&h,digest);
+ memcpy(id,digest,32);id[32]=0;
+ return 0;
+}
+int ub_dvd_disc_id(const char *root,char id[33]){
+ struct ub_sha256 h;char digest[65];
+ ub_sha256_init(&h);
+ feed_tag(&h,"UB820 dvd disc id v1");
+ if(feed_file(&h,root,"VIDEO_TS/VIDEO_TS.IFO",1)||feed_dir(&h,root,"VIDEO_TS"))return -1;
  ub_sha256_end(&h,digest);
  memcpy(id,digest,32);id[32]=0;
  return 0;

@@ -22,7 +22,7 @@ NORMAL = (255, 255, 255, 255)
 FOCUS = (255, 194, 57, 255)   # icon colour of smngbr_0N_F_HD.png
 CENTRE = (80, 60)             # middle of the stock icons
 MAX_WIDTH = 124
-TILES = (("subs", ("External", "Subtitles")), ("helper", ("UB820", "Helper")))
+TILES = (("subs", ("External", "Subtitles")), ("helper", ("UB820", "Helper")), ("audio", ("External", "Audio")))
 
 
 def fit(font_path, lines):

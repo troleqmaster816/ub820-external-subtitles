@@ -107,7 +107,7 @@ int main(void){
   assert(waitpid((pid_t)d[6],&status,0)==(pid_t)d[6]&&WIFEXITED(status)&&!WEXITSTATUS(status));
   assert(read(p[0],token,2)==2&&!memcmp(token,"OK",2));close(p[0]);
   publish_at=0;at_second=0;unlink(UB_BD_LAUNCH_CONFIG);}
- /* D1: the v3 flag gives the Settings child EV_DEBUG=1; a v2 record (an older
+ /* The v3 flag gives the Settings child EV_DEBUG=1; a v2 record (an older
   * engage: magic BRD2, version 2, 16 bytes) or an unknown flag is no configuration: the stock start */
  {static const struct { uint32_t flags; int v2; const char *child; } run[]={
    {UB_BD_LAUNCH_EV_DEBUG,0,"DB"},{0,0,"OK"},{UB_BD_LAUNCH_EV_DEBUG,1,"ST"},{4,0,"ST"},

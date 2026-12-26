@@ -1,5 +1,5 @@
 /* The GTK loop adapter (platform/ui/ui_loop.c) against a GDK 1.2 model that is level-triggered
- * like the stock one (OL5): a registered watch whose descriptor is ready fires on
+ * like the stock one: a registered watch whose descriptor is ready fires on
  * every loop iteration. The cases: AD1, AD2, AD3, AD5, AD6, plus the re-entered timer. */
 #include <assert.h>
 #include <poll.h>
@@ -110,7 +110,7 @@ int main(void) {
      assert(installed(old) == 0 && installed(b.rd) == 1);
      assert(read(a.rd, &c, 1) == 1 && read(old, &c, 1) == 1); close(old);
      a.read_on_dispatch = 1; b.read_on_dispatch = 1; }
-   /* CLASS-5: withdrawn by its watch_gen alone (no sync call) inside the nested loop's handler:
+   /* withdrawn by its watch_gen alone (no sync call) inside the nested loop's handler:
     * the pending readiness is dropped at replay */
    a.read_on_dispatch = 0;
    ready(&a); a.poke = &b; a.nested = 1; nested_fired = 0; unlist_quiet = &b;
@@ -136,7 +136,7 @@ int main(void) {
  assert(timer_fn(timer_data) == 0 && a.ticks == 1 && b.ticks == 1 && host_ticks == 1);
  assert(ub_ui_loop_start(&loop, host_tick, 0) == -1);
 
- /* B1: stopped inside the timer's own call: nothing after the stop runs and that very call returns
+ /* stopped inside the timer's own call: nothing after the stop runs and that very call returns
   * FALSE (GLib 1.2 removes the timer as it returns; the adapter never removes it under its dispatch) */
  { struct src c, d; struct ub_ui_source sc, sd; int (*fn)(void *); void *arg;
    mk(&c); mk(&d);

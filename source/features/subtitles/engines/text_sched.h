@@ -22,9 +22,9 @@
  * Identity of work: epoch (+1 on a seek, a file, sync or charcode change, a
  * start/stop), the link [start, end) in subtitle time (media time + sync, 90
  * kHz; end UB_TS_FOREVER for the chain's last link) and style_gen. A result
- * is handed over and committed only in its own epoch and while end > now +
- * T_commit; a cue is never on screen outside its interval in the current
- * epoch. Empty links (no cue) are links too: they only clear.
+ * is handed over only in its own epoch and, for a finite link, while
+ * end > now + T_commit. Empty links represent clears. text_source.h
+ * may merge a clear with the following cue's commit.
  *
  * No platform calls, no allocation, no division helper. Times: subtitle time
  * in 90 kHz, monotonic time in microseconds. */

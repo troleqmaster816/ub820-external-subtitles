@@ -52,6 +52,8 @@ void ub_sys_log_mode(uint8_t mode);
 void ub_sys_facts_region(uint8_t disc_region, uint8_t player_region);
 void ub_sys_facts_ssh(uint8_t running, int32_t code);
 void ub_sys_facts_cpu(uint8_t effective);
+/* The SFTP server's own state (enum ub_sys_sftp_flag; ip 0.0.0.0 and port 0: none). */
+void ub_sys_facts_sftp(const uint8_t ip[4], uint16_t port, uint8_t flags);
 /* The CONFIG domain settled a key's change: the topic shows it (config.c calls it). */
 void ub_sys_changed(void);
 

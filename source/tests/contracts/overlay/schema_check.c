@@ -1,4 +1,4 @@
-/* The frozen style schema (lib/subtext/include/ub_subtext_schema.h) expands to exactly
+/* The shared style schema (lib/subtext/include/ub_subtext_schema.h) expands to exactly
  * libubsubtext's table (lib/subtext/src/st_style.c) and to the room model's names, types,
  * limits and Classic values (features/subtitles/model/room_model.h). Run by
  * tests/run_tests.py (unit schema_check, linked with st_style.c, st_cfg.c and st_heap.c

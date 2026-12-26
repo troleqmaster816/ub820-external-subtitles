@@ -1,4 +1,4 @@
-/* K-T of the bus test plan: the key lease seqlock with a writer thread and a reader thread on
+/* The key lease seqlock with a writer thread and a reader thread on
  * one mapping, under ThreadSanitizer. The writer publishes snapshots whose fields all equal
  * their index; every stable copy the reader gets must be internally consistent. The bus's
  * endpoints are single-thread objects; only the lease is shared between threads, so only the

@@ -37,18 +37,19 @@ static void fl_reset(void) {
 /* the link's own listing path (its checks) for a moment, the seams off and back */
 static void fl_test_unseam(void) { sl_test_list = 0; }
 static void fl_test_reseam(void) { sl_test_list = fl_list; }
+static uint32_t fl_role = UB_BUS_ROLE_BDPLAY;   /* the player the fake link authenticates (a test sets DVDV) */
 /* an engine (server incarnation) up with a STATUS of playback gen */
 static void fl_up(uint32_t gen) {
- sl.started = 1; sl.link = UB_BUS_LINK_READY; sl.up_seen = 1; sl.have_status = 1;
+ sl.started = 1; sl.link = UB_BUS_LINK_READY; sl.up_seen = 1; sl.have_status = 1; sl.server_role = fl_role;
  if (!sl.server) sl.server = 1;
  sl.st.play_gen = gen;
 }
-static void fl_new_engine(uint32_t gen) { on_link(UB_BUS_LINK_READY, 0); fl_up(gen); }
+static void fl_new_engine(uint32_t gen) { on_link(UB_BUS_LINK_READY, 0, fl_role); fl_up(gen); }
 static void fl_down(void) { sl.link = UB_BUS_LINK_DOWN; }
 /* the same engine back after a drop (a resumed READY: the incarnation stays) */
-static void fl_resumed(void) { on_link(UB_BUS_LINK_READY, 1); }
+static void fl_resumed(void) { on_link(UB_BUS_LINK_READY, 1, fl_role); }
 /* the link refused for good (another build, version or role: no retry in this process) */
-static void fl_link_refused(void) { on_link(UB_BUS_LINK_REFUSED, 0); }
+static void fl_link_refused(void) { on_link(UB_BUS_LINK_REFUSED, 0, UB_BUS_ROLE_NONE); }
 /* a STATUS body this reader refuses arrives (the link's own decode path: no status now, counted) */
 static void fl_status_undecodable(void) { uint8_t b[UB_SUB_STATUS_BYTES]; memset(b, 0xff, sizeof b); on_topic(UB_SUB_T_STATUS, b, sizeof b); }
 /* a decodable STATUS arrives again (the link's own decode path), as fl_status() holds it */

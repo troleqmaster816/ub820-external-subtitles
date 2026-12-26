@@ -7,6 +7,13 @@
   "initialize_by_loader_only": true,
   "hooks": [
     {
+      "target": "0x1b7ef0",
+      "replacement": "ub_hook_picture",
+      "original_pointer": "ub_original_picture",
+      "prototype": "char *fn(const char *dir,const char *name)",
+      "note": "Stock 1.82 and 1.85 OPTIONS pictures. Keep the original HD suffix, allocation and lookup."
+    },
+    {
       "target": "0x187d48",
       "replacement": "ub_hook_root_builder",
       "original_pointer": "ub_original_root_builder",
@@ -31,21 +38,21 @@
       "replacement": "ub_hook_input",
       "original_pointer": "ub_original_input",
       "prototype": "void fn(void *data,int source,int condition)",
-      "note": "Main message callback, registered by 0x18494 with gdk_input_add (UI thread). Starts the payload's timer, which reads the overlay's key FIFO, without OPTIONS being opened. Prologue push.w {r4-r8,lr}."
+      "note": "Main message callback, registered by 0x18494 with gdk_input_add on the UI thread. Starts the UI loop and timer even when OPTIONS is closed. Prologue push.w {r4-r8,lr}."
     },
     {
       "target": "0x1877c4",
       "replacement": "ub_hook_row_state",
       "original_pointer": "ub_original_row_state",
       "prototype": "unsigned int fn(unsigned int type,int page,unsigned int a,unsigned int b)",
-      "note": "OPTIONS row state for the builders and refreshes. Only page 0xb (Subtitle Settings) is answered by the payload (subtitle_panel.h); every other page is stock. Prologue push {r3-r7,lr}; mov r4,r0; movs r0,#0x23; mov r6,r1."
+      "note": "OPTIONS row state for the builders and refreshes. These hooks handle Subtitle Settings on page 0xb (subtitle_panel.h) and Sound Settings placement (sound_row.h). Prologue push {r3-r7,lr}; mov r4,r0; movs r0,#0x23; mov r6,r1."
     },
     {
       "target": "0x187f18",
       "replacement": "ub_hook_page_builder",
       "original_pointer": "ub_original_page_builder",
       "prototype": "unsigned int fn(int page)",
-      "note": "Page row-descriptor builder (sole caller 0x189b44). Post-hook for page 0xb: label 0x12b3 on type 0x7e and states of slots n..14 cleared. Prologue stmdb {r4-r11,lr}; mov r9,r0; sub sp,#12."
+      "note": "Page row-descriptor builder (sole caller 0x189b44). Post-hook for page 0xb: label 0x12b3 on type 0x7e and states of slots n..14 cleared. The builder also places Sound Settings on page 1 when the row is moved there. Prologue stmdb {r4-r11,lr}; mov r9,r0; sub sp,#12."
     },
     {
       "target": "0x191b14",
@@ -117,6 +124,32 @@
       "value": "0x2436f0",
       "kind": "data_pointer",
       "note": "Subtitle Settings (page 0xb) row-type table read by 0x187f18 case 0xb (.data, 16-byte slot). The payload rewrites it on the UI thread (subtitle_panel.h sp_table, panel_rows.h), serialised with the stock builder."
+    },
+    {
+      "symbol": "ub_page_enter",
+      "value": "0x189b45",
+      "kind": "thumb_function_pointer",
+      "prototype": "void fn(int page)",
+      "note": "0x189b44: returns at once unless page is 1-15; builds the page's rows (0x187f18) and panel; reads no root selection. The payload calls it for page 3 only, from its root hook right after stock's root build, as 0x189d10 does for a listed category (sound_row.h); UI thread."
+    },
+    {
+      "symbol": "ub_page_hide",
+      "value": "0x188e1d",
+      "kind": "thumb_function_pointer",
+      "prototype": "void fn(int page)",
+      "note": "0x188e1c: hides page n's panel and clears bit 0 of ctx+0x5b4+4n; called with 3 after ub_page_enter (sound_row.h)."
+    },
+    {
+      "symbol": "ub_row_text",
+      "value": "0x225808",
+      "kind": "data_pointer",
+      "note": "Row-type text ids (u16, read by 0x187f18 and 0x18a63c). Read only: entry 2 (0xb2a, Sound Settings, in 1.82 and 1.85) labels the payload's Operation Menu row (sound_row.h)."
+    },
+    {
+      "symbol": "ub_page1_list",
+      "value": "0x243730",
+      "kind": "data_pointer",
+      "note": "Operation Menu (page 1) row types read by 0x187f18 case 1, 0xff-terminated (29 types in 1.82 and 1.85). Read only: the payload counts the rows stock will build before it moves Sound Settings into that page (sound_row.h)."
     }
   ],
   "data_writes": [
@@ -144,5 +177,5 @@
     }
   ],
   "external_imports": "Resolve libc, CTK/GTK and g_timeout_add/gtk_signal_connect exports through target module dynamic symbols. No loader-side call to GTK or payload init is permitted.",
-  "lifecycle": "The overlay (Netflix key, remote module) is the same page outside OPTIONS, opened and driven by key presses read from /tmp/ub820_keys.fifo; it ignores the OPTIONS owner and closes with Return or the Netflix key. Owner destroy signal closes child on UI thread; media-kind/media-number/deck-mode or page changes close it; Return restores root focus; OPTIONS closes child and delegates stock exit. One process-lifetime GLib timer runs on the same UI main loop."
+  "lifecycle": "The overlay manager receives keys over keys.sock for the current lease and routes them to the active modal. The UI thread closes a child when its owner is destroyed or the media, deck mode or page changes. Return restores root focus. OPTIONS closes the child and delegates exit to the player. A single GLib timer runs on the UI main loop for the lifetime of the process."
 }

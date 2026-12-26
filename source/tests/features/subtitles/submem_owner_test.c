@@ -1,22 +1,22 @@
 /* engage's SUBMEM and ENCODINGS owners with bdplay's deltas, with
  * Helper, host only. The real owner (features/subtitles/module.c, included whole by the module fixture) is driven exactly
  * as the store drives it (admit_check, the bus admits, admit_apply; the owner's freeze, then covered()
- * once per pending COMMIT in the same call; H6: the job's settlement): the store's own decisions on covered()'s answer are
+ * once per pending COMMIT in the same call; the job's settlement): the store's own decisions on covered()'s answer are
  * store_core_test's (K9-K16) and submem_cover_test's (K14, the real bus). Cases:
  *   K20/K9   a two-unit COMMIT (SYNC and DISPLAY of one disc): its pairs, covered at the freeze, the job SAVED: clean
  *   K20/K10  a two-unit COMMIT, then a STAGE of one of its units before the freeze: covered() 0 (the commit SUPERSEDED)
  *   K20/K12  a STAGE of a unit between the freeze and compose: the frozen value written, the unit still dirty after SAVED
- *            (I9), the next flush writes the newer value
+ *            and the next flush writes the newer value
  *   P2R      the same delta applied twice gives the same record, and the
  *            second application replaces the first's revisions (a commit of the first is no longer covered)
- *   C3       fail closed: an empty or oversized coverage, a pair never staged, a pair evicted from the newest 128: 0
+ *   Coverage fails closed: an empty or oversized coverage, a pair never staged, a pair evicted from the newest 128: 0
  *   ENC      one unit per key: the newer choice of a key replaces the older's revision, another key's stays
- *   KEPT     SEL or SYNC of a file the memory cannot keep (not .srt/.sup, the hidden conversion file): refused before any
+ *   KEPT     SEL or SYNC of a file the memory cannot keep (here film.txt or the hidden conversion file): refused before any
  *            revision or overlay change */
 #include "tests/features/subtitles/module_fixture.h"
 static const char A[]="0123456789abcdef0123456789abcdef";
 static unsigned cases;
-/* the owner's freeze and the store's covered() of one pending COMMIT in the same call (H5) */
+/* the owner's freeze and the store's covered() of one pending COMMIT in the same call */
 static uint32_t freeze_covered(uint8_t domain,const struct ub_store_cover *c,unsigned n,int *covered){
  const struct ub_store_domain *d=fx.dom[domain];uint32_t mark=d->freeze(d->user);
  *covered=d->covered(d->user,c,n);
@@ -46,12 +46,12 @@ static void k20(void){
  snprintf(want,sizeof want,"disc_sync=%s -1200\ndisc_display=%s off\n",A,A);assert(strstr(composed,want));   /* the newest values */
  dom_settle(UB_STORE_D_SUBMEM,m,UB_STORE_SAVED,0);assert(!ub_ledger_dirty(&mem_ledger,0));cases++;
  /* K12: COMMIT of D, frozen and covered; a newer D staged before compose: the frozen D is written, the unit stays
-  * dirty after SAVED (I9), the next flush writes the newer D */
+  * dirty after SAVED, the next flush writes the newer D */
  assert(!admit_submem(A,UB_SUBMEM_SYNC,0,0,900,"/mnt/usb/k/a.srt",0,c,&n)&&n==1);
  m=freeze_covered(UB_STORE_D_SUBMEM,c,n,&cov);assert(cov==1);
  assert(!admit_submem(A,UB_SUBMEM_SYNC,0,0,1800,"/mnt/usb/k/a.srt",0,c2,&n2)&&n2==1&&c2[0].unit==c[0].unit&&c2[0].revision!=c[0].revision);
  assert(!compose_now(UB_STORE_D_SUBMEM,m,0));snprintf(want,sizeof want,"disc_sync=%s 900\n",A);assert(strstr(composed,want));
- dom_settle(UB_STORE_D_SUBMEM,m,UB_STORE_SAVED,0);assert(ub_ledger_dirty(&mem_ledger,0)&&mem_unsaved.count==1);   /* I9 */
+ dom_settle(UB_STORE_D_SUBMEM,m,UB_STORE_SAVED,0);assert(ub_ledger_dirty(&mem_ledger,0)&&mem_unsaved.count==1);   /* newer change still dirty */
  m=fx.dom[UB_STORE_D_SUBMEM]->freeze(0);rc=compose_now(UB_STORE_D_SUBMEM,m,0);assert(!rc);
  snprintf(want,sizeof want,"disc_sync=%s 1800\n",A);assert(strstr(composed,want));
  dom_settle(UB_STORE_D_SUBMEM,m,UB_STORE_SAVED,0);assert(!ub_ledger_dirty(&mem_ledger,0));cases++;
