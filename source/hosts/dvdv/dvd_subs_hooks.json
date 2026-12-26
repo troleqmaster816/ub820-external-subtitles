@@ -1,0 +1,98 @@
+{
+  "format": "ub820-ui-hooks-v1",
+  "program": "apl_meda_dvdv",
+  "firmware": "1.82",
+  "sha256": "8ab24aac32c99775c2452d87cd5864b25f66e092cdebef3411100735df75835e",
+  "payload_source": "dvd_life.c (the life adapter) and dvd_clock.c (the NV_PCK feed and the clock)",
+  "initialize_by_loader_only": true,
+  "delivery": "premain",
+  "hooks": [
+    {
+      "target": "0x23494",
+      "replacement": "ub_hook_dvd_notify",
+      "original_pointer": "ub_original_dvd_notify",
+      "prototype": "void fn(uint32_t *event)",
+      "note": "apl_meda_dvdv's DVD_Set_Notify callback (registered by 0x23a10 with mask 0xe95ef): *event bit 0 STATE, 1 DOMAIN, 2 TTN, 10 PB_TM, 12 ERROR. libnavi's dispatcher dvd_nv_callback 0x2a36fc84 calls it on its notify worker after releasing the navi lock (0x2a38a13c). Prologue push {r4,lr}; mov r4,r0 (10b5 0446)."
+    },
+    {
+      "target": "0x239c0",
+      "replacement": "ub_hook_dvd_playstop",
+      "original_pointer": "ub_original_dvd_playstop",
+      "prototype": "int fn(void)",
+      "note": "PlayStop: DVD_Disc_Close, DVD_Player_Close (unless 0x22230(2) says it is not open), DVD_Core_Exit, 0x1c554; returns 0, 0xd, 0xe or 0xf. Only caller EV_STOP 0x1b7e4 on the main thread, after UOP_Stop. Prologue push {r4,lr}; movs r0,#7 (10b5 0720); its bl lies after the prefix."
+    },
+    {
+      "target": "0x13fac",
+      "replacement": "ub_hook_dvd_terminate",
+      "original_pointer": "ub_original_dvd_terminate",
+      "prototype": "void fn(int code)",
+      "note": "apl_meda_dvdv_Terminate: RPC_end_all, then 0x13c34 = exit(code) (exit, not _exit: atexit handlers and destructors run). Callers 0x29f14, 0x2a12c, 0x2a150, main 0x13492. Prologue movw r1,#0xd54c (4df2 4c51): no PC use."
+    },
+    {
+      "target": "0x2a371aa8",
+      "source_image": "libnavi_api.so",
+      "source_sha256": {
+        "1.82": "a7692f0fa0e7e3dfb3cd90c69a7e9120204ab2c9b55ae3eea9b22e6425b6fbc3",
+        "1.85": "fefee7cc5b3a1e4d1ebed3248cb554c9ff434f1667d5e571d12b030aafe5d89e"
+      },
+      "replacement": "ub_hook_dvd_vobu",
+      "original_pointer": "ub_original_dvd_vobu",
+      "prototype": "uint32_t fn(const uint8_t *nv_pck)",
+      "note": "dvd_pn_chk_state: asserts the navi lock (dvd_nif.c line 0x28); only caller 0x2a373a20 with PBV_LockCurrentNVPCK's sector (PCI at +0x2d: VOBU_S_PTM +0x39, VOBU_E_PTM +0x3d, VOBU_SE_E_PTM +0x41, C_ELTM +0x45, big-endian) and the navi lock held. Resolves the cell (0x2a3b1540 = 0x2a3767f0) and returns change flags. The clock's input only, never the lifecycle's. Prologue push.w {r4-r11,lr} (2de9 f04f)."
+    }
+  ],
+  "bindings": [
+    {
+      "symbol": "ub_navi_pgc_fps",
+      "value": "0x2a3b1690",
+      "note": "u32 frame rate of the current PGC: 25 or 30, set by pgc_table_build 0x2a3771fc, returned by 0x2a377a18."
+    },
+    {
+      "symbol": "ub_navi_cell",
+      "value": "0x2a3b1540",
+      "note": "u32 cell number dvd_pn_chk_state resolved for this NV_PCK (0x2a3767f0(C_IDN, angle)); the argument of 0x2a376cb0."
+    },
+    {
+      "symbol": "ub_navi_cell_start",
+      "value": "0x2a3b1f90",
+      "note": "the cell start table 0x2a376cb0 reads: word n (n >= 1) at +4n, equivalently word n + 0x287 from 0x2a3b1574, low 16 bits seconds, high 16 bits frames at the PGC rate; written by pgc_table_build 0x2a3771fc (cell 1 at 0x2a3b1f94/0x2a3b1f96)."
+    },
+    {
+      "symbol": "ub_navi_domain",
+      "value": "0x2a3b48ec",
+      "note": "u32 navigation domain (1 title, 2/4/8 menus, 0x10 stopped, 0 closed), the word DVD_Current_State 0x2a370120 answers."
+    },
+    {
+      "symbol": "ub_navi_ttn",
+      "value": "0x2a3b1320",
+      "note": "u32 title number, the word DVD_Current_TT_Info 0x2a3703d8 answers."
+    },
+    {
+      "symbol": "ub_navi_title_time",
+      "value": "0x2a3b1544",
+      "note": "stock's title time, written by dvd_pn_chk_state 0x2a371aa8 at every NV_PCK: u16 seconds at 0x2a3b1544, s16 frames at 0x2a3b1546 (the cell start 0x2a376cb0 plus 0x2a377d90(C_ELTM, PBV play PTS - VOBU_S_PTM), carried at the PGC rate 0x2a377a18); read for the log only."
+    }
+  ],
+  "variants": [
+    {
+      "firmware": "1.85",
+      "sha256": "9942a855ebec8d85a12353f27d25b8bc8d7b29ac24bb86442c2544282e0b072e",
+      "hooks": {
+        "ub_hook_dvd_notify": "0x23494",
+        "ub_hook_dvd_playstop": "0x239c0",
+        "ub_hook_dvd_terminate": "0x13fac",
+        "ub_hook_dvd_vobu": "0x2a371aa8"
+      },
+      "bindings": {
+        "ub_navi_pgc_fps": "0x2a3b1690",
+        "ub_navi_cell": "0x2a3b1540",
+        "ub_navi_cell_start": "0x2a3b1f90",
+        "ub_navi_domain": "0x2a3b48ec",
+        "ub_navi_ttn": "0x2a3b1320",
+        "ub_navi_title_time": "0x2a3b1544"
+      },
+      "note": "apl_meda_dvdv 1.85: .text, .rodata, .data, .dynsym, .plt and .rel.* identical to 1.82 (.got differs); libnavi_api.so 1.85 differs from 1.82 only in .dynamic (prelink data). The same addresses and bytes at every hook (checked against both extracts)."
+    }
+  ],
+  "lifecycle": "One apl_meda_dvdv process per disc launch; the unit lives as long as the process. Before main; never stopped. The notify hook's first call starts the lifecycle thread; Terminate's fence is the last Helper act before exit."
+}

@@ -22,6 +22,8 @@ static const char *const texts[HM_T_COUNT] = {
  [HM_T_REFUSED_UNAVAILABLE] = "Not available",
  [HM_T_REFUSED_GATE]        = "Not available: saving to USB is not enabled for this firmware",
  [HM_T_REFUSED_OTHER]       = "Not accepted",
+ [HM_T_BANNER_IO]          = "USB error. Changes will not be saved until the player restarts.",
+ [HM_T_BANNER_INTERRUPTED] = "USB write interrupted. Restart the player to save changes.",
  [HM_T_BANNER_GATE]         = "Saving to USB is not enabled for this firmware: changes last until power off or a Helper restart.",
  [HM_T_BANNER_NO_MEDIA]     = "No USB stick: changes are not saved.",
  [HM_T_BANNER_AMBIGUOUS]    = "More than one USB disk: changes are not saved.",
@@ -199,6 +201,8 @@ int helper_model_action_row(const struct helper_model *m, uint16_t action, struc
 unsigned helper_model_banner(const struct helper_model *m) {
  if (!m->link_up || !(m->fresh & HM_FRESH_STORE)) return HM_T_NONE;
  if (!m->store.write_gate) return HM_T_BANNER_GATE;
+ if (m->store.write_hold == UB_HOLD_IO) return HM_T_BANNER_IO;
+ if (m->store.write_hold == UB_HOLD_INTERRUPTED) return HM_T_BANNER_INTERRUPTED;
  switch (m->store.media_state) {
  case UB_STORE_M_NONE:       return HM_T_BANNER_NO_MEDIA;
  case UB_STORE_M_AMBIGUOUS:  return HM_T_BANNER_AMBIGUOUS;
@@ -213,5 +217,5 @@ unsigned helper_model_banner(const struct helper_model *m) {
 
 int helper_model_log_save_offered(const struct helper_model *m) {
  return m->link_up && (m->fresh & (HM_FRESH_SYS | HM_FRESH_STORE)) == (HM_FRESH_SYS | HM_FRESH_STORE) &&
-        m->sys.hdr.log_mode == UB_SYS_LOG_MENU && m->store.write_gate ? 1 : 0;
+        m->sys.hdr.log_mode == UB_SYS_LOG_MENU && m->store.write_gate && !m->store.write_hold ? 1 : 0;
 }

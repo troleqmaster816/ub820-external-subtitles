@@ -39,7 +39,7 @@ enum { RG_TEXT, RG_OUTLINE, RG_SHADOW, RG_BOX, RG_LAYOUT, RG_ADV, RG_N, RG_NONE 
 #define RM_LEN_PM(pm) UB_ST_LEN_PM(pm)
 struct rm_key { const char *name, *label; unsigned char group, kind; int32_t min, max; const char *enums; int32_t def; };
 /* The keys, their types, limits and Classic values: the one schema libubsubtext also expands
- * (lib/subtext/include/ub_subtext_schema.h). The Details tab's words for each key (v2:
+ * (lib/subtext/include/ub_subtext_schema.h). The Details tab's words for each key (e.g.
  * "Synthetic bold", "Size mode", "From bottom"/"From top") are the room's own, set by key id. */
 #define RM_KEY_ROW(ID, n, type, lo, hi, en, cl) \
  [UB_ST_K_##ID].name = n, [UB_ST_K_##ID].kind = UB_ST_T_##type, [UB_ST_K_##ID].min = lo, [UB_ST_K_##ID].max = hi, \

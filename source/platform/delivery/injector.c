@@ -36,19 +36,19 @@
 
 /* Small self-contained SHA256; hashes the immutable executable file, not RAM. */
 #include "platform/os/sha256.h"
-/* Firmware 1.85 files the helper accepts for a 1.82 pin, in two kinds.
- * CODE: .text/.rodata/.data are byte for byte those of 1.82 (only prelink
- * metadata differ; apl_dispsrv also has text IDs in 60 functions that no
- * payload hooks, calls or reads). A payload's code may be injected into
- * these, and every hook and patch site was compared.
- * DATA: the early code is the same but data/BSS addresses shifted, so only a
- * module that reads and writes data by version (no injected payload) may use
- * them. apl_bdv 1.85: its code grew, but the functions at 0xa3e14 and 0x4aea0 keep their
- * addresses and the region slots moved +0xF0 (PSR20 0xb35b6c->0xb35c5c, drive
- * region 0xaeaec0->0xaeafb0), which the region module handles.
- * apl_mgr and apl_setting changed in 1.85: their payloads carry their own
- * 1.85 addresses (manifest "variants", ub_payload_variant), so they are not
- * listed here. apl_lang.dat changed and is refused. */
+/* Each row pairs an exact 1.82 file digest with its 1.85 counterpart.
+ * CODE pairs allow a payload to reuse the 1.82 layout at the verified sites.
+ * This does not imply that every byte matches. For example, apl_dispsrv
+ * differs outside the sites used by these hooks.
+ * DATA pairs identify the firmware for version-specific data access.
+ * They do not authorize reuse of a payload's 1.82 layout.
+ * In apl_bdv 1.85, .text has the same size as in 1.82 and .data grew by
+ * 0xF0 bytes. The functions at 0xa3e14 and 0x4aea0 retain their addresses.
+ * The region slots moved by 0xF0 (PSR20 0xb35b6c to 0xb35c5c, drive
+ * region 0xaeaec0 to 0xaeafb0).
+ * The apl_mgr and apl_setting payloads have explicit firmware variants.
+ * The native text module checks libmulang.so and apl_lang.dat separately
+ * against the digests for the selected firmware. */
 static const char *const firmware_185_code[][2]={
  {"3ca762ac044acba426c45be240075f2644fc9f645a0fbbb1aabc4c8656dcec1d","d5b3a79dcaf3fbc9248131a5758db4edd8cc93139eef5c25c562f37ee823122b"}, /* apl_dispsrv */
  {"a07b82bc4a3a50594ee97ce9ad6937f8f63b129da0779c15576691e06da9789b","62dab1143d4c65f7a099130f58a19b72b48ed676c0bf4122d294904f91756573"}, /* apl_meda_bdplay */
@@ -70,6 +70,62 @@ int ub_firmware_match(const char *have,const char *pinned){
 int ub_firmware_injectable(const char *have,const char *pinned){
  if(!strcmp(have,pinned))return 1;
  return in_table(firmware_185_code,sizeof firmware_185_code/sizeof *firmware_185_code,pinned,have);
+}
+static const char *table_185(const char *pinned){
+ unsigned i;
+ for(i=0;i<sizeof firmware_185_code/sizeof *firmware_185_code;i++)if(!strcmp(pinned,firmware_185_code[i][0]))return firmware_185_code[i][1];
+ for(i=0;i<sizeof firmware_185_data/sizeof *firmware_185_data;i++)if(!strcmp(pinned,firmware_185_data[i][0]))return firmware_185_data[i][1];
+ return 0;
+}
+void ub_firmware_pins(const struct ub_payload *payload,const char *pinned,const char **pin182,const char **pin185){
+ const char *a=pinned,*b=0;
+ if(payload&&payload->variant_count){
+  a=payload->variants[0].sha256;
+  for(unsigned i=1;i<payload->variant_count&&!b;i++)if(payload->variants[i].firmware&&!strcmp(payload->variants[i].firmware,"1.85"))b=payload->variants[i].sha256;
+ }
+ if(!b&&a)b=table_185(a);
+ *pin182=a;*pin185=b;
+}
+/* SHA-256 once per (dev, ino, size): 16 files cover every program and library engage checks. */
+static struct ub_file_sha file_cache[16];
+#ifdef UB_HOST_TEST
+void (*ub_file_identity_test_between)(void);   /* runs between taking the identity and hashing */
+#endif
+static unsigned file_cache_next;
+/* One descriptor for the identity and the hash: a path that names another file between the two
+ * (a /proc/<pid>/exe whose process execs, a replaced link) can never pair one file's identity
+ * with another's hash. */
+int ub_file_identity(const char *path,struct ub_file_sha *out){
+ struct ub_stat st;struct ub_sha256 h;unsigned char buf[8192];ssize_t got;unsigned i;int fd=open(path,O_RDONLY|O_CLOEXEC|O_NOCTTY);
+ if(fd<0)return -1;
+ if(ub_fstat(fd,&st)||!S_ISREG(st.mode)||st.size<=0){close(fd);return -1;}
+ for(i=0;i<sizeof file_cache/sizeof *file_cache;i++){
+  const struct ub_file_sha *f=&file_cache[i];
+  if(f->size&&f->dev==st.dev&&f->ino==st.ino&&f->size==st.size){*out=*f;close(fd);return 0;}
+ }
+ i=file_cache_next++%(unsigned)(sizeof file_cache/sizeof *file_cache);
+ file_cache[i].size=0;   /* the slot names nothing until its hash is complete */
+#ifdef UB_HOST_TEST
+ if(ub_file_identity_test_between)ub_file_identity_test_between();
+#endif
+ ub_sha256_init(&h);
+ do{got=read(fd,buf,sizeof buf);if(got>0)ub_sha256_feed(&h,buf,(size_t)got);}while(got>0||(got<0&&errno==EINTR));
+ close(fd);
+ if(got<0)return -1;   /* only a read that reached EOF names the file */
+ ub_sha256_end(&h,file_cache[i].sha);
+ file_cache[i].dev=st.dev;file_cache[i].ino=st.ino;file_cache[i].size=st.size;
+ *out=file_cache[i];return 0;
+}
+void ub_firmware_describe(char *out,size_t cap,const char *path,const char *sha,const char *pin182,const char *pin185){
+ char shown[160],size[32],pins[64];struct ub_stat st;ssize_t n=-1;
+ if(!strncmp(path,"/proc/",6))n=readlink(path,shown,sizeof shown-1);
+ if(n>0)shown[n]=0;else snprintf(shown,sizeof shown,"%s",path);
+ if(!ub_stat(path,&st))snprintf(size,sizeof size,"%lld B",st.size);else snprintf(size,sizeof size,"size unknown");
+ if(pin182&&pin185)snprintf(pins,sizeof pins,"expected 1.82 %.8s or 1.85 %.8s",pin182,pin185);
+ else if(pin182||pin185)snprintf(pins,sizeof pins,"expected %s %.8s",pin182?"1.82":"1.85",pin182?pin182:pin185);
+ else snprintf(pins,sizeof pins,"no pinned build");
+ if(sha&&*sha)snprintf(out,cap,"%s sha %.16s, %s; %s",shown,sha,size,pins);
+ else snprintf(out,cap,"%s unreadable, %s; %s",shown,size,pins);
 }
 const struct ub_payload_variant *ub_payload_variant(const struct ub_payload *p,const char *sha){
  unsigned i;
@@ -338,7 +394,7 @@ static int restore_memory(struct stopped *s,int tid,uint32_t a,const void *bytes
 }
 static int getregs(int tid,struct regs *r){return ptrace(PTRACE_GETREGS,tid,0,r);}
 static int setregs(int tid,struct regs *r){return ptrace(PTRACE_SETREGS,tid,0,r);}
-/* Audit every shared stop path, including partial/deferred detach. Observation
+/* Record the outcome of every shared stop path, including partial/deferred detach. Observation
  * only: no syscall, register or user packet is replayed by this diagnostic. */
 static void observe_interrupted_call(int tid){
  int saved_errno=errno;
@@ -373,7 +429,7 @@ static void observe_interrupted_call(int tid){
  * and later raises a system-wide count. A thread stopped by our own INTERRUPT
  * right after such a return is rewound onto its svc with its first argument
  * back, as the kernel does for restartable calls, so it repeats the call on
- * resume. Restrict this historical workaround to indefinite semop (298).
+ * resume. Restrict this retry to indefinite semop (298).
  * semtimedop (312) has a relative timeout that the kernel does not update:
  * repeating it would extend the caller's deadline. Leave its EINTR intact. */
 #if defined(__x86_64__)
@@ -794,7 +850,10 @@ int ub_install_batch(int pid,const struct ub_payload *const *payloads,unsigned n
  install_stage="hash";
  snprintf(proc,sizeof proc,"/proc/%d/exe",pid);if(ub_hash_file(proc,digest)){ub_log("injector",UB_ALWAYS,"PID%d executable unreadable\n",pid);return 0;}
  for(i=0;i<n;i++){
-  if(!(u[i].v=ub_payload_variant(u[i].p,digest))){ub_log("injector",UB_ALWAYS,"%s PID%d firmware hash mismatch\n",u[i].p->process,pid);continue;}
+  if(!(u[i].v=ub_payload_variant(u[i].p,digest))){
+   char seen[256];const char *a,*b;
+   ub_firmware_pins(u[i].p,0,&a,&b);ub_firmware_describe(seen,sizeof seen,proc,digest,a,b);
+   ub_log("injector",UB_ALWAYS,"%s PID%d firmware hash mismatch (%s)\n",u[i].p->process,pid,seen);continue;}
   /* Hook sites are read before anything else and without stopping: code
    * that is not stock (an earlier helper run's hooks) is refused at once,
    * and unmapped sites cost no stop and no library scan. */
@@ -832,8 +891,8 @@ int ub_install_payload(int pid,const struct ub_payload *p){
 
 /* Diagnostic: inject a throwaway 4 KiB mmap into pid and report the injected
  * thread's syscall state and the result, then unmap and detach. No code is
- * changed. Used by `engage --probe <pid> [count]` over SSH to see live why a
- * remote syscall returns a wrong value while the target is busy. */
+ * changed. The diagnostic reports the register and trap state alongside
+ * the return value, including when a call fails. */
 int ub_probe(int pid){
  struct stopped stop;uint32_t args[6],res=0,r2=0;int rc;
  if(stop_threads(pid,&stop)){printf("probe PID%d stop_threads failed: %s\n",pid,strerror(errno));fflush(stdout);return -1;}

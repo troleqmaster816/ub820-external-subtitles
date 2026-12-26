@@ -15,7 +15,7 @@ int ub_check(const unsigned char *b, unsigned t, unsigned char *o, char *hex) {
  k += ub_ufs_owned((const char *)b);
  k += ub_store_commit_hdr_get(b, 40, 2, &h); ub_store_commit_hdr_put(o, &h);
  k += ub_store_get_hdr_get(b, 12, &q); k += ub_store_answer_hdr_get(b, 28, &a); ub_store_answer_hdr_put(o, &a);
- k += ub_store_state_get(b, 40, &s, d); ub_store_state_hdr_put(o, &s); ub_store_state_dom_put(o + 32, d);
+ k += ub_store_state_get(b, UB_STORE_STATE_HDR + 8, &s, d); ub_store_state_hdr_put(o, &s); ub_store_state_dom_put(o + UB_STORE_STATE_HDR, d);
  return k;
 }
 int ub_check_grammar(const unsigned char *b, unsigned n, const struct ub_ufs_gram_ctx *c, uint8_t *cls, uint8_t *verified);

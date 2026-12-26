@@ -1,4 +1,4 @@
-/* The one presenter's core (hosts/bdplay/present/present.c) against a fake backend,
+/* The one presenter's core (features/subtitles/present/present.c) against a fake backend,
  * a fake clock and fake sources, stepped inline on a simulated clock (one thread is the presenter), except
  * the waiter cases, which run the real presenter thread or a second thread for a writer.
  *
@@ -7,7 +7,7 @@
  * and the re-entrancy rule (a source operation calling ub_pres_* is refused). */
 #define _GNU_SOURCE
 #define UB_HOST_TEST 1
-#include "hosts/bdplay/present/present.c"
+#include "features/subtitles/present/present.c"
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -486,7 +486,7 @@ static void reacquire_cases(void) {
  clk_hold_at = sim_ms; advance(1);
  CHECK(f_submits == s0 + 1 && text_src.last_shown == 3 && text_src.last_result == UB_SHOWN_LANDED);
  cases++;
- /* R4: another binding while visible (PGS stage 1): its first frame waits for the lane as well; a clear
+ /* R4: another binding while visible (PGS): its first frame waits for the lane as well; a clear
   * does not wait */
  reset(); at_media(1500);
  CHECK(ub_pres_attach(1, 1, &t1) && ub_pres_visible(1, 1)); advance(20);
@@ -589,7 +589,7 @@ static void threaded_cases(void) {
  CHECK(wait_for(p_fault_gone));
  CHECK(wait_for(p_bound2) && pgs_src.binds == 1);
  cases++;
- /* PR5c (P1): the END's line is in the log before the waiter can see the confirmation. Stock
+ /* PR5c: the END's line is in the log before the waiter can see the confirmation. Stock
   * apl_meda_bdplay leaves with _exit (0x12672) right after its exit path's SessionEnd(0) (0x12662) returns,
   * so whatever the presenter writes after the publication may never be written. The presenter is held right
   * after it published the confirmation (before the waiter's wake and the window's release): the wait returns

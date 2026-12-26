@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include "platform/bus/wire.h"
 #include "platform/supervisor/system_wire.h"
+#include "features/subtitles/model/font_index.h"
 
 enum ub_style_what { UB_STYLE_W_LOOK = 1u, UB_STYLE_W_YOURS = 2u, UB_STYLE_W_CLASSIC = 4u, UB_STYLE_W_ALL = 7u };
 #define UB_STYLE_FONT_MIN  90
@@ -86,15 +87,17 @@ static inline int ub_style_save_get(const uint8_t *body, uint16_t len, struct ub
  return 0;
 }
 
-/* ---- STYLE topic (144 bytes) ---------------------------------------------------------------------
+/* ---- STYLE topic (184 bytes) ---------------------------------------------------------------------
  *   +0 u32 epoch  +4 u32 generation  +8 i16 font_percent  +10 i16 position
  *   +12 blob ref look (all zero: no look document; the bus refuses an empty blob)
  *   +52 blob ref yours (all zero: no Your style)
  *   +92 u32 look_hash (0 without a look document)
  *   +96 component[3] in enum ub_style_comp order, 12 bytes each:
  *       u32 version (the generation that last changed it)  u8 saved  u8 reason  u16 reserved  u32 media_gen
- *   +132 u8 known (bit0 look read, bit1 yours read)  +133 u8 reserved[3]  +136 u32 reserved[2] */
-#define UB_STYLE_TOPIC_BYTES 144u
+ *   +132 u8 known (bit0 look read, bit1 yours read)  +133 u8 reserved[3]  +136 u32 reserved[2]
+ *   +144 blob ref fonts: the user's fonts from the stick (font_index.h's index, at most UB_FONT_INDEX_MAX bytes);
+ *        all zero: no index (yet). A change of it alone never moves generation: generation versions the looks. */
+#define UB_STYLE_TOPIC_BYTES 184u
 enum ub_style_comp { UB_STYLE_C_LOOK = 0, UB_STYLE_C_YOURS = 1, UB_STYLE_C_CLASSIC = 2, UB_STYLE_C_COUNT = 3 };
 struct ub_style_component { uint32_t version; uint8_t saved, reason; uint16_t reserved; uint32_t media_gen; };
 struct ub_style_topic {
@@ -105,10 +108,16 @@ struct ub_style_topic {
  struct ub_style_component comp[UB_STYLE_C_COUNT];
  uint8_t known, reserved8[3];
  uint32_t reserved[2];
+ struct ub_bus_blob_ref fonts;
 };
 _Static_assert(sizeof(struct ub_style_component) == 12u, "style component 12 B");
 _Static_assert(sizeof(struct ub_style_topic) == UB_STYLE_TOPIC_BYTES && offsetof(struct ub_style_topic, look_hash) == 92 &&
-               offsetof(struct ub_style_topic, comp) == 96 && offsetof(struct ub_style_topic, known) == 132, "style topic 144 B");
+               offsetof(struct ub_style_topic, comp) == 96 && offsetof(struct ub_style_topic, known) == 132 &&
+               offsetof(struct ub_style_topic, fonts) == 144, "style topic 184 B");
+/* the fonts ref: none, or an index's blob */
+static inline int ub_style_fonts_ok(const struct ub_bus_blob_ref *r) {
+ return ub_style_ref_zero(r) || (r->size >= UB_FONT_INDEX_HDR && r->size <= UB_FONT_INDEX_MAX && !r->reserved);
+}
 static inline void ub_style_topic_put(uint8_t out[UB_STYLE_TOPIC_BYTES], const struct ub_style_topic *t) {
  ub_bus_put32(out, t->epoch); ub_bus_put32(out + 4, t->generation);
  ub_bus_put16(out + 8, (uint16_t)t->font_percent); ub_bus_put16(out + 10, (uint16_t)t->position);
@@ -121,9 +130,10 @@ static inline void ub_style_topic_put(uint8_t out[UB_STYLE_TOPIC_BYTES], const s
  }
  out[132] = t->known; out[133] = t->reserved8[0]; out[134] = t->reserved8[1]; out[135] = t->reserved8[2];
  ub_bus_put32(out + 136, t->reserved[0]); ub_bus_put32(out + 140, t->reserved[1]);
+ ub_style_ref_put(out + 144, &t->fonts);
 }
 /* 0 valid, -1 malformed (length, epoch 0, a reserved field, known > 3, a ref neither zero nor
- * valid, look_hash without a look, an out-of-range saved/reason, a component newer than the
+ * valid (the fonts ref: ub_style_fonts_ok), look_hash without a look, an out-of-range saved/reason, a component newer than the
  * generation, a media_gen on a settlement other than SAVED). */
 static inline int ub_style_topic_get(const uint8_t *body, uint32_t len, struct ub_style_topic *t) {
  for (uint8_t *z = (uint8_t *)t, *e = z + sizeof *t; z < e; z++) *z = 0;
@@ -141,10 +151,12 @@ static inline int ub_style_topic_get(const uint8_t *body, uint32_t len, struct u
  }
  t->known = body[132]; t->reserved8[0] = body[133]; t->reserved8[1] = body[134]; t->reserved8[2] = body[135];
  t->reserved[0] = ub_bus_get32(body + 136); t->reserved[1] = ub_bus_get32(body + 140);
+ ub_style_ref_get(body + 144, &t->fonts);
  if (!t->epoch || t->known > 3u || t->reserved8[0] || t->reserved8[1] || t->reserved8[2] || t->reserved[0] || t->reserved[1]) return -1;
  if (!ub_style_ref_zero(&t->look) && !ub_style_ref_valid(&t->look)) return -1;
  if (!ub_style_ref_zero(&t->yours) && !ub_style_ref_valid(&t->yours)) return -1;
  if (ub_style_ref_zero(&t->look) && t->look_hash) return -1;
+ if (!ub_style_fonts_ok(&t->fonts)) return -1;
  return 0;
 }
 

@@ -8,9 +8,9 @@
  *   lost       a short or failed write (a file size limit) is counted per process and returns -1;
  *   errno      every entry point keeps the caller's errno, on success and on failure;
  *   identity   the owner's identity line "core: UB820 Helper ... pid <p> seg 0".
- * log_lines_test --mix PGS TEXT OUT: the device tools' fixture:
- * the producers' bytes of PGS and TEXT (one record per line, as their formatters wrote them) written
- * through ub_log_channel, interleaved with engage lines, and the mixed log copied to OUT. */
+ * log_lines_test --mix PGS TEXT OUT builds a mixed log fixture. Feed PGS and TEXT
+ * records through ub_log_channel, one record per line, interleave them with engage
+ * lines and copy the mixed log to OUT. */
 #define _GNU_SOURCE
 #define UB_CASE_TEST "log_lines_test"
 #include "platform/log/log.h"
@@ -136,7 +136,7 @@ static void identity(void){
  CHECK(ub_log_segment()==0);
 }
 
-/* --mix: the producers' bytes through the real primitive, for the device tools' demux fixture */
+/* --mix: the producers' bytes through the real primitive, for the channel extraction test */
 static int mix(const char *pgs,const char *text,const char *out){
  static char a[1<<20],b[1<<20],log[1<<22];size_t na=slurp(pgs,a,sizeof a),nb=slurp(text,b,sizeof b),ia=0,ib=0,n;int k=0,fd;
  fresh();
@@ -151,7 +151,7 @@ static int mix(const char *pgs,const char *text,const char *out){
  return 0;
 }
 
-/* A FIFO at the log's path (m1): the line is lost at once, counted, never a writer blocked on it */
+/* A FIFO at the log's path: the line is lost at once, counted, never a writer blocked on it */
 static void fifo(void){
  unsigned before=ub_log_lost();
  fresh();CHECK(!mkfifo(UB_LOG_FILE,0600));

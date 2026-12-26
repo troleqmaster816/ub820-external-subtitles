@@ -1,5 +1,5 @@
-/* The PGS source of the one presenter: stage 1's rules as the source
- * operations the presenter calls (struct ub_source_ops, sub_present.h), over a decode thread that publishes
+/* PGS source for the shared presenter. The presenter calls the source
+ * operations (struct ub_source_ops, sub_present.h), over a decode thread that publishes
  * display sets into two LUT8 frame slots. The controller (controller.c) binds a PGS session to the presenter
  * with ub_pgs_source_ops; nothing here calls X, DAVEX or UCDD.
  *
@@ -12,7 +12,7 @@
  *     is retired (start, stop) under the same lock, so no slot of a retired session becomes READY after it.
  *     It frees slot memory only in FREE slots.
  *   - the PRESENTER side (the operations below, on the presenter thread) moves READY -> SHOWN -> FREE and
- *     READY -> FREE, chooses by stage 1's rules and expands LUT8 to ARGB32 in draw().
+ *     READY -> FREE, chooses by subtitle time and expands LUT8 to ARGB32 in draw().
  * Two slots are enough: one SHOWN, one ahead. prepare() frees every READY slot that is neither the set it
  * chooses nor the one after it, and those of older sessions, so the producer always has a slot for what
  * the clock asks for (a seek, On after a hidden stretch); release() frees every READY or SHOWN slot of a
@@ -25,14 +25,14 @@
  * lock and the producer is woken (ub_pgs_kick); the publication of the set the presenter waits for wakes it
  * through the host's hook.
  *
- * Stage 1's rules (frozen; the presenter keeps their timing, present.c's stage 1 step):
+ * PGS timing rules (source_step_stage1 in present.c)
  *   - the choice: the last set whose PTS is at or before the subtitle time asked for (the presenter asks
  *     for the media time the commit will land at); a new D chooses on the subtitle time itself, without
  *     the early-show tolerance; a subtitle time before 0 shows nothing;
  *   - the early-show tolerance: a set committed ahead of its PTS stays while the time asked for is at most
  *     UB_PGS_EARLY_PTS before it;
  *   - a timed commit is the choice of exactly the set after the one shown, while playing; only those are
- *     logged as "commit set" lines (today's format) and kept in the commit ring;
+ *     logged as "commit set" lines and kept in the commit ring;
  *   - a frame chosen for another D is not sent (still()); a level change redraws the frame on screen.
  * Tags: 1 + the slot of a set with pixels; 0 for nothing (a clear, an empty set). */
 #ifndef UB_PGS_SOURCE_H
@@ -92,7 +92,7 @@ static void ub_pgs_prod_trim(void) {
  }
 }
 /* Brings the decoder to set k (composed, its END included): forward from the set it holds when that is
- * close, else from the nearest entry point (stage 1's ub_pgs_schedule). */
+ * close, else from the nearest entry point. */
 static void ub_pgs_prod_seek(struct ub_pgs_session *s, long k) {
  size_t start, i;
  uint64_t t0 = ub_pgs_ms();
@@ -235,10 +235,8 @@ __attribute__((unused)) static void *ub_pgs_producer(void *unused) {
 /* PGS's own estimator as the presenter's clock (PGS does not read the clock thread's snapshot):
  * the estimate the worker plans with; ub_clk_playing then ages PLAYING as the worker does. */
 __attribute__((unused)) static int ub_pgs_clock_snap(struct ub_clock_snap *io) {
- int want;
  memset(io, 0, sizeof *io);
  pthread_mutex_lock(&ub_pgs_ctl.lock);
- want = ub_pgs_ctl.want;
  io->flags = (ub_pgs_ctl.clock_valid ? UB_CLK_VALID : 0u) | (ub_pgs_ctl.clock_playing ? UB_CLK_PLAYING : 0u);
  if (ub_pgs_ctl.clock_valid && ub_pgs_ctl.clock_lane)   /* the lane's provenance and pause */
   io->flags |= UB_CLK_PRECISE | (ub_pgs_ctl.clock_paused ? UB_CLK_PAUSED : 0u);
@@ -246,10 +244,6 @@ __attribute__((unused)) static int ub_pgs_clock_snap(struct ub_clock_snap *io) {
  io->stamp_lo = (uint32_t)ub_pgs_ctl.clock_stamp; io->stamp_hi = (uint32_t)(ub_pgs_ctl.clock_stamp >> 32);
  io->arrived_lo = (uint32_t)ub_pgs_ctl.clock_arrived; io->arrived_hi = (uint32_t)(ub_pgs_ctl.clock_arrived >> 32);
  pthread_mutex_unlock(&ub_pgs_ctl.lock);
- if (want) {                                      /* the recording's reader evaluation of PGS */
-  uint32_t ev[6] = {io->flags & UB_CLK_VALID ? 1u : 0u, io->flags & UB_CLK_PLAYING ? 1u : 0u, io->ticks_lo, io->ticks_hi, io->stamp_lo, io->stamp_hi};
-  UB_CLOCK_REC(UB_CREC_EVAL_PGS, ev, sizeof ev, ub_pgs_ms());
- }
  return 0;
 }
 
@@ -259,7 +253,7 @@ static int (*ub_pgs_src_landing)(struct ub_pgs_landing *out);   /* the host's; 0
 
 static struct ub_pgs_src {
  uint32_t session;                        /* the bound engine session (ub_pgs_ctl.gen), 0 none */
- long cur;                                /* the set the screen stands at (stage 1's position), -1 none */
+ long cur;                                /* current display set, -1 if none */
  int shown_slot;                          /* the SHOWN slot, -1 none */
  int32_t shown_tag;                       /* what the window shows: 0 nothing, -1 unknown (a commit not sent) */
  int shown_level;
@@ -271,7 +265,7 @@ static struct ub_pgs_src {
  uint32_t commit_gen;                     /* the D generation it was chosen with */
  int64_t commit_due, commit_at, commit_stamp;
  struct ub_pgs_scale scale;
- struct ub_pgs_commit commits[64];        /* the timed commits (stage 1's ring) */
+ struct ub_pgs_commit commits[64];        /* ring of timed commits */
  uint32_t ncommits, dropped;
 } ub_pgs_src = {.cur = -1, .shown_slot = -1, .commit_tag = -1, .commit_slot = -1, .commit_set = -1};
 
@@ -312,7 +306,7 @@ static int ub_pgs_src_slot_of(long set) {
  return -1;
 }
 static struct ub_rect ub_pgs_src_screen(const struct ub_pgs_slot *sl, unsigned o) { return ub_pgs_rect(ub_pgs_to_screen(sl->width, sl->height, sl->area[o])); }
-/* Records the commit of the last prepare(): tag, slot (-1 none), set, and what stage 1 keeps of it. */
+/* Record the last prepare() result, including tag, slot (-1 if none), set, timing and sync generation. */
 static int32_t ub_pgs_src_commit(int32_t tag, int slot, long set, const struct ub_pgs_view *v, int timed, int64_t due, struct ub_rect *dirty, unsigned *n) {
  unsigned o;
  ub_pgs_src.commit_tag = tag; ub_pgs_src.commit_slot = slot; ub_pgs_src.commit_set = set; ub_pgs_src.commit_asked = 0;
@@ -323,7 +317,7 @@ static int32_t ub_pgs_src_commit(int32_t tag, int slot, long set, const struct u
  return tag;
 }
 
-/* The frame for subtitle time asked for as media time pts90 (D applied here): stage 1's choice. */
+/* Choose the frame for media time pts90, applying the subtitle offset D here. */
 static int ub_pgs_src_prepare(void *ctx, int64_t pts90, struct ub_rect *dirty, unsigned *n) {
  struct ub_pgs_view v;
  long w = ub_pgs_src.cur, after = -1;
@@ -381,7 +375,7 @@ static int ub_pgs_src_prepare(void *ctx, int64_t pts90, struct ub_rect *dirty, u
   for (i = 0; i < (int)UB_PGS_SLOTS; i++)         /* the set wanted now first: every other READY slot goes */
    if (ub_pgs_slot_state(&ub_pgs_prod.slot[i]) == UB_TS_READY) ub_pgs_slot_set(&ub_pgs_prod.slot[i], UB_TS_FREE);
   ub_pgs_kick();
-  ub_pgs_src.chosen_gen = chosen0;                /* a new D still chooses afresh once the set is there (stage 1 decoded in its step) */
+  ub_pgs_src.chosen_gen = chosen0;                /* a new D still chooses afresh once the set is there */
   return -2;
  }
  if (!ub_pgs_prod.slot[slot].n) {                 /* composed to nothing: a clear */
@@ -395,10 +389,10 @@ static int ub_pgs_src_prepare(void *ctx, int64_t pts90, struct ub_rect *dirty, u
  return ub_pgs_src_commit((int32_t)(1 + slot), slot, w, &v, timed, due, dirty, n);
 }
 /* The next change the screen has to make, as media time: the set after the one the screen stands at while
- * `after` has not reached the set after that one (it is ahead, or due and not made yet: stage 1's staged
- * set, timed even when late); once `after` is a whole set or more past it, the first change after `after`.
+ * `after` has not reached the set after that one (even a late set still has a scheduled
+ * time while it waits for decoding); once `after` is a whole set or more past it, the first change after `after`.
  * Sets that change nothing while nothing is shown are skipped. So next_change(t) names the planned change
- * exactly when the frame chosen at t is that change (present.c's stage 1 step uses it to tell a timed
+ * exactly when the frame chosen at t is that change (source_step_stage1 in present.c uses it to tell a timed
  * choice from a catch-up). */
 static int ub_pgs_src_next_change(void *ctx, int64_t after, int64_t *pts90) {
  struct ub_pgs_view v;
@@ -441,7 +435,7 @@ static int ub_pgs_src_draw(void *ctx, const struct ub_present_caps *caps, struct
  if (ub_pgs_compose_hook) ub_pgs_compose_hook();  /* a test charges simulated compose time, a clear's included */
  return 0;
 }
-/* Right before the send: the frame is still the session's and chosen with today's D (stage 1's commit check). */
+/* Right before the send: the frame is still the session's and chosen with the current D. */
 static int ub_pgs_src_still(void *ctx, int32_t tag) {
  int ok;
  (void)ctx; (void)tag;
@@ -451,7 +445,7 @@ static int ub_pgs_src_still(void *ctx, int32_t tag) {
  pthread_mutex_unlock(&ub_pgs_ctl.lock);
  return ok;
 }
-/* A timed commit in stage 1's ring and its "commit set" log line. */
+/* A timed commit in the PGS ring and its "commit set" log line. */
 static void ub_pgs_src_record(const struct ub_pgs_landing *g, int landed, unsigned objects) {
  struct ub_pgs_commit *c = &ub_pgs_src.commits[ub_pgs_src.ncommits++ & 63u];
  int64_t due = ub_pgs_src.commit_due, flush = landed ? g->flushed : g->done;
@@ -512,7 +506,7 @@ static void ub_pgs_src_shown(void *ctx, int32_t tag, int result, int64_t landed_
   /* not sent (a new D, a stop, Off at the authorisation) or refused by the backend: the window holds what
    * the screen does not show, so whatever is chosen next goes out, the same frame included */
   ub_pgs_src.shown_tag = -1;
-  ub_pgs_src.cur = ub_pgs_src.commit_set;         /* stage 1's position moved with its choice: the retry is a catch-up */
+  ub_pgs_src.cur = ub_pgs_src.commit_set;         /* advance past this choice so a retry catches up */
   if (result == UB_SHOWN_ABANDONED) { ub_pgs_src.dropped++; ub_pgs_log("frame for D generation %u dropped: D changed", ub_pgs_src.commit_gen); }
   else ub_pgs_log("present set %ld failed (x errors %u)", ub_pgs_src.commit_set, g.x_errors);
   unsigned objects = ub_pgs_src.commit_slot >= 0 ? (unsigned)ub_pgs_prod.slot[ub_pgs_src.commit_slot].n : 0u;   /* still held */

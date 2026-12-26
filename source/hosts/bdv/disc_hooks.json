@@ -1,0 +1,54 @@
+{
+  "format": "ub820-ui-hooks-v1",
+  "program": "apl_bdv",
+  "delivery": "premain",
+  "firmware": "1.82",
+  "sha256": "0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d",
+  "hooks": [
+    {
+      "target": "0x5c3e4",
+      "replacement": "ub_disc_pos",
+      "original_pointer": "ub_disc_pos_orig"
+    },
+    {
+      "target": "0x5c350",
+      "replacement": "ub_disc_d3",
+      "original_pointer": "ub_disc_d3_orig"
+    },
+    {
+      "target": "0x5c46c",
+      "replacement": "ub_disc_ea",
+      "original_pointer": "ub_disc_ea_orig"
+    }
+  ],
+  "bindings": [
+    {
+      "symbol": "ub_disc_medium",
+      "value": "0xaeae68"
+    },
+    {
+      "symbol": "ub_disc_medm",
+      "value": "0xae9e68"
+    },
+    {
+      "symbol": "ub_disc_message",
+      "value": "0xaefa68"
+    }
+  ],
+  "variants": [
+    {
+      "firmware": "1.85",
+      "sha256": "07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",
+      "hooks": {
+        "ub_disc_pos": "0x5c3e4",
+        "ub_disc_d3": "0x5c350",
+        "ub_disc_ea": "0x5c46c"
+      },
+      "bindings": {
+        "ub_disc_medium": "0xaeaf58",
+        "ub_disc_medm": "0xae9f58",
+        "ub_disc_message": "0xaefb58"
+      }
+    }
+  ]
+}

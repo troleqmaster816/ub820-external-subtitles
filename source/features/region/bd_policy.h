@@ -1,19 +1,18 @@
-/* Pure policy shared by the helper and the pre-main region initializer. */
+/* Pure helpers of the region module: big-endian reads of disc files, the
+ * region value a BD sees for a decision, and the HDMV diagnostic heuristic. */
 #ifndef UB_BD_POLICY_H
 #define UB_BD_POLICY_H
 #include <stdint.h>
 static uint32_t ub_bd_be32(const unsigned char *b){return (uint32_t)b[0]<<24|(uint32_t)b[1]<<16|(uint32_t)b[2]<<8|b[3];}
 static uint16_t ub_bd_be16(const unsigned char *b){return (uint16_t)(b[0]<<8|b[1]);}
+/* The region a BD sees: the fixed value of decision 'F' (1, 2, 4 or 7),
+ * otherwise the player's own. */
 static uint32_t ub_bd_region_for(char mode,unsigned value,uint32_t player){
  if(mode=='F'&&(value==1||value==2||value==4||value==7))return value;
- if(mode=='M'&&(value&7)){
-  if(value&player&7)return player;
-  return value&1?1:value&2?2:4;
- }
  return player;
 }
-/* Infer the masks compared against a PSR20 value, retaining the helper's
- * existing experimental HDMV heuristic. No BD-J analysis is attempted. */
+/* The region bits an HDMV program seems to compare PSR20 with (logged as a
+ * diagnostic, never acted on). No BD-J analysis is attempted. */
 static unsigned ub_bd_hdmv_mask(const unsigned char *c,unsigned cmds){
  uint32_t tracked[8];unsigned count=0,mask=0,i,k;
  for(i=0;i<cmds;i++,c+=12){

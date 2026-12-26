@@ -141,6 +141,69 @@ new = (
     '\t}')
 patch(pk, old, new)
 
+# --- -U <dir>: the SFTP-only instance of Helper's [sftp] module (features/sftp/module.c) ---
+# Without -U nothing below changes behaviour (the diagnostic [ssh] instance never passes it).
+# With -U: the credentials are <dir>/pwhash and <dir>/authorized_keys; any user name logs in
+# as root's account (the menus show a login, a typo never fails); no pty, shell or exec: only
+# the "sftp" subsystem, and it runs the -c program directly, without a shell.
+patch("runopts.h", "\tchar * forced_command;\n",
+      "\tchar * forced_command;\n"
+      "\tchar * ub820_cred_dir; /* UB820 -U: SFTP-only instance with its own credentials */\n")
+patch("svr-runopts.c", "\tsvr_opts.forced_command = NULL;\n",
+      "\tsvr_opts.forced_command = NULL;\n\tsvr_opts.ub820_cred_dir = NULL;\n")
+patch("svr-runopts.c",
+      "\t\t\t\tcase 'c':\n\t\t\t\t\tnext = &svr_opts.forced_command;\n\t\t\t\t\tbreak;\n",
+      "\t\t\t\tcase 'c':\n\t\t\t\t\tnext = &svr_opts.forced_command;\n\t\t\t\t\tbreak;\n"
+      "\t\t\t\tcase 'U':\n\t\t\t\t\tnext = &svr_opts.ub820_cred_dir;\n\t\t\t\t\tbreak;\n")
+patch("svr-runopts.c",
+      "\tif (svr_opts.forced_command) {\n\t\tdropbear_log(LOG_INFO, \"Forced command set to '%s'\", svr_opts.forced_command);\n\t}\n",
+      "\tif (svr_opts.ub820_cred_dir && !svr_opts.forced_command) {\n\t\tdropbear_exit(\"-U needs -c\");\n\t}\n"
+      "\tif (svr_opts.forced_command) {\n\t\tdropbear_log(LOG_INFO, \"Forced command set to '%s'\", svr_opts.forced_command);\n\t}\n")
+patch("svr-authpasswd.c",
+      "\tstatic char buf[256];\n\tFILE *f = fopen(UB820_PWHASH_PATH, \"r\");\n",
+      "\tstatic char buf[256];\n\tchar path[256];\n\tFILE *f;\n"
+      "\tif (svr_opts.ub820_cred_dir) snprintf(path, sizeof path, \"%s/pwhash\", svr_opts.ub820_cred_dir);\n"
+      "\telse snprintf(path, sizeof path, \"%s\", UB820_PWHASH_PATH);\n"
+      "\tf = fopen(path, \"r\");\n")
+patch("svr-authpubkey.c", "\tfilename = m_strdup(UB820_AUTHKEYS_PATH);\n",
+      "\tif (svr_opts.ub820_cred_dir) {\n"
+      "\t\tsize_t n = strlen(svr_opts.ub820_cred_dir) + sizeof \"/authorized_keys\";\n"
+      "\t\tfilename = m_malloc(n);\n"
+      "\t\tsnprintf(filename, n, \"%s/authorized_keys\", svr_opts.ub820_cred_dir);\n"
+      "\t} else {\n\t\tfilename = m_strdup(UB820_AUTHKEYS_PATH);\n\t}\n")
+patch("svr-auth.c", "\t\tfill_passwd(username);\n\t\tif (ses.authstate.pw_name && ses.authstate.pw_uid == 0 &&",
+      "\t\tfill_passwd(svr_opts.ub820_cred_dir ? \"root\" : username);\n\t\tif (ses.authstate.pw_name && ses.authstate.pw_uid == 0 &&")
+patch("svr-auth.c", "\t\t\tses.authstate.pw_dir = m_strdup(UB820_HOME_PATH);\n",
+      "\t\t\tses.authstate.pw_dir = m_strdup(svr_opts.ub820_cred_dir ? svr_opts.ub820_cred_dir : UB820_HOME_PATH);\n")
+patch("svr-auth.c", "\tsetusershell();\n\tif (ses.authstate.pw_uid == 0 &&\n",
+      "\tsetusershell();\n"
+      "\tif (svr_opts.ub820_cred_dir) {\n\t\tgoto goodshell; /* UB820 -U: no shell is ever run */\n\t}\n"
+      "\tif (ses.authstate.pw_uid == 0 &&\n")
+patch("svr-chansession.c", "static int sessionpty(struct ChanSess * chansess) {\n",
+      "static int sessionpty(struct ChanSess * chansess) {\n"
+      "\tif (svr_opts.ub820_cred_dir) {\n\t\treturn DROPBEAR_FAILURE; /* UB820 -U: no terminal */\n\t}\n")
+patch("svr-chansession.c", "\tTRACE((\"enter sessioncommand %d\", channel->index))\n",
+      "\tTRACE((\"enter sessioncommand %d\", channel->index))\n"
+      "\t/* UB820 -U: the \"sftp\" subsystem only (no shell, no exec); its name is checked below */\n"
+      "\tif (svr_opts.ub820_cred_dir && !(iscmd && issubsys)) {\n\t\treturn DROPBEAR_FAILURE;\n\t}\n")
+patch("svr-chansession.c", "\trun_shell_command(chansess->cmd, ses.maxfd, usershell);\n",
+      "\tif (svr_opts.ub820_cred_dir) {\n"
+      "\t\t/* UB820 -U: the forced command directly, without a shell */\n"
+      "\t\tunsigned int fd;\n"
+      "\t\tif (signal(SIGPIPE, SIG_DFL) == SIG_ERR) {\n\t\t\tdropbear_exit(\"signal() error\");\n\t\t}\n"
+      "\t\tfor (fd = 3; fd <= ses.maxfd; fd++) {\n\t\t\tm_close(fd);\n\t\t}\n"
+      "\t\texecl(svr_opts.forced_command, svr_opts.forced_command, (char *)NULL);\n"
+      "\t\tdropbear_exit(\"Failed to run the SFTP server\");\n"
+      "\t}\n"
+      "\trun_shell_command(chansess->cmd, ses.maxfd, usershell);\n")
+# -U: a client's "signal" request is refused, never delivered: the session server may be inside a libufs call,
+# and a process that ends there leaves libufs's shared state torn for every user of the stick until restart.
+# The server ends on its own when the channel closes (EOF) or when engage's Off sends SIGTERM, which it takes
+# only between calls.
+patch("svr-chansession.c", "static int sessionsignal(const struct ChanSess *chansess) {\n\tTRACE((\"sessionsignal\"))\n",
+      "static int sessionsignal(const struct ChanSess *chansess) {\n\tTRACE((\"sessionsignal\"))\n"
+      "\tif (svr_opts.ub820_cred_dir) {\n\t\treturn DROPBEAR_FAILURE; /* UB820 -U: no signals from the client */\n\t}\n")
+
 # --- old-kernel ABI: one shared compatibility object in every tool ---
 # Modern musl normally probes statx/time64 first. The player's kernel logs each
 # missing syscall, so use the explicit Linux 4.4 ABI without repeated probes.

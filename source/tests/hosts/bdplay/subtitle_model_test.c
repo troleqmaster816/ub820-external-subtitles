@@ -1,7 +1,7 @@
 /* Helper's subtitle model in the apl_meda_bdplay controller (one
- * engine), through the real backend.c with the test
+ * engine), through the real controller.c with the test
  * engine (fake_engine.h) in TEXT's place:
- *   - D and the player's Synchronization row (no window: D := 1000 * s', the
+ *   - D and the player's Synchronization row (no window: D in ms = seconds * 1000, the
  *     kept record's sync field 0), the window excluding the row, play_dat b3;
  *   - the live edit of D (BEGIN/PREVIEW/CANCEL/COMMIT, the helper's answer);
  *   - D following the source: another file, the disc memory's file, a refused
@@ -62,7 +62,7 @@ static void setup(void){
  ub_test_ctl_lock();bd.brightness.seed_ok=1;ub_test_ctl_unlock();
 }
 static void session_close(void){(void)ub_hook_session_end(0);}
-/* a playback ACTIVE without an Open's job, with a disc memory (its Open's hint would give the disc id: H1) */
+/* a playback ACTIVE without an Open's job, with a disc memory (its Open's hint would give the disc id) */
 static void playback(void){
  ub_test_playback();ub_test_tick();
  ub_test_ctl_lock();sm_disc(bd.gen,"0123456789abcdef0123456789abcdef");ub_test_ctl_unlock();
@@ -89,7 +89,7 @@ static int request(uint32_t op,const char *path){
   const struct ub_sub_receipt *r;
   ub_test_tick();ub_test_refresh(&st);
   r=ub_receipt_find(&st,seqn);
-  if(r&&r->outcome==UB_BUS_O_REFUSED)rc=r->result;   /* refused by its probe: its receipt (deferred since 6d) */
+  if(r&&r->outcome==UB_BUS_O_REFUSED)rc=r->result;   /* refused by its probe: its receipt (deferred) */
  }
  return rc;
 }
@@ -136,7 +136,7 @@ static void row_and_window(unsigned *cases){
  assert(sync_now()==3000&&!(bd.sm.pend&UB_SUBMEM_SYNC));
  ub_test_tick();assert(playdat_b3()==0);                   /* with the window b3 is 0 */
  {struct ub_sub_state s;ub_test_refresh(&s);assert(s.sync_caps&UB_STATUS_SYNC_WINDOW&&s.sync_ms==3000);}
- /* the edit ends: the row edits D again (on the player a marker file once outlived the window) */
+ /* the edit ends: the row edits D again */
  assert(live(UB_SUB_EDIT_CANCEL,UB_LIVE_SYNC,0)==UB_OK&&!bd.sync_window);
  {int32_t r[5]={4,0,0,0,4};assert(!ub_hook_set_attr(r));}
  assert(sync_now()==4000);ub_test_tick();
@@ -172,7 +172,7 @@ static void live_edit(unsigned *cases){
  /* a preview does not cross a session (the next Open would make its requests stale) */
  assert(live(UB_SUB_EDIT_BEGIN,UB_LIVE_SYNC,0)==UB_OK&&live(UB_SUB_EDIT_PREVIEW,UB_LIVE_SYNC,-4440)==UB_OK&&sync_now()==-4440);
  assert(!ub_hook_close()&&!hook_open("/mnt/usb/sub/B.srt")&&bd.brightness.phase==UB_SUB_PHASE_NONE&&sync_now()==0);(*cases)++;
- /* P3: a COMMIT engage has not answered ends after UB_SYNC_COMMIT_WAIT_MS (25 s, before the bus's 30 s): D
+ /* A COMMIT engage has not answered ends after UB_SYNC_COMMIT_WAIT_MS (25 s, before the bus's 30 s): D
   * stays, the save UNKNOWN ("may not have completed"), the slot free; the store's later receipt is not shown; while
   * that COMMIT is still open at engage, the next save is staged (never a second COMMIT behind it), also UNKNOWN */
  {uint64_t now;uint32_t tk=0;
@@ -239,17 +239,17 @@ static void hooks_and_open(unsigned *cases){
  assert(!hook_open("/mnt/usb/sub/sub.srt")&&eng_now()==&fake_engine&&loaded_v==1&&!fe_shown());
  assert(!ub_hook_set_display(0)&&fe_shown()&&ub_hook_draw(5)==0&&(ub_test_clock_pump(),fe.coarse_calls==1)&&fe.ticks==225000u);(*cases)++;
  /* ... and its later switches (a STOP's Off, a PLAY's On) move the engine and the status,
-  * never the intent, which the Open read from play_dat b5 (as on the player,
-  * B1) */
+  * never the intent, which the Open read from play_dat b5 at the start of
+  * this playback */
  assert(!ub_hook_set_display(1)&&!fe_shown()&&display_intent());
  {struct ub_sub_state s1;ub_test_refresh(&s1);assert(s1.active&&!s1.enabled&&s1.display_intent==1);}
  assert(!ub_hook_set_display(0)&&fe_shown()&&display_intent());
  {struct ub_sub_state s1;ub_test_refresh(&s1);assert(s1.active&&s1.enabled);}(*cases)++;
  /* Close: the engine stops, the original is never called; the loaded byte is stock's to clear after Close
-  * returns 0 (F1), Helper never writes it in an ending */
+  * returns 0, Helper never writes it in an ending */
  assert(!ub_hook_close()&&!eng_now()&&!fe.want&&loaded_v==1);(*cases)++;
  session_close();
- /* the remembered file that cannot be read: its notice, no subtitles, never sub.srt (the owner's rule) */
+ /* the remembered file that cannot be read: its notice, no subtitles, never sub.srt */
  setup();hint(UB_HINT_D_AUTOLOAD|UB_HINT_D_MEMORY,"/mnt/usb/sub/bad_gone.srt",500);
  {int s0=fe.starts;assert(hook_open(UB_DEFAULT_SRT)==3&&!eng_now()&&fe.starts==s0&&!bd.hint_autoload[0]&&bd.hint_failed);}
  assert(!strcmp(bd.state.message,UB_REMEMBERED_MISSING));(*cases)++;
@@ -277,8 +277,8 @@ static void one_retry(unsigned *cases){
  assert(request(UB_SUB_SELECT,"/mnt/usb/sub/sub.srt")==UB_OK);ub_test_tick();
  assert(bd.state.recover_engine==UB_RECOVER_NONE&&!bd.state.recover_session&&fe.session==s1+2);(*cases)++;   /* chosen again */
  session_close();
- /* not while playback ends: the failure seen in the same pass as the end (E1-E3 between two of the controller's
-  * passes, L14): no retry, the engine settled */
+ /* not while playback ends: the failure seen in the same pass as the end (playback ends between
+  * controller passes): no retry, the engine settled */
  setup();assert(!hook_open("/mnt/usb/sub/sub.srt"));s1=fe.session;
  ub_test_ctl_lock();(void)ub_hook_session_end(0);fe.failed=1;cand_tick();engine_failure_tick();
  assert(fe.session==s1&&!bd.state.recover_engine);ub_test_ctl_unlock();
@@ -313,7 +313,7 @@ static void interleavings(unsigned *cases){
  assert(request(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);
  ub_test_switch_seam=0;assert(seam_thread_on);seam_join();
  assert(seam_hits==1&&seam_lock_held&&sync_now()==5000);    /* deferred inside the switch; then the row edit is B's */
- /* C.17: B was still being read when the row edit was accepted: D applies at once, and the edit is parked with B's
+ /* B was still being read when the row edit was accepted: D applies at once, and the edit is parked with B's
   * candidate and recorded for the disc once B opens (a LATER stage, never a COMMIT) */
  ub_test_tick();ub_test_flush();ub_test_flush();
  assert(sync_sent(5000,"/mnt/usb/sub/B.srt",0,0)&&sync_now()==5000);
@@ -350,7 +350,7 @@ static void interleavings(unsigned *cases){
  {int32_t r[5]={4,0,0,0,6};assert(!ub_hook_set_attr(r));}ub_test_switch_seam=0;seam_join();
  assert(begin_rc==UB_OK&&sync_now()==6000&&bd.brightness.sync_base==6000);
  assert(live(UB_SUB_EDIT_CANCEL,UB_LIVE_SYNC,0)==UB_OK&&sync_now()==6000);(*cases)++;
- /* R9: a request that names another playback is refused before any effect; one that names this one is
+ /* A request that names another playback is refused before any effect; one that names this one is
   * taken, and every answer is in the controller's ring once */
  list_files("/mnt/usb/sub/sub.srt",0,0);
  {struct ub_sub_req r;int32_t d0=sync_now();
@@ -386,7 +386,7 @@ static void probe_hook(const char *path){
 }
 static void readiness(unsigned *cases){
  uint64_t now;uint32_t sel,sel2;const struct ub_sub_receipt *rc;
- /* E2 -> E4: APPLIED only once the engine has read the file, then the disc memory learns it */
+ /* APPLIED only once the engine has read the file, then the disc memory learns it */
  setup();playback();list_files("/mnt/usb/sub/A.srt",0,0);fe.ready_at_start=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/A.srt")==UB_OK);sel=seqn;
  assert(bd.state.subtitle_state==UB_SUBTITLE_PENDING&&!receipt(sel)&&strstr(bd.state.message,"Preparing")&&!bd.explicit_selection&&!(bd.sm.all.set&UB_SUBMEM_SEL));
@@ -395,13 +395,13 @@ static void readiness(unsigned *cases){
  assert(rc&&rc->outcome==UB_BUS_O_APPLIED&&rc->detail==UB_SUBTITLE_NORMAL&&bd.state.subtitle_state==UB_SUBTITLE_NORMAL);
  assert(bd.explicit_selection&&bd.sm.all.kind==UB_SUB_KIND_CHOSEN&&!strcmp(bd.sm.all.file,"/mnt/usb/sub/A.srt")&&!strcmp(bd.sm.all.last_dir,"/mnt/usb/sub")&&
         (bd.sm.pend&UB_SUBMEM_SEL)&&!strcmp(bd.state.message,"Subtitle selected"));(*cases)++;
- /* E4 with no cue: read, but empty */
+ /* File with no cue: read, but empty */
  list_files("/mnt/usb/sub/A.srt","/mnt/usb/sub/B.srt",0);fe.ready_at_start=1;fe.cues=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);sel=seqn;ub_test_tick();rc=receipt(sel);
  assert(rc&&rc->outcome==UB_BUS_O_APPLIED&&rc->detail==UB_SUBTITLE_EMPTY&&bd.state.subtitle_state==UB_SUBTITLE_EMPTY&&strstr(bd.state.message,"No subtitles"));
  fe.cues=1;(*cases)++;
  session_close();
- /* E5.1: a transient failure: read once more (silently), then APPLIED */
+ /* A transient failure: read once more (silently), then APPLIED */
  setup();playback();commit_file("/mnt/usb/sub/A.srt",0,1);fe.ready_at_start=0;
  {int s0;assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);sel=seqn;s0=fe.starts;
   fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_FILE;ub_test_tick();
@@ -416,7 +416,7 @@ static void readiness(unsigned *cases){
   assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->detail==UB_SUBTITLE_WHY_UNREADABLE&&rc->value==1);}   /* B back */
  assert(bd.state.subtitle_state==UB_SUBTITLE_NORMAL&&!strcmp(bd.committed_path,"/mnt/usb/sub/B.srt"));(*cases)++;
  session_close();
- /* E5.2: a file that is not subtitles: one line, the previous file back with its D and the display as it is now */
+ /* A file that is not subtitles: one line, the previous file back with its D and the display as it is now */
  setup();playback();commit_file("/mnt/usb/sub/A.srt",1500,1);fe.ready_at_start=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK&&sync_now()==0);sel=seqn;
  fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_PARSE;fe.ready_at_start=1;{int s0=fe.starts;ub_test_tick();
@@ -426,7 +426,7 @@ static void readiness(unsigned *cases){
  assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->detail==UB_SUBTITLE_WHY_NOT_SUBTITLES&&rc->value==1);
  assert(strstr(bd.state.message,"Not a subtitle file")&&strstr(bd.state.message,"previous subtitle back"));
  assert(bd.state.subtitle_state==UB_SUBTITLE_NORMAL&&!strcmp(bd.committed_path,"/mnt/usb/sub/A.srt"));(*cases)++;
- /* E3 over a late completion (BLOCKER 1): Off while a file is read,
+ /* Off while a file is read,
   * from the menu (play_dat byte 5 saved Off) and from the player's own toggle; its READY
   * turns nothing on and saves nothing */
  fe.ready_at_start=0;assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK&&fe_shown()&&playdat_b5()==1);sel=seqn;
@@ -439,7 +439,7 @@ static void readiness(unsigned *cases){
  assert(!strcmp(fe.path,"/mnt/usb/sub/B.srt")&&!fe_shown());ub_test_tick();
  rc=receipt(sel);assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->value==1&&!fe_shown());
  popup(1);assert(fe_shown());(*cases)++;
- /* a synchronization save needs a file that was read (BLOCKER 2): no
+ /* a synchronization save needs a file that was read: no
   * live edit while one is read; the player's row edits D at once, and its save waits for the file: parked with the
   * candidate, recorded once the file was read */
  fe.ready_at_start=0;assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/A.srt")==UB_OK);sel=seqn;
@@ -451,7 +451,7 @@ static void readiness(unsigned *cases){
  {int32_t r[5]={4,0,0,0,3};assert(!ub_hook_set_attr(r));}ub_test_tick();ub_test_flush();ub_test_flush();   /* read now: saved */
  assert(sync_sent(3000,"/mnt/usb/sub/A.srt",0,0));
  list_files("/mnt/usb/sub/A.srt","/mnt/usb/sub/B.srt","/mnt/usb/sub/C.srt");(*cases)++;
- /* E2 over E2: a newer SELECT while one is read: the older PREEMPTED (its intent effect happened);
+ /* A newer SELECT while one is read: the older PREEMPTED (its intent effect happened);
   * the previous is still the
   * last file read (A), with the D it had when B was started over it (A's D edited after A
   * was read), not the overtaken one */
@@ -477,7 +477,7 @@ static void readiness(unsigned *cases){
  {int s0=fe.starts;ub_test_tick();assert(fe.starts==s0+1&&!strcmp(fe.path,"/mnt/usb/sub/A.srt"));   /* the committed file */
   ub_test_tick();rc=receipt(sel);assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->detail==UB_SUBTITLE_WHY_TIMEOUT&&rc->value==1);}
  (*cases)++;
- /* E5.3: the previous file does not come back either: the recovery state, no loop */
+ /* The previous file does not come back either: the recovery state, no loop */
  fe.ready_at_start=0;assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/A.srt")==UB_OK);sel=seqn;
  fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_PARSE;ub_test_tick();                       /* C is being read again */
  {int s0=fe.starts;fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_PARSE;ub_test_tick();
@@ -485,7 +485,7 @@ static void readiness(unsigned *cases){
   rc=receipt(sel);assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->value==0&&!strstr(bd.state.message,"previous subtitle back"));   /* nothing came back */
   ub_test_tick();assert(fe.starts==s0);}(*cases)++;
  session_close();
- /* E2 -> E5 START: the new engine does not start after the old one stopped: refused at
+ /* The new engine does not start after the old one stopped: refused at
   * once, the last file read back with its D */
  setup();playback();commit_file("/mnt/usb/sub/A.srt",700,1);
  fe.on_start=start_refuses_b;fe.ready_at_start=1;
@@ -496,21 +496,21 @@ static void readiness(unsigned *cases){
  assert(!strcmp(bd.committed_path,"/mnt/usb/sub/A.srt")&&bd.state.subtitle_state==UB_SUBTITLE_NORMAL);
  fe.on_start=0;fe.start_rc=0;(*cases)++;
  session_close();
- /* E1: Close while a file is read: its receipt ABORTED (R7), nothing comes back */
+ /* Close while a file is read: its receipt ABORTED, nothing comes back */
  setup();playback();commit_file("/mnt/usb/sub/A.srt",0,1);fe.ready_at_start=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);sel=seqn;
  assert(!ub_hook_close());rc=receipt(sel);assert(rc&&rc->outcome==UB_BUS_O_ABORTED);
  {int s0=fe.starts;ub_test_tick();assert(fe.starts==s0&&!eng_now()&&!bd.committed_path[0]);}
- ub_test_refresh(&st);assert(!st.active&&st.subtitle_state==UB_SUBTITLE_NORMAL);(*cases)++;   /* the panel sees no file (minor 7) */
+ ub_test_refresh(&st);assert(!st.active&&st.subtitle_state==UB_SUBTITLE_NORMAL);(*cases)++;   /* the panel sees no file */
  session_close();
- /* a probe without the gate comes back to another playback (MAJOR 3):
-  * Close while the retry's probe runs: the request ended ABORTED once (R7), nothing torn down or
+ /* a probe without the gate comes back to another playback:
+  * Close while the retry's probe runs: the request ended ABORTED once, nothing torn down or
   * written after; a new Open while it runs: the new playback's file stays */
  setup();playback();commit_file("/mnt/usb/sub/A.srt",0,1);fe.ready_at_start=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);sel=seqn;
  probe_action=1;fe.on_probe=probe_hook;fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_FILE;
  {uint32_t next=bd.state.receipt_next;ub_test_tick();rc=receipt(sel);
-  assert(probe_action==0&&rc&&rc->outcome==UB_BUS_O_ABORTED&&bd.state.receipt_next==next+1&&!eng_now()&&!bd.state.recover_engine&&loaded_v==1);}   /* stock clears it (F1) */
+  assert(probe_action==0&&rc&&rc->outcome==UB_BUS_O_ABORTED&&bd.state.receipt_next==next+1&&!eng_now()&&!bd.state.recover_engine&&loaded_v==1);}   /* stock clears it */
  fe.on_probe=0;session_close();
  setup();playback();commit_file("/mnt/usb/sub/A.srt",0,1);fe.ready_at_start=0;
  assert(request_raw(UB_SUB_SELECT,"/mnt/usb/sub/B.srt")==UB_OK);sel=seqn;
@@ -520,7 +520,7 @@ static void readiness(unsigned *cases){
  assert(!bd.state.recover_engine&&loaded_v==1);
  fe.on_probe=0;(*cases)++;
  session_close();
- /* #7, the controller's terminal classification: READY with nothing usable and the
+ /* the controller's terminal classification: READY with nothing usable and the
   * content unknown (PGS still indexing) is not terminal: the receipt waits; a usable set commits NORMAL; nothing
   * usable in a file whose content is known commits EMPTY with the content as its value (EMPTY, TRUNCATED); unknown
   * to the deadline is the timeout */
@@ -553,7 +553,7 @@ static void readiness(unsigned *cases){
  assert(rc&&rc->outcome==UB_BUS_O_REFUSED&&rc->detail==UB_SUBTITLE_WHY_TIMEOUT);
  ub_test_engine=&fake_engine;fe.cues=1;fe.content_set=0;(*cases)++;
  session_close();
- /* E7: the firmware's Open: Preparing until read; no previous file: off with one line */
+ /* the firmware's Open: Preparing until read; no previous file: off with one line */
  setup();fe.ready_at_start=0;
  assert(!hook_open("/mnt/usb/sub/sub.srt")&&bd.state.subtitle_state==UB_SUBTITLE_PENDING&&loaded_v==1);
  fe.failed=1;fe.fail_code=UB_ENGINE_FAIL_PARSE;ub_test_tick();
@@ -581,7 +581,7 @@ static void display_per_disc(unsigned *cases){
  ub_test_flush();assert(display_record()==0);
  /* the popup's External row (the viewer's, through 0x18544) On again: kept On */
  popup(1);assert(fe_shown());ub_test_flush();assert(display_record()==1);(*cases)++;
- /* B1 (as on the player): the firmware's own switches at STOP (Off) and PLAY (On) change
+ /* the firmware's own switches at STOP (Off) and PLAY (On) change
   * the engine's display, never the intent, and nothing is kept */
  assert(!ub_hook_set_display(1)&&!fe_shown()&&display_intent());
  {struct ub_sub_state s1;ub_test_refresh(&s1);assert(!s1.enabled&&s1.display_intent==1);}
@@ -635,9 +635,9 @@ static void encoding_per_file(unsigned *cases){
  ub_test_flush();ub_test_flush();assert(!enc_sent(&c));(*cases)++;
  /* a newer choice overtakes the one still being read: STALE */
  assert(enc_request(k1,UB_ST_ENC_CP1252,0,&id)==UB_OK&&enc_request(k1,UB_ST_ENC_CP1250,0,&id2)==UB_OK);
- assert((r=receipt(id))&&r->outcome==UB_BUS_O_STALE&&!receipt(id2)&&fe.enc_cancelled==fe.enc_ticket-1);   /* the older one cancelled before the newer was asked (M8) */
+ assert((r=receipt(id))&&r->outcome==UB_BUS_O_STALE&&!receipt(id2)&&fe.enc_cancelled==fe.enc_ticket-1);   /* the older one cancelled before the newer was asked */
  fe.enc_outcome=1;ub_test_tick();assert((r=receipt(id2))&&r->outcome==UB_BUS_O_APPLIED);(*cases)++;
- /* the question's "Not now": answered at once (DONE: nothing read again, kept as auto; 9.1); a file's newer choice not
+ /* the question's "Not now": answered at once (DONE: nothing read again, kept as auto); a file's newer choice not
   * staged yet replaces its older one (latest value) */
  assert(enc_request(k1,0,UB_ENC_SET_ASKED,&id)==UB_OK&&!bd.enc_q.txn.id);assert((r=receipt(id))&&r->outcome==UB_BUS_O_APPLIED);
  ub_test_flush();ub_test_flush();assert(enc_sent(&c)&&c.enc==0&&c.flags==UB_ENC_SET_ASKED&&!memcmp(c.key,k1,32));(*cases)++;
@@ -673,7 +673,7 @@ static void encoding_per_file(unsigned *cases){
   assert((r=receipt(id))&&r->outcome==UB_BUS_O_APPLIED);
   ub_test_flush();ub_test_flush();assert(enc_sent(&c)&&c.enc==UB_ST_ENC_CP1250);}
  (*cases)++;
- /* the playback ends before the file was read: ABORTED (R7) */
+ /* the playback ends before the file was read: ABORTED */
  assert(enc_request(k1,UB_ST_ENC_CP1253,0,&id)==UB_OK);session_close();ub_test_tick();
  assert((r=receipt(id))&&r->outcome==UB_BUS_O_ABORTED);(*cases)++;
  /* invalid: an encoding no build knows, unknown flags, bytes past the flags */
@@ -683,7 +683,7 @@ static void encoding_per_file(unsigned *cases){
  (*cases)++;
  session_close();
 }
-/* LT25 with the split units: one ub_test_reset returns every unit to its initial
+/* One ub_test_reset returns every unit to its initial
  * state: the lifecycle's, the hooks', the clock's (and its published snapshot), the listings', the controller's */
 static void reset_every_unit(unsigned *cases){
  struct ub_clock_snap c={0};
@@ -708,10 +708,10 @@ static void reset_every_unit(unsigned *cases){
 static void viewer_before_end(unsigned *cases){
  setup();playback();prod_mark();
  ub_test_ctl_lock();atomic_write(&bd.preferred_enabled,0);atomic_write(&bd.display_known,1);{struct ctl_scope s;ctl_scope_here(&s);fact_display(&s,0);}ub_test_ctl_unlock();
- session_close();   /* E1's wake runs the pass inline: K5 and the ending */
+ session_close();   /* the close wakes the controller, which sends the change before reporting the end */
  assert(display_record()==0);(*cases)++;
 }
-/* C.16: the controller decodes the STATUS it renders with dispsrv's reader; a body that reader refuses is counted (and
+/* the controller decodes the STATUS it renders with dispsrv's reader; a body that reader refuses is counted (and
  * logged once), so a writer/reader drift fails here and in every e2e instead of silently on a player */
 static void status_selfcheck(unsigned *cases){
  uint8_t b[UB_SUB_STATUS_BYTES];uint32_t rev=0,bad;uint8_t keep;
@@ -746,6 +746,6 @@ int main(void){
  {const char *names[]={"play","lock","hint","selection","commit","saved","display"};char p[200];
   for(unsigned i=0;i<7;i++){snprintf(p,sizeof p,"%s/%s",dir,names[i]);unlink(p);}}
  assert(!rmdir(dir));
- printf("subtitle_model_test passed: %u cases; D and the player's row with and without the window, the live edit of D, D following the source, the Folders view, the hooks with and without an engine, the Open's file, the one silent retry, interleavings and receipts, the readiness receipt (APPLIED when read, empty, one silent retry, the previous file back with its D, Off over a late READY, a newer SELECT, a refused check, the deadline, no loop, Close, the firmware Open, the display intent and play_dat byte 5, saves only for a read file, a probe meeting another playback, PGS never empty), the disc keeps only the viewer choices (SELECT, RED, the popup; never the firmware STOP / PLAY switches), the encoding per file (another file's key STALE, APPLIED once read, REFUSED with the file as it was, overtaken, Not now without a re-read, commits one at a time to the helper, the file gone, invalid requests), a viewer's On/Off just before the ending\n",cases);
+ printf("subtitle_model_test passed: %u cases; D and the player's row with and without the window, the live edit of D, D following the source, the Folders view, the hooks with and without an engine, the Open's file, the one silent retry, interleavings and receipts, the readiness receipt (APPLIED when read, empty, one silent retry, the previous file back with its D, Off over a late READY, a newer SELECT, a refused check, the deadline, no loop, Close, the firmware Open, the display intent and play_dat byte 5, saves only for a read file, a probe meeting another playback, PGS waits for content classification), the disc keeps only the viewer choices (SELECT, RED, the popup; never the firmware STOP / PLAY switches), the encoding per file (another file's key STALE, APPLIED once read, REFUSED with the file as it was, overtaken, Not now without a re-read, commits one at a time to the helper, the file gone, invalid requests), a viewer's On/Off just before the ending\n",cases);
  return 0;
 }

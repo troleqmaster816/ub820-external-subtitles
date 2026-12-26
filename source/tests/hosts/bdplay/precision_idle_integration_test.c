@@ -61,8 +61,8 @@ int main(void){
  ub_test_bind(&a);ub_test_reset();
  ub_clock_precision(1);   /* the start-up hint allowed the lane (precision=1) */
  assert(!pthread_create(&worker_thread,0,ub_clock_main,0));wait_more(&iterations,0);assert_quiet();assert(!count(&shared->calls));
- /* PGS shows a .sup: the display is the controller's intent for its binding (the PGS worker's flag before
-  * the one presenter). The firmware's Set_DisplayMode (OPTIONS) turning it on must wake the precision worker
+ /* PGS shows a .sup: the display is the controller's intent for its binding.
+  * The firmware's Set_DisplayMode (OPTIONS) turning it on must wake the precision worker
   * itself, with no Draw in between: while paused no Draw comes
   * at all */
  ub_test_ctl_lock();ub_test_playback();ck.precision_native_seen=1;assert(!ub_payload_now_ms(&ck.precision_native_ms));bd.eng=&ub_engine_pgs;ub_test_ctl_unlock();

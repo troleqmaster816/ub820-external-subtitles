@@ -1,9 +1,9 @@
-/* PGS mode through the real controller (backend.c + pgs_mode.h) and the one presenter (present.c, linked;
- * its DAVEX runtime in backend.c): listing, selection from an SRT (the test engine in TEXT's place) and
+/* PGS mode through the real controller (controller.c + pgs_mode.h) and the one presenter (present.c, linked;
+ * its DAVEX runtime in host_rt.c): listing, selection from an SRT (the test engine in TEXT's place) and
  * back, the schedule (playback, seeks, palette-only updates, sync, display, text level), the screen buffer
  * against an independent decode, scaling of a 720p canvas, the hooks the firmware calls (Open, Draw, Close,
  * Set_Attr, Set_DisplayMode), an unusable UFS_Seek, a non-PGS .sup and the memory released at Close; the
- * PGS timing on a simulated player; PR18b (the one presenter with the PGS source against stage 1 frozen)
+ * PGS timing on a simulated player; PR18b (the presenter and PGS source against the fixed reference, called stage 1 below)
  * and PR16 (the PGS frame slots). The decode thread and the presenter run inline (UB_PGS_NO_THREAD, the
  * presenter stepped by the test and by the hooks' wait); UFS, X11, Xdx and UCDD are fakes. */
 #define _GNU_SOURCE
@@ -17,13 +17,13 @@ static char play_path[160], lock_path[160], log_path[160];   /* log_path: the fr
 #include "tests/hosts/bdplay/picker_world.h"
 #include "tests/platform/log/log_demux.h"   /* the one RAM log's channels read back */
 #define SR_PGS_LOG log_path
-#include "pgs_stage1_ref.h"   /* stage 1 as before the one presenter (PR18b compares the one presenter against it) */
-/* G1: the old screen owners and everything that arbitrated between them are gone from
- * the payload's unit (backend.c with pgs_mode.h, text_mode.h and the DAVEX runtime): each name below
- * collides with a leftover definition and the build fails. Xlib, Xdx and UCDD outside
- * hosts/bdplay/present/ are refused by boundaries.py (its x11 rule; no bdplay entry is left in the
+#include "pgs_stage1_ref.h"   /* PR18b compares the presenter against this reference */
+/* G1: the presenter must remain the only screen owner. The test includes the engines and the
+ * DAVEX runtime together through bdplay_units.h. Each name below makes the build fail if
+ * another screen owner defines it. Xlib, Xdx and UCDD outside
+ * features/subtitles/present/ are refused by boundaries.py (its x11 rule; no bdplay entry is left in the
  * ratchet), and every thread by its owner entries. */
-#if __has_include("hosts/bdplay/present/davex_present.h")
+#if __has_include("features/subtitles/present/davex_present.h")
 #error "G1: davex_present.h (TEXT's DAVEX screen owner) is back"
 #endif
 enum ub_g1_gone {
@@ -181,7 +181,7 @@ static double sim_vs_period, sim_vs_phase;
 static uint64_t sim_proc_ms = 13, sim_proc_jitter = 6, sim_spike_ms, sim_spike_every;
 static uint32_t sim_proc_seed = 1, sim_syncs;
 /* a burst: syncs sim_burst_from + 1 .. sim_burst_from + sim_burst_n (counted
- * in sim_syncs) take sim_burst_ms longer (a 60 Hz soak: runs of
+ * in sim_syncs) take sim_burst_ms longer (at 60 Hz, runs of
  * 70-98 ms completions among 29-38 ms ones) */
 static uint32_t sim_burst_from, sim_burst_n;
 static uint64_t sim_burst_ms;
@@ -280,8 +280,8 @@ static void w_clock(uint64_t ticks, uint64_t stamp, int precise) { if (on_ref) s
 static void w_coarse(uint64_t ticks, uint64_t stamp) { if (on_ref) sr_pgs_clock(ticks, stamp, 0); else ub_pgs_clock_coarse(ticks, stamp); }   /* a Draw second */
 
 /* ------------------------------------------------- the presenter path: the one presenter, the PGS source */
-/* The one presenter on backend.c's DAVEX runtime over the fake X calls (ub_test_presenter), and the PGS
- * decode thread (ub_pgs_produce), stepped inline. The controller is backend.c (a SELECT, the hooks) in the
+/* The one presenter on the DAVEX runtime from host_rt.c over the fake X calls (ub_test_presenter), and the PGS
+ * decode thread (ub_pgs_produce), stepped inline. The controller is controller.c (a SELECT, the hooks) in the
  * cases through the controller, or the test (pp_ctl) in the engine-level cases (PR18b, PR16): there a PGS
  * session is bound with a new bind_id per session, the display intent is the test's (pp_display) and the
  * playback ends when PGS stops. Two threads at one instant: each runs again while the other woke it (a wish
@@ -476,7 +476,7 @@ static struct ub_vs_lead *pgs_lead(void) {
  ub_vs_lead_follow(&pres_drt.k[UB_SRC_PGS].lead, &v);
  return &pres_drt.k[UB_SRC_PGS].lead;
 }
-/* Stage 1's own lead on the one grid, as its worker kept it (fixed; the presenter's lead of
+/* Reference lead on the shared grid (fixed here, while the presenter's lead of
  * kind PGS follows the same rules, davex_rt.h ub_drt_policy): the vsync-level cases below exercise
  * vsync_grid.h with it. */
 static struct ub_vs_lead ub_pgs_lead;
@@ -861,16 +861,16 @@ static void vsync_prior_test(void) {
 /* A precise clock that repeats its value within one output frame is still
  * playing; one that stands still longer is not; a paused one stops at once. */
 /* The arrival clock of clock_hold_test: each sample arrives at its stamp.
- * With the host's monotonic clock the test depended on uptime: a fresh WSL
- * VM about 50 s old put "now" among the stamps (50000-50230 ms) and the
- * samples counted as late (the core's flake under load). */
+ * Keep the arrival time independent of host uptime. At about 50 s of
+ * uptime the host clock can fall inside the test interval of 50000-50230 ms
+ * and make simulated samples appear late. */
 static uint64_t hold_now;
 static uint64_t hold_clock(void) { return hold_now; }
 static void hold_sample(uint64_t ticks, uint64_t stamp, int precise) { hold_now = stamp; ub_pgs_clock(ticks, stamp, precise); }
 static void clock_hold_test(void) {
  int playing;
  uint64_t est;
- ub_pgs_now_hook = hold_clock;                 /* not the host's uptime (the flake): every sample read at its stamp */
+ ub_pgs_now_hook = hold_clock;                 /* read every sample at its stamp */
  pthread_mutex_lock(&ub_pgs_ctl.lock); ub_pgs_ctl.clock_valid = 0; ub_pgs_ctl.clock_playing = 0; pthread_mutex_unlock(&ub_pgs_ctl.lock);
  hold_sample(1000 * 45u, 50000, 1);
  hold_sample(1020 * 45u, 50020, 1);
@@ -1022,32 +1022,32 @@ static void timing_vsync_test(void) {
  }
  sim_spike_ms = 0; sim_spike_every = 0;
  CHECK(ub_hook_close() == 0); run_worker();
- /* A player log at 24p: the native time steps once per output frame and
-  * samples come every ~20-27 ms, so every other one repeats the last value.
-  * An earlier worker took that for a stall: it lost its planned wake until the
-  * next step and every set went out ~35 ms before due whatever its plan
-  * (sent on plan 4/9, late ones +7..+16 ms), and the due time itself was
-  * up to a sample interval late. Now every set is sent on plan and lands on
-  * the aimed vsync, its due time within a few ms of the true one; the same
-  * at 60 Hz output (16.7 ms steps). */
+ /* Model Helper's clock at 24p. The native time advances once per output
+  * frame, but samples arrive every 20-27 ms. Two consecutive samples can
+  * therefore carry the same time. Treating a repeated sample as a stall
+  * would defer a planned wake until the next sample and shift the due
+  * time by as much as one sampling interval.
+  * Each set should be sent on plan and land on the target vsync, with
+  * its estimated due time within a few ms of the true time. Check this
+  * at 60 Hz too, where the clock steps every 16.7 ms. */
  quantised_clock(1000.0 / 23.976, 4.6, 2, 0, 0, "23.976 Hz");
  quantised_clock(1000.0 / 59.94, 7.9, 4, 0, 0, "59.94 Hz");
- /* On the player samples reach the worker tens of ms after their stamp; the media
-  * time was extrapolated at most 60 ms past it (not playing after 100 ms),
-  * so before a planned wake it stopped and the commit waited for the next
-  * sample. The stamp is the middle of a query of up to ~80 ms, and an
-  * estimate taken from the stamps ran ~15 ms ahead, every set aimed half a
-  * 24p frame from its due time. Queries of 0-80 ms here, read at their end
-  * (as the player suggests: commits started on samples 0-3 ms old landed within
-  * 23 ms of the vsync, not across the whole frame) and anywhere in them. */
+ /* With Helper, samples can arrive tens of ms after their stamp.
+  * A 60 ms extrapolation limit could stop the clock before a planned
+  * wake and delay the commit until the next sample. The stamp is the
+  * midpoint of a query lasting up to about 80 ms. Using the stamp alone
+  * can put the estimate about 15 ms ahead. Exercise both possible read
+  * patterns over 0-80 ms queries. Read at the end (consistent with
+  * commits on samples 0-3 ms old landing within 23 ms of the vsync)
+  * or at any point in the query. */
  quantised_clock(1000.0 / 23.976, 4.6, 2, 40, 1, "23.976 Hz");
  quantised_clock(1000.0 / 59.94, 7.9, 4, 40, 1, "59.94 Hz");
  quantised_clock(1000.0 / 23.976, 4.6, 2, 40, 0, "23.976 Hz");
  quantised_clock(1000.0 / 59.94, 7.9, 4, 40, 0, "59.94 Hz");
  /* A title start on the player: the first updates are not paced by the server
   * (the output switches mode), then they are. Their completions are
-  * dropped from the grid instead of holding the lock back (before: locked
-  * after 24 completions, 140 s): with or without the firmware's rate
+  * excluded from the fit so they cannot delay the initial lock.
+  * Check both with and without the firmware's rate
   * (which locks it from fewer completions), locked in the first probe run
   * when those syncs are slow enough to be kept (8 ms), every set on the
   * aimed vsync; when they return at once (2 ms, as on the player) they are
@@ -1067,7 +1067,7 @@ static void timing_vsync_test(void) {
  * is fed through the learner in order, as the player saw it, with the
  * probe completions of a "vsync probes: N grid ... no grid found" line put
  * back as off-grid ones (12 not paced, ~2 ms each, in one log). The grid must
- * lock within 8 commits (before: 24 completions, ~140 s), and within 6 with
+ * lock within 8 commits, and within 6 with
  * the firmware rate the player reports at that output (FrameRate 3 at 24p,
  * 2 at 60 Hz). For logs where most sets were vsync-aimed (the earlier plan, one
  * frame ahead), the lead learnt from the sets sent on that plan (once it
@@ -1130,7 +1130,7 @@ static int replay_log(const char *path, int moc, struct replay *r) {
  }
  return 0;
 }
-/* Stage 1 before and after the grid extraction: the
+/* Compare two grid implementations. The
  * fixed estimator and lead of vsync_stage1_ref.h and the module
  * (vsync_grid.h) with stage 1's own lead (ub_pgs_lead) get the same events,
  * and after every one the grid state, the lead and every plan must be
@@ -1341,7 +1341,7 @@ static void grid_rate_change_test(void) {
  obs_set_rate(0);
  sim_on = 0; ub_pgs_now_hook = 0;
 }
-/* #7: the file's content, at the engine and through the controller's receipt. The
+/* The file's content, at the engine and through the controller's receipt. The
  * engine: 0 B EMPTY at once; complete COMPLETE; a valid set then a cut TRUNCATED with that set usable and no line
  * now; a cut inside the first PCS TRUNCATED with nothing usable; a clear-only file EMPTY; a read error after a
  * usable set TRUNCATED (what was read plays). The controller: commits only when something is usable or the content
@@ -1565,14 +1565,14 @@ static void recovery_test(void) {
  ub_vsg_reset();
  sim_on = 0; ub_pgs_now_hook = 0; ub_pgs_sleep_hook = 0;
 }
-/* Stage 1 fixed (pgs_stage1_ref.h) against today's worker: both play the same scenario on the
+/* Fixed reference (pgs_stage1_ref.h) against the presenter: both play the same scenario on the
  * same fake platform and the same simulated player (its clock samples, the vsync server with its unpaced
  * and stalled syncs, the observer's FrameRate). The scenarios are those of the timing cases above, plus
  * display Off/On, a new D (also one landing while a frame is composed), a text level, a restart in the
  * middle of a title and a scaled 720p canvas. Each runs once on each worker from the same start; the
  * commits (set, PTS, due, flush, done, aimed vsync, planned send), every X11/Xdx/UCDD call with its
  * simulated time and arguments, and the buffer and mapping after every step must be identical. The
- * cutover's scheduler comparison compares against the same reference. */
+ * scheduler comparison uses the same reference. */
 static const struct sr_pgs_platform sr_fake_platform = {
  f_init, f_open, f_read, f_seek, f_close, x_open, x_root, x_create, x_layer, x_buffer, x_update,
  x_map, x_unmap, x_destroy, x_sync, x_close, x_handler, ucdd_map, ucdd_info, ucdd_unmap, buffer_at, x_flush, moc_get, ub_obs_read, ub_clock_read
@@ -1609,7 +1609,7 @@ enum {EQ_END, EQ_PLAY, EQ_PAUSE, EQ_DISPLAY, EQ_SYNC, EQ_SYNC_IN_COMPOSE, EQ_LEV
  *                 1's, plus 2 ms for the integer steps (>> 2 per sample, < 1/4 ms over the series; >> 4
  *                 to ms, < 1 ms). done moves with flush (the same XSync after it: equal on a
  *                 fixed-latency server, at most one vsync period apart on a paced one). In the X trace
- *                 it frees only that commit's calls, the same calls shifted by the same delta. Today:
+ *                 it frees only that commit's calls, the same calls shifted by the same delta. In this fixture,
  *                 W = 94 ms, bound 26 ms, the largest move 23 ms (a 500 ms one fails).
  * The X trace of every scenario is checked: the two traces to the stop are aligned on their longest
  * common run of equal calls (the same call at the same simulated time with the same arguments), and
@@ -1694,7 +1694,7 @@ static const struct eq_scen eq_scens[] = {
    EQ_DO(EQ_RESTART, 0), EQ_P(0, 3500)}, 0, EQ_A_HIDE | EQ_A_RETRY | EQ_A_SWITCH},
  {"720p canvas scaled to the screen, 59.94 Hz", "/mnt/usb/sub/MOVIE720.SUP", 59.94, 3.1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   {EQ_P(0, 4000), EQ_P(1000, 4000)}, 0, 0},
- /* the cutover's scheduler comparison (PR18b) adds these */
+ /* the scheduler comparison (PR18b) adds these */
  {"23.976 Hz, native clock in frame steps, queries 0-80 ms read at their end, 3 plays", EQ_SUP, 23.976, 4.6, 0, 1000.0 / 23.976, 40, 1, 0, 0, 0, 0, 0,
   {EQ_P(0, 11000), EQ_P(0, 11000), EQ_P(0, 11000)}, 0, 0},
  {"seek catch-up 25 ms before a set and 10 ms before the first, 23.976 Hz", EQ_SUP, 23.976, 6.1, 0, 0, 0, 0, 0, 0, 3, 0, 0,
@@ -1745,7 +1745,7 @@ static uint64_t eq_screen_hash(uint64_t h) {
  return h;
 }
 /* One scenario on one path: EQ_REF (stage 1's reference) or EQ_PRES (the
- * one presenter with the PGS source and its decode thread: the cutover's arrangement, PR18b). */
+ * one presenter with the PGS source and its decode thread: PR18b). */
 enum {EQ_REF = 1, EQ_PRES = 2};
 static void eq_run(const struct eq_scen *sc, int mode, struct eq_run *out) {
  unsigned i, n, seen = 0;
@@ -1946,7 +1946,7 @@ static unsigned eq_x_explain(const struct eq_scen *sc, const struct eq_run *p, c
  }
  return nh;
 }
-/* PR18b: the cutover's scheduler comparison. Every scenario above runs on the one
+/* PR18b compares the schedulers. Every scenario above runs on the one
  * presenter with the PGS source and its decode thread (EQ_PRES) and on stage 1 frozen (EQ_REF), from the
  * same start on the same fake platform and simulated player: late decode, seek catch-up (a seek just before
  * a set: stage 1 chooses by the media time its commit will land at), Off and On, a palette-only and an empty
@@ -2025,8 +2025,8 @@ static void pr18b_equivalence(void) {
         allowed, hunks, matched);
 }
 /* PR16: the PGS frame slots. Gated, deterministic schedules on the simulated player
- * (the decode thread and the presenter stepped inline, the test the cutover's controller):
- *   - the 2-slot class the contract closed: the decode thread finishes a BUSY slot of session k just before
+ * (the decode thread and the presenter stepped inline, the test acting as controller):
+ *   - retirement with two slots: the decode thread finishes a BUSY slot of session k just before
  *     (inside its publication) and just after k is retired, on a switch (a restart in place, a new
  *     binding) and on an END (back to P_IDLE). A slot of a retired session never becomes READY after the
  *     retirement (the publication is checked under the engine's lock), the presenter's release() frees
@@ -2167,7 +2167,7 @@ static void pr16_threads(void) {
    * hang), so "shown" never rests on the presenter beating a 20-60 ms window on a loaded host */
   while (real_ms() < until || (!cycle && !pres_health().commits && real_ms() < t0 + 5000)) {
    ub_pgs_clock((media0 + (real_ms() - t0)) * 45u, real_ms(), 1);
-   ub_pres_wake();                               /* as the host will on every PGS sample until 5c */
+   ub_pres_wake();                               /* as the host does for every PGS sample */
    usleep(4000);
   }
   shown += pres_health().commits > 0;
@@ -2312,7 +2312,7 @@ static void observer_test(void) {
  * set 2 as the set after the one now (no wake owed) and composes it; between its composition and its
  * publication (ub_pgs_publish_hook, after a slow compose) the presenter's planned wake comes, promotes set
  * 2 to the set of now and finds it not READY: it waits for the publication. No clock sample comes after
- * that (until 5c every sample also wakes the presenter, which hid this): the publication itself must wake
+ * that. A sample would also wake the presenter and mask a missing wake. Publication itself must wake
  * the presenter, which then lands set 2 on its plan, not after its 1000 ms poll. */
 static int s7_block = 1, s7_rc = -1;
 static uint64_t s7_at;
@@ -2362,12 +2362,12 @@ static void sol7_publication_test(void) {
 /* A clear that came due while the subtitles were
  * hidden is applied before the first frame after they are shown again, for every way back (the viewer's
  * On, the firmware's On after a STOP).
- * With Helper the clock thread asks the clock lane only while subtitles are shown (backend.c subtitle_live,
+ * With Helper the clock thread asks the clock lane only while subtitles are shown (controller.c subtitle_live,
  * ub_clock_main's `active`); while hidden PGS's estimator gets only the stock Draw hook's whole second
- * (clock_draw), not playing, so it is not extrapolated. A player log (fw 1.82, PGS log lines
- * 148-153): set 126 (pts 335.997 s) and its clear 127 (337.040 s) both came while hidden; On 691 ms after
- * 127 was due, before Draw's second 338: the presenter caught up by 337.000 s, sent 126 for one vsync and
- * then 127 once the lane's first sample came (98 ms later).
+ * (clock_draw), not playing, so it is not extrapolated. With Helper on 1.82, set 126 (335.997 s)
+ * and its clear 127 (337.040 s) fell in a hidden interval. At On, 691 ms after the clear but before
+ * Draw's second 338, the coarse position of 337.000 s would still select set 126 for one vsync.
+ * A fresh sample arrived 98 ms later. Wait for that sample before deciding what to show.
  * The replay: a .sup with set 0 at 1.2 s and its clear at 3.3 s (fractions of a second, as on the disc),
  * set 2 at 6.5 s, its clear at 8.7 s; the lane follows the display intent (subtitle_live): it answers 40 ms
  * after it comes back, then every 20 ms; while hidden only Draw's whole second, 5 ms after it begins (none
@@ -2502,9 +2502,9 @@ int main(void) {
  ub_test_bind(&a); ub_test_reset();
  fe_use(); fe.on_start = srt_start_check;
  ub_pgs_pf = &fake_platform;
- pres_presenter(0);                            /* the one presenter on the fake X calls; backend.c is its controller */
+ pres_presenter(0);                            /* the one presenter on the fake X calls; controller.c handles requests */
 
- /* The firmware's own Open: an SRT engine, as today. */
+ /* The firmware's own Open: an SRT engine. */
  CHECK(!ub_hook_open("/mnt/usb/sub/sub.srt") && fe.starts == 1 && fe.want); loaded_value = 1; cases++;
  /* The listing shows .sup next to .srt, nothing else. */
  CHECK(req(UB_SUB_Q_LIST, "/mnt/usb/sub", &st) == UB_OK);
@@ -2520,7 +2520,7 @@ int main(void) {
  CHECK(fe.stops == 1 && !fe.want && loaded_value == 1 && pgs_on());
  CHECK(st.active == 1 && st.enabled == 1 && !strcmp(st.current, "/mnt/usb/sub/movie.sup") && playdat_byte(5) == 1);
  CHECK(ufs_inits >= 1); cases++;
- /* Before the first set nothing is shown and no window exists yet. */
+ /* Before the first set the window is open but unmapped. */
  at(500);
  CHECK(ub_pgs_sess.index_done && ub_pgs_sess.n == 6 && x_open_calls == 1 && !mapped); cases++;   /* window ready at start */
  /* 1.5 s: set 0 on screen, mapped, exactly the reference. */
@@ -2580,14 +2580,14 @@ int main(void) {
  /* -5 min: 308.5 s plays as 8.5 s; then 5 s, a subtitle time before 0: cleared (it was C) */
  ub_pgs_set_sync_ms(-300000); at(308500); CHECK(screen_is(&sup1080, 765000, 255, 1)); at(5000); CHECK(screen_blank()); cases++;
  ub_pgs_set_sync_ms(400000); CHECK(ub_pgs_ctl.sync_ms == 300000);            /* +5 min at most */
- bd.sync_window = 1;   /* with the window the row is not D's (backend.c) */
+ bd.sync_window = 1;   /* with the window the row does not control D (controller.c) */
  { int32_t s4[5] = {4, 0, 0, 0, 2}; CHECK(ub_hook_set_attr(s4) == 0 && ub_pgs_ctl.sync_ms == 300000); }   /* owned: seconds are not D */
  bd.sync_window = 0;
  /* a new D chooses the set without the early-show tolerance: C at 8.0 s, then D -100 ms:
   * 7.9 s is B's palette set, not C kept as "sent early" */
  ub_pgs_set_sync_ms(0); at(8000); CHECK(screen_is(&sup1080, 720000, 255, 1));
  ub_pgs_set_sync_ms(-100); at(8000); CHECK(screen_is(&sup1080, 711000, 255, 1)); cases++;
- /* line now (sub_sync.h, PROPOSAL-HISTORIA 2.7): pictures only (A 1 s, B 5 s, C 8 s; not the
+ /* line now (sub_sync.h): pictures only (A 1 s, B 5 s, C 8 s; not the
   * clears at 3 and 10 s nor the palette set at 6 s), the D on the 10 ms grid */
  {
   struct ub_line_ans a;
@@ -2651,7 +2651,7 @@ int main(void) {
   CHECK(screen_blank());
  }
  cases++;
- /* item #2, the controller's line now (UB_SUB_EDIT_LINE) inside a synchronization edit: the
+ /* The controller's line now (UB_SUB_EDIT_LINE) inside a synchronization edit: the
   * answer is applied as D; a repeated RED goes to the line before the one the last RED applied
   * (the anchor, valid for the D that RED set) */
  {
@@ -2713,13 +2713,13 @@ int main(void) {
  CHECK(req(UB_SUB_RELOAD, 0, &st) == UB_OK && pgs_on()); at(1500); CHECK(screen_is(&sup1080, 135000, 255, 1)); cases++;
  /* 720p canvas: scaled to the full screen. */
  CHECK(req(UB_SUB_SELECT, "/mnt/usb/sub/MOVIE720.SUP", &st) == UB_OK);
- /* line now is offered only once the index is ready (minor 7) */
+ /* line now is offered only once the index is ready */
  CHECK(!lines_ready() && !(st.sync_caps & UB_STATUS_SYNC_LINES));
  { struct ub_sub_req l; memset(&l, 0, sizeof l); l.seq = 880; l.op = UB_SUB_EDIT_LINE; l.live.value = 1;
    ub_test_ctl_lock(); bd.brightness.param = UB_LIVE_SYNC; bd.brightness.phase = UB_SUB_PHASE_PREVIEW; CHECK(post_line(&l) == UB_NO_ENGINE);   /* the cue index is the admission's (post_line) */
    bd.brightness.phase = UB_SUB_PHASE_NONE; bd.brightness.param = UB_LIVE_BRIGHTNESS; ub_test_ctl_unlock(); }
  run_worker(); CHECK(x_close_calls == 0 && screen_blank()); at(2500); CHECK(screen_is(&sup720, 225000, 255, 1));
- /* a session failed for good (TEXT/PGS ub_engine_now.failed), the owner's rule: the
+ /* a session failed for good (TEXT/PGS ub_engine_now.failed), the controller's policy: the
   * same file reopened silently once, D and the display kept; the retry's own failure ends in
   * the recovery state (kept over a LIST), never a second retry; choosing the file again ends it (none while
   * playback ends: subtitle_model_test, lifecycle_test LT13) */
@@ -2812,7 +2812,7 @@ int main(void) {
   * switches the display from its play-state change 0x15c8c: Off when it enters state 4 or 6 (0x15d84 ->
   * the wrapper 0x14370(0) -> Set_DisplayMode(1)), On when it enters state 7 (0x15dce -> 0x14370(b5) ->
   * Set_DisplayMode(0)), both only while play_dat b5 and loaded 0x434e8 are set; neither Close nor SessionEnd
-  * runs. The P1 run's hooks at STOP (console): On, then Off twice, the media time back to the start, the
+  * runs. The STOP sequence tested with Helper: On, then Off twice, the media time back to the start, the
   * player stopped; the film again later (same process, no Open): On. The binding, the engine and the
   * viewer's intent stay; the firmware's On brings the subtitles back when the intent is On, and not when the
   * viewer chose Off (the OPTIONS toggle 0x18544, its Set_DisplayMode inside ub_hook_srt_toggle). */
@@ -2903,7 +2903,7 @@ int main(void) {
  content_test();
  pr18b_equivalence();
  pr16_slots();
- pres_presenter(0);                            /* backend.c the controller again, for the cases below */
+ pres_presenter(0);                            /* use the real controller again for the cases below */
  device_log_replay();
  cases++;
  /* Line now on a PGS index that goes back in PTS (5 s, then 3 s, then 8 s): which picture

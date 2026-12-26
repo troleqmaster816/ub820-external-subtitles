@@ -1,0 +1,16 @@
+{"mutants":[
+ {"name": "ignore_crc", "job": "dark_test", "cases": ["palette"], "what": "ignore crc", "edits": [{"file": "platform/ui/skins.c", "old": "png_crc(tag, size + 4) != png_word(b + size)", "new": "0"}]},
+ {"name": "lose_tile_endpoint", "job": "dark_test", "cases": ["palette"], "what": "lose tile endpoint", "edits": [{"file": "platform/ui/skins.c", "old": "+ (l == 0x96)", "new": ""}]},
+ {"name": "wrong_tab_factor", "job": "dark_test", "cases": ["palette"], "what": "wrong tab factor", "edits": [{"file": "platform/ui/skins.c", "old": "* 84 / 100", "new": "* 85 / 100"}]},
+ {"name": "miss_disabled_copy", "job": "dark_test", "cases": ["slots"], "what": "miss disabled copy", "edits": [{"file": "platform/ui/skins.c", "old": "s[7] = s[11] =", "new": "s[7] ="}]},
+ {"name": "wrong_stock_focus", "job": "dark_test", "cases": ["slots"], "what": "wrong stock focus", "edits": [{"file": "platform/ui/skins.c", "old": "s[4] = next.stock[1];", "new": "s[4] = next.stock[0];"}]},
+ {"name": "ignore_render_error", "job": "dark_test", "cases": ["refused"], "what": "ignore render error", "edits": [{"file": "platform/ui/skins.c", "old": "surface && GLL_Image_RenderTo(image, surface, 0)", "new": "surface && GLL_Image_RenderTo(image, surface, 0) && 0"}]},
+ {"name": "skip_description_check", "job": "dark_test", "cases": ["refused"], "what": "skip description check", "edits": [{"file": "platform/ui/skins.c", "old": "desc[2] == 60 && ", "new": ""}]},
+ {"name": "leak_on_partial", "job": "dark_test", "cases": ["refused"], "what": "leak on partial", "edits": [{"file": "platform/ui/skins.c", "old": "if (empty) for", "new": "if (0) for"}]},
+ {"name": "miss_column_tile", "job": "dark_test", "cases": ["tiles"], "what": "miss column tile", "edits": [{"file": "platform/ui/skins.c", "old": "unsigned i = 2;", "new": "unsigned i = 4;"}]},
+ {"name": "apply_stale_option", "job": "dark_test", "cases": ["unavailable"], "what": "apply stale option", "edits": [{"file": "hosts/dispsrv/dark.c", "old": " || r.stale", "new": ""}]},
+ {"name": "apply_unpinned_option", "job": "dark_test", "cases": ["unavailable"], "what": "apply unpinned option", "edits": [{"file": "hosts/dispsrv/dark.c", "old": " || !r.avail", "new": ""}]},
+ {"name": "light_tile_reset", "job": "dark_test", "cases": ["tiles"], "what": "light tile reset", "edits": [{"file": "hosts/dispsrv/dark.c", "old": "dk.sheet.dark && id <", "new": "id <"}]},
+ {"name": "wrong_tile_id", "job": "dark_test", "cases": ["tiles"], "what": "wrong tile id", "edits": [{"file": "hosts/dispsrv/options_page.c", "old": "dark_tile(rows[k].id)", "new": "dark_tile(k)"}]},
+ {"name": "empty_sheet_read", "job": "theme_test", "cases": ["unreadable"], "what": "empty sheet read", "edits": [{"file": "platform/ui/theme.c", "old": "!n || n == sizeof rc || got < 0", "new": "n == sizeof rc"}]}
+]}

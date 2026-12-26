@@ -1,5 +1,5 @@
 /* SYS_BDPLAY_HINT's wire (features/subtitles/model/bdplay_wire.h): the 6-byte request and
- * the 592-byte answer against golden bytes written from the contract's offsets, the round trip at every
+ * the 592-byte answer against golden bytes written at fixed wire offsets, the round trip at every
  * alignment, and the refusals (short, version, reserved bits, the disc id's digits, unterminated or unpadded
  * paths, ranges, flags without their field). Run by tests/run_tests.py: host unit bdplay_wire_check (sanitizers),
  * static for ARM under qemu (job system_headers). */
@@ -11,7 +11,7 @@ static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
 static void put32(uint8_t *b, unsigned o, uint32_t v) { b[o] = (uint8_t)v; b[o + 1] = (uint8_t)(v >> 8); b[o + 2] = (uint8_t)(v >> 16); b[o + 3] = (uint8_t)(v >> 24); }
-/* the contract's layout, written by hand: known bit0|bit1, START_DIR|AUTOLOAD|MEMORY, id, D -5250, On, code 0,
+/* the wire layout, written by hand: known bit0|bit1, START_DIR|AUTOLOAD|MEMORY, id, D -5250, On, code 0,
  * sync -5, position -8, size 2, precision 1, life_gen 0x01020304, brightness 0, reserved 0, two paths */
 static const char ID[] = "0123456789abcdef0123456789abcdef";
 static void golden(uint8_t g[UB_BDPLAY_HINT_BYTES]) {
@@ -93,7 +93,7 @@ static void answer(void) {
  /* the disc id's one grammar */
  CHECK(ub_disc_id_text_ok(ID) && !ub_disc_id_text_ok("0123456789abcdef0123456789abcdeF") && !ub_disc_id_text_ok("0123456789abcdef 123456789abcdef"));
 }
-/* the SUBMEM delta (556 B) and the ENC delta (44 B): golden bytes from the contract's offsets, every
+/* the SUBMEM delta (556 B) and the ENC delta (44 B): golden bytes at fixed wire offsets, every
  * alignment, the refusals (length, id, no or unknown bits, a disc bit without an id, a field without its bit, ranges,
  * paths) */
 static void submem(void) {

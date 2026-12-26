@@ -1,0 +1,16 @@
+{
+  "format": "ub820-patches-v1",
+  "program": "apl_bdv",
+  "firmware": "1.82",
+  "sha256": "0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d",
+  "delivery": "premain",
+  "note": "The MM guard, stock 1.82 and 1.85 (equal bytes 0x75cd4-0x76043 apart from data immediates; equal 0x75ff8-0x76043). mm_thr_set_queue 0x75cd4 waits 60 s for the MM API slot; on ETIMEDOUT (0x75f64: cmp r0,#0x6e) it prints 'TIMEDOUT : break' (0x75fc6-0x75ff4), then the slot's request (0x75ff8-0x76018: ldr r3,[r4,#0x54]; ldr r2,[r3,#4]) and the queued event (0x7601c-0x7603c: ldr r4,[r4,#0x58]; ldr r5,[r4,#4]) and leaves through 0x76040 (b 0x75e16, the common exit: unlock the MM mutex, return r6 = 0x91000124). Either pointer can be NULL there (the slot cleared by get_req_res in the same instant, no event queued): apl_bdv crashes at 0x76008 or 0x7602e. Choice guard branches from the first of the two prints to 0x76040: the timeout still logs its first line and returns BDROM_MM_E_TIMEDOUT, the two dereferences are skipped. No branch of 0x75cd4 targets 0x75ffa-0x7603f (every branch decoded in both builds). Choice stock keeps the firmware's bytes. Added by external_subtitles' part 'precise clock' with its payload, whose MM gate refuses every request while 0x75ff8 does not read 22 e0.",
+  "sites": [
+    {"name": "mm_guard", "target": "0x75ff8", "expected": "636d", "choices": {"stock": "636d", "guard": "22e0"},
+     "note": "0x75ff8: ldr r3,[r4,#0x54] (the slot pointer for the second print) -> b 0x76040 (T2, imm11 0x22)"}
+  ],
+  "variants": [
+    {"firmware": "1.85", "sha256": "07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",
+     "sites": {"mm_guard": "0x75ff8"}}
+  ]
+}

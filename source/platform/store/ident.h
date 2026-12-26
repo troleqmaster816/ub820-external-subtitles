@@ -14,6 +14,10 @@ enum ub_ident_state {
 };
 /* root: "" on the player; a directory standing for "/" in host tests. */
 int ub_ident_sysfs(const char *root, struct ub_ufs_media *m);
+/* The disk's logical block size (/sys/block/sd<disk>/queue/logical_block_size, both kernels:
+ * queue_logical_block_size_show). 0 parsed into *bytes, -1 not readable (no such disk: a pull in
+ * progress). The raw view exists only at 512 bytes. */
+int ub_ident_block_size(const char *root, unsigned disk, uint32_t *bytes);
 /* The sysfs fields equal: disk, ID_HOST, host number, size. */
 int ub_ident_sysfs_same(const struct ub_ufs_media *a, const struct ub_ufs_media *b);
 #endif

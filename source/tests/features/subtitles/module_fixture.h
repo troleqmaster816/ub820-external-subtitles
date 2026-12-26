@@ -1,6 +1,6 @@
 /* The external_subtitles module (features/subtitles/module.c) included whole, with only its OS and device transport
  * mocked: shared by subtitle_startup_test.c (the memory, sync, encodings and style parts) and initial_on_test.c
- * (Initial On, the start-up hint, the disc identity, the preference baseline). A test defines its own main. */
+ * (Initial On, the start-up hint, the disc identity, native subtitle preferences). A test defines its own main. */
 #ifndef UB_TEST_MODULE_FIXTURE_H
 #define UB_TEST_MODULE_FIXTURE_H
 #define _GNU_SOURCE
@@ -20,36 +20,34 @@
 #include <sys/wait.h>
 #include <assert.h>
 #include "platform/supervisor/ub.h"
+#include "features/subtitles/engines/text_handoff.h"   /* UB_TEXT_DIR: the files the module really writes */
 #include "features/subtitles/model/subtitle_ops.h"   /* UB_ENC_* (the encodings memory) */
-static int loaded_value,style_result,style_calls,on_writes,gate_writes,gate_fail,load_events,maps_done;
+static int loaded_value,style_result,style_calls,gate_writes,gate_fail,load_events,maps_done;
 static int child_running,child_status,killed;
 /* the module's clock for Initial On's evidence window (UB_ION_NOW) */
 static unsigned long long fake_now_ms=1000000;
 #define UB_ION_NOW() fake_now_ms
-/* the play_dat bytes a read returns (the native menu's choices; engage only reads it) */
-static unsigned char dat_bytes[8];
-static int dat_open_error;
-static unsigned char last_dat[8];
-static int is_record(const char *path){return !strncmp(path,UB_SUB_TEST_PREFIX,strlen(UB_SUB_TEST_PREFIX));}
+/* real files: the test's records, and the user fonts' (their RAM directory, the store's job outputs, the engine
+ * library the module publishes) */
+static int is_record(const char *path){
+ static const char *const real[]={UB_SUB_TEST_PREFIX,"/tmp/.ub820_fonts/","/tmp/.ub820/store/job/",UB_TEXT_DIR "/"};
+ for(unsigned i=0;i<sizeof real/sizeof *real;i++)if(!strncmp(path,real[i],strlen(real[i])))return 1;
+ return !strcmp(path,"/tmp/.ub820_fonts")||!strcmp(path,UB_TEXT_DIR);
+}
 static int test_open(const char *path,int flags,...){
  if(is_record(path)){va_list a;va_start(a,flags);int mode=(flags&O_CREAT)?va_arg(a,int):0;va_end(a);return open(path,flags,mode);}
  if(!strncmp(path,"/proc/",6)&&strlen(path)>4&&!strcmp(path+strlen(path)-4,"/mem"))return 101;   /* any incarnation's memory */
  if(!strcmp(path,"/proc/42/maps")){maps_done=0;return 102;}
- if(!strcmp(path,"/tmp/apl_play3dlib_play_dat.dat")){if(dat_open_error&&!(flags&(O_WRONLY|O_RDWR))){errno=dat_open_error;return -1;}return 105;}
  return -1;
 }
 static ssize_t test_read(int fd,void *buf,size_t size){
  if(fd<100)return read(fd,buf,size); /* a real record file */
  if(fd==102){const char *maps="293a0000-293d8000 r-xp 00000000 00:01 1 /known/libtiwin.so.0.0.0\n";if(maps_done)return 0;maps_done=1;assert(size>strlen(maps));memcpy(buf,maps,strlen(maps));return strlen(maps);}
- if(fd==105){assert(size==8);memcpy(buf,dat_bytes,8);return size;}
  return -1;
 }
-/* a test's interleaving at the loaded byte's read (the controller wrote play_dat and set loaded meanwhile) */
-static void (*on_loaded_read)(void);
-static ssize_t test_pread(int fd,void *buf,size_t size,off_t offset){assert(fd==101 && offset==0x434e8 && size==1);if(on_loaded_read)on_loaded_read();*(unsigned char *)buf=loaded_value;return 1;}
+static ssize_t test_pread(int fd,void *buf,size_t size,off_t offset){assert(fd==101 && offset==0x434e8 && size==1);*(unsigned char *)buf=loaded_value;return 1;}
 static ssize_t test_write(int fd,const void *buf,size_t size){
  if(fd<100)return write(fd,buf,size);
- if(fd==105){on_writes++;if(size==8)memcpy(last_dat,buf,8);return size;}
  abort();
 }
 static ssize_t test_pwrite(int fd,const void *buf,size_t size,off_t offset){(void)buf;assert(fd==101 && size==4 && offset==0x43504);if(gate_fail)return -1;gate_writes++;return size;}
@@ -78,7 +76,11 @@ static int test_kill(pid_t pid,int sig){if(pid==123){assert(sig==SIGKILL);killed
 #define fork test_fork
 #define waitpid test_waitpid
 #define kill test_kill
+extern const struct ub_payload ub_payload_external_subtitles_disc;
 #include "features/subtitles/module.c"
+const struct ub_payload ub_payload_external_subtitles_disc={0};
+static unsigned plan_refreshes;
+int ub_native_plans_refresh(void){plan_refreshes++;return 0;}
 #undef open
 #undef read
 #undef pread
@@ -173,29 +175,74 @@ static int text_of(const char *path,char *out,size_t cap){FILE *f=fopen(path,"rb
 static const char *disc_stub;static int disc_lookups,disc_ids;
 int ub_disc_root(char *out,size_t size){disc_lookups++;if(!disc_stub)return 0;snprintf(out,size,"/mnt/odd");return 1;}
 int ub_disc_id(const char *root,char id[33]){assert(disc_stub&&!strcmp(root,"/mnt/odd"));disc_ids++;memcpy(id,disc_stub,33);return 0;}
+static const char *dvd_stub;static int dvd_ids;
+int ub_dvd_disc_root(char *out,size_t size){if(!dvd_stub)return 0;snprintf(out,size,"/mnt/odd");return 1;}
+int ub_dvd_disc_id(const char *root,char id[33]){assert(dvd_stub&&!strcmp(root,"/mnt/odd"));dvd_ids++;memcpy(id,dvd_stub,33);return 0;}
 static void mounts_write(const char *text){FILE *f=fopen(UB_SUB_MOUNTS,"w");assert(f);fputs(text,f);assert(!fclose(f));}
 static void disc_insert(const char *id){
- mounts_write("");disc_stub=0;disc_cache_step();   /* the tray open: no disc in the table */
+ mounts_write("");disc_stub=dvd_stub=0;disc_cache_step();   /* the tray open: no disc in the table */
  if(!id)return;
  disc_stub=id;mounts_write("/dev/sr0 /mnt/odd udf ro,relatime 0 0\n");
 }
+/* a DVD-Video in the tray instead (its own identity stub; no Blu-ray identity) */
+static void dvd_insert(const char *id){
+ disc_insert(0);
+ if(!id)return;
+ dvd_stub=id;mounts_write("/dev/sr0 /mnt/odd udf ro,relatime 0 0\n");
+}
 /* Retain the actual parts descriptor for its lifecycle-policy assertion.
  * Its unrelated row/translation callbacks must not run in this fixture. */
-const struct ub_payload ub_payload_external_subtitles_precision_source={0};
+/* the precise clock's payload: its firmware pins only (the plan side reads nothing else); FX_SHA_PAYLOAD_ONLY is a
+ * build the payload would have a variant for and the guard would not */
+#define FX_SHA_PAYLOAD_ONLY "4444444444444444444444444444444444444444444444444444444444444444"
+static const struct ub_payload_variant fx_clock_variants[]={{"1.82","0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d",0,0,0,0,0,0,0},
+ {"1.85","07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",0,0,0,0,0,0,0},{"x",FX_SHA_PAYLOAD_ONLY,0,0,0,0,0,0,0}};
+const struct ub_payload ub_payload_external_subtitles_precision_source={"apl_bdv",0,0,0,fx_clock_variants,3,"external_subtitles_precision_source",1};
 const struct ub_payload ub_payload_external_subtitles_engine={0};
+const struct ub_payload ub_payload_external_subtitles_dvd_engine={0};
 const struct ub_payload ub_payload_external_subtitles_native_text={0};
+/* The precise clock's MM guard (generated/payloads.c from hosts/bdv/mm_guard_patches.json): the same site,
+ * bytes and firmware pins; its plan is built by the real builder (platform/delivery/plan_build.c), the variant
+ * and choice lookups stand in for platform/delivery/injector.c's (exact hash only). */
+#define FX_SHA_BDV_182 "0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d"
+#define FX_SHA_BDV_185 "07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f"
+static const unsigned char fx_guard_stock[]={0x63,0x6d},fx_guard_guard[]={0x22,0xe0};
+static const char *const fx_guard_names[]={"guard","stock"};
+static const unsigned char *const fx_guard_choices[]={fx_guard_guard,fx_guard_stock};
+static const struct ub_patch_site fx_guard_site[]={{"mm_guard",0x75ff8,2,fx_guard_stock,fx_guard_names,fx_guard_choices,2}};
+static const struct ub_patch_variant fx_guard_variants[]={{"1.82",FX_SHA_BDV_182,fx_guard_site,1,0,0},{"1.85",FX_SHA_BDV_185,fx_guard_site,1,0,0}};
+const struct ub_patch_set ub_patches_external_subtitles_mm_guard={"external_subtitles_mm_guard","apl_bdv",fx_guard_variants,2};
+const struct ub_patch_variant *ub_patch_variant(const struct ub_patch_set *set,const char *sha){
+ for(unsigned i=0;set&&sha&&i<set->variant_count;i++)if(!strcmp(sha,set->variants[i].sha256))return &set->variants[i];
+ return 0;
+}
+int ub_patch_choice(const struct ub_patch_site *site,const char *name){
+ for(unsigned i=0;site&&name&&i<site->choice_count;i++)if(!strcmp(site->choice_names[i],name))return (int)i;
+ return -1;
+}
 /* the TEXT engine library (generated/libraries.c) */
 const unsigned char ub_library_subtext[1]={0};
 const size_t ub_library_subtext_size=1;
 const char ub_library_subtext_sha256[]="";
 const char ub_library_subtext_file[]="libubsubtext-test.so";
+/* the DVD presenter's X bridge (generated/assets.c) */
+const unsigned char ub_asset_external_subtitles_x_bridge[1]={0};
+const size_t ub_asset_external_subtitles_x_bridge_size=1;
+const char ub_asset_external_subtitles_x_bridge_sha256[]="6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d";   /* of the one zero byte */
+/* the font checker (generated/tools.c): the user fonts' tests script the checker; its bytes are only written */
+const unsigned char ub_tool_fontcheck[]="the font checker";
+const size_t ub_tool_fontcheck_size=sizeof ub_tool_fontcheck-1;
 /* The plan side (engine_plan) is covered by premain_helper_test/plan_test. */
 int ub_mem_read(int pid,uint32_t address,void *buffer,size_t length){(void)pid;(void)address;(void)buffer;(void)length;abort();}
 int ub_mem_write(int pid,uint32_t address,const void *buffer,size_t length){(void)pid;(void)address;(void)buffer;(void)length;abort();}
 void ub_changed(struct ub_part *part){(void)part;abort();}
 uint32_t ub_map_base(int pid,const char *suffix,char *path,size_t size){(void)pid;(void)suffix;(void)path;(void)size;abort();}
 int ub_settled(const char *process){(void)process;abort();}
-const struct ub_payload_variant *ub_payload_variant(const struct ub_payload *payload,const char *sha){(void)payload;(void)sha;abort();}
+/* the variant lookup as platform/delivery/injector.c's, exact hash only */
+const struct ub_payload_variant *ub_payload_variant(const struct ub_payload *payload,const char *sha){
+ for(unsigned i=0;payload&&sha&&i<payload->variant_count;i++)if(!strcmp(sha,payload->variants[i].sha256))return &payload->variants[i];
+ return 0;
+}
 int ub_install_payload(int pid,const struct ub_payload *payload){(void)pid;(void)payload;abort();}
 const char *ub_install_stage(void){abort();}
 static struct ub_target target(void){struct ub_target value={0};value.pid=42;return value;}

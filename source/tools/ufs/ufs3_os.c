@@ -1,5 +1,5 @@
 /* See ufs3_os.h. On ARM the calls go through the player's libc 2.20 syscall() with the 4.4 numbers
- * (linux44_check sees no call site of its own); host tests use the host's calls. */
+ * checked at each linked call site. Host tests use the host system calls. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -21,4 +21,5 @@ int ufs3_access_mode(int fd) {
  return fl < 0 ? -1 : (int)(fl & 3);
 }
 int ufs3_open_nofollow_rw(const char *path) { return open(path, O_RDWR | O_NOFOLLOW | O_CLOEXEC); }
+int ufs3_open_ram_temp(const char *path) { return open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600); }
 int ufs3_errno(void) { return errno; }

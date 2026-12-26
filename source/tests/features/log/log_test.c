@@ -1,8 +1,8 @@
 /* Host test of the log module: level gate, saving as store jobs (engage's loop faked,
  * tests/platform/supervisor/engage_fakes.h: the job specs it submits and the JOB_DONE events the
- * test delivers) on request (SYS_ACTION LOG_SAVE, test A1, A1b) and continuously (the rotation per
- * attachment and the snapshots, A1c; a rotated RAM segment of the same size is a change, LG4), the
- * RAM log's rotation by its owner, the heartbeat (LG3), the mount record, and the diagnostics
+ * test delivers) on request (SYS_ACTION LOG_SAVE) and continuously (the rotation per
+ * attachment and the snapshots, including a rotated RAM segment of the same size), the
+ * RAM log's rotation by its owner, the heartbeat, the mount record, and the diagnostics
  * parsers: ARM core notes, memory maps, process exit events, /proc stat lines, the kernel log, and a
  * busy thread found by the scan. */
 #define DIAG_BUSY_SECONDS 2
@@ -11,7 +11,7 @@ struct ub_dir;
 static const char *isolated_proc_next(struct ub_dir *d);
 #define ub_dir_next isolated_proc_next
 #include "platform/os/sys.h"
-/* the module's clock, moved by the test (the submit give-up of A1b) */
+/* the module's clock, moved by the test (submission timeout) */
 static unsigned long long test_clock_offset;
 static unsigned long long test_now_ms(void){return ub_now_ms()+test_clock_offset;}
 static void now_add(unsigned long long ms){test_clock_offset+=ms;}
@@ -45,7 +45,7 @@ static const char *isolated_proc_next(struct ub_dir *d){
 }
 
 static int failures;
-#define CHECK(c) do{if(!(c)){printf("FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);failures++;}}while(0)
+#define CHECK(c) do{if(!(c)){printf("FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);failures++;if(getenv("UB820_TEST_FAILFAST"))exit(1);}}while(0)
 static void test_unreadable_pid(void){
  const int pid=99999999; /* listed once, with an unreadable stat */
  struct diag_proc *p=proc_add(procs,pid);
@@ -99,9 +99,9 @@ static void done(struct fx_job *j,const uint8_t *cls,unsigned n,uint32_t gen,uin
 }
 static char snap[(1<<20)+1];
 static uint32_t act(void){static uint32_t chg;uint32_t retry=0;int r=action(0,UB_SYS_A_LOG_SAVE,0,&retry);if(r)return (uint32_t)r|0x80000000u;action(0,UB_SYS_A_LOG_SAVE,++chg,0);return chg;}
-/* A1: "Save log to USB": one snapshot job writing a frozen copy to the canonical name; the action's
+/* "Save log to USB": one snapshot job writing a frozen copy to the canonical name; the action's
  * record by that write's own class; refused with writes off here, save=off/always; one job at a time;
- * A1b: a store that never takes it ends FAILED after 10 s, without a spin. */
+ * A store that never takes it ends FAILED after 10 s, without a spin. */
 static void test_saving(void){
  const uint8_t ok[1]={UB_UFS_DONE},failed[1]={UB_UFS_FAILED},unknown[1]={UB_UFS_UNKNOWN};uint32_t a;
  fx_reset();save=SAVE_MENU;fx.write_enabled=1;
@@ -127,13 +127,13 @@ static void test_saving(void){
  fx.write_enabled=0;CHECK(act()==(0x80000000u|UB_SYS_R_GATE));fx.write_enabled=1;
  save=SAVE_OFF;CHECK(act()==(0x80000000u|UB_SYS_R_UNAVAILABLE));
  save=SAVE_ALWAYS;CHECK(act()==(0x80000000u|UB_SYS_R_UNAVAILABLE));save=SAVE_MENU;
- /* A1b: the store's pool never takes it: tried again (no spin), FAILED after 10 s */
+ /* the store's pool never takes it: tried again (no spin), FAILED after 10 s */
  fx.submit_rc=-1;a=act();pass(&ub_module_log);CHECK(fx.job_count==3&&save_act==a);
  now_add(5000);step(0,0);CHECK(save_act==a&&fx.act[UB_SYS_A_LOG_SAVE].act!=a);
  now_add(6000);step(0,0);CHECK(!save_act&&fx.act[UB_SYS_A_LOG_SAVE].act==a&&fx.act[UB_SYS_A_LOG_SAVE].outcome==UB_SYS_OC_FAILED);
  fx.submit_rc=0;
 }
-/* A1c: save=always: the previous log of each attachment is kept first, by one run that reads and
+/* save=always: the previous log of each attachment is kept first, by one run that reads and
  * writes on one generation; a snapshot goes to the canonical name only on the generation that rotation
  * ran on; on another (a stick swap) it rotates first and meanwhile writes to this run's name. */
 static void test_continuous(void){
@@ -151,11 +151,14 @@ static void test_continuous(void){
  for(int i=0;i<SAVE_PAUSE+1;i++)step(0,0);
  ub_log("t",UB_ALWAYS,"more");for(int i=0;i<SAVE_PAUSE+1;i++)step(0,0);
  CHECK(fx.job_count==3&&!strcmp(job()->stick[0],"/mnt/usb/sub/ub820_submenu.log"));
+ CHECK(job()->spec.kind==UB_STORE_J_LOG);   /* the store writes no line about it, however slow it was */
  done(job(),ok,1,4,0);unlink(job()->ram[0]);
+ for(int i=0;i<4*SAVE_PAUSE;i++)step(0,0);
+ CHECK(fx.job_count==3);                    /* so nothing is new, and no save follows from a save */
  /* another stick (generation 5): rotation first, and that stick's log is never overwritten before it */
  fx.status.media_gen=5;ub_log("t",UB_ALWAYS,"swap");for(int i=0;i<SAVE_PAUSE+1;i++)step(0,0);
  CHECK(fx.job_count==4&&job()->spec.op_count==2&&job()->spec.ops[0].op==UB_UFS_OP_LOAD);
- done(job(),rot_fail,2,5,UB_STORE_W_IO);step(0,0);
+ { const uint8_t uncertain[2]={UB_UFS_DONE,UB_UFS_UNKNOWN}; done(job(),uncertain,2,5,UB_STORE_W_IO); }step(0,0);
  CHECK(rotated_gen==4&&strstr(log_text(),"cannot keep the previous log"));
  /* while that rotation waits for its own retry (a minute), the very next save is this
   * run's fallback snapshot, never another rotation, and never the canonical name */
@@ -259,7 +262,7 @@ static void test_rotation(void){
   for(int i=0;i<1400;i++)ub_log("t",UB_ALWAYS,"%04d %s",i,line);
   CHECK(ub_log_segment()==seg+1);CHECK(!stat(UB_LOG_FILE,&st)&&st.st_size<UB_LOG_SEGMENT);}
 }
-/* LG3: the heartbeat: one line a minute whatever the level, with the store, bdplay and the sessions;
+/* the heartbeat: one line a minute whatever the level, with the store, bdplay and the sessions;
  * a late tick moves the next one (never two within a minute). */
 static void test_heartbeat(void){
  unsigned before,lines;
@@ -277,7 +280,7 @@ static void test_heartbeat(void){
  CHECK(count(log_text(),"core: alive up ")-before==12);
  ub_log_level=UB_INFO;
 }
-/* LG4, save=always: a rotated segment of the size the saved one had is a change, (ino, size). */
+/* save=always: a rotated segment of the size the saved one had is a change, (ino, size). */
 static void test_rotated_same_size(void){
  const uint8_t rot_ok[2]={UB_UFS_DONE,UB_UFS_DONE},ok[1]={UB_UFS_DONE};struct stat st;
  fx_reset();save=SAVE_ALWAYS;fx.write_enabled=1;fx.status.media_gen=9;fx.status.media_state=UB_STORE_M_VERIFIED;
@@ -463,10 +466,18 @@ static void test_chain(void){
  kill(top,SIGKILL);waitpid(top,0,0);
 }
 
+#define UB_CASE_TEST "log_test"
+#include "tests/ub_test_case.h"
 int main(void){
  mkdir("/tmp/.ub820",0700);mkdir("/tmp/.ub820/store",0700);mkdir(UB_STORE_JOB_DIR,0700);   /* the store's job directory: the jobs' sources */
  {FILE *f=fopen(UB_LOG_BOOT_ID,"w");if(!f)return 1;fputs("12345678-1234-1234-1234-123456789abc\n",f);fclose(f);}
  ub_log_open();
+ if (getenv("UB820_TEST_CASE")) {
+  UB_CASE(0,test_continuous);
+  failures+=ub_case_finish();
+  printf("log_test %s (%d failures)\n",failures?"FAILED":"passed",failures);
+  return failures!=0;
+ }
  ub_log_level=UB_ALWAYS;ub_log("t",UB_INFO,"hidden info");ub_log("t",UB_ALWAYS,"kept error");
  start(&ub_module_log); /* level=info, save=menu, diagnostics=0 by default */
  ub_log("t",UB_INFO,"visible info");ub_log("t",UB_DEBUG,"hidden debug");
@@ -477,7 +488,8 @@ int main(void){
  /* Mount table: listed on the first call, silent while unchanged. */
  mount_step(0,0);log_text();
  {unsigned listed=count(ram,"log: mount: ");CHECK(listed>0);mount_step(0,0);log_text();CHECK(count(ram,"log: mount: ")==listed);CHECK(!strstr(ram,"mounted: "));}
- test_continuous();
+ UB_CASE(0,test_continuous);
+ failures+=ub_case_finish();
  test_urgent_words();
  test_tables();
  test_disabled();

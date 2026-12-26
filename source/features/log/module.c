@@ -139,9 +139,9 @@ static int submit(int kind,const char *dest){
  memset(&sp,0,sizeof sp);
  lj.serial++;
  snprintf(lj.ram[0],sizeof lj.ram[0],UB_UFS_RAM_PREFIX "log.%u.%s",lj.serial,kind==J_ROTATE?"prev":"snap");
- sp.kind=kind==J_ROTATE?UB_STORE_J_COMPOSED:UB_STORE_J_FLUSH;sp.run_count=1;
+ sp.kind=UB_STORE_J_LOG;sp.run_count=1;
  if(kind==J_ROTATE){
-  /* one run on one generation: the previous log read and kept together (store model 6.2) */
+  /* one run on one generation: the previous log read and kept together */
   sp.op_count=2;
   sp.ops[0].op=UB_UFS_OP_LOAD;sp.ops[0].flags=UB_STORE_OP_STOP_ON_FAIL;sp.ops[0].stick=LOG_STICK;sp.ops[0].ram=lj.ram[0];
   sp.ops[1].op=UB_UFS_OP_WRITE;sp.ops[1].stick=PREV_STICK;sp.ops[1].ram=lj.ram[0];
@@ -157,15 +157,15 @@ static int submit(int kind,const char *dest){
  return 0;
 }
 static const char *stick_name(const char *p){return !strncmp(p,UB_UFS_STICK_PREFIX,sizeof UB_UFS_STICK_PREFIX-1)?p+sizeof UB_UFS_STICK_PREFIX-1:p;}
-/* A finished job (its JOB_DONE taken): by the class of the write op it needed (store model 5). */
+/* A finished job (its JOB_DONE taken): by the class of the write op it needed. */
 static void job_finished(void){
  const struct ub_store_result *r=&lj.res;
  int kind=lj.kind;uint8_t load=r->op_class[0][0],write=kind==J_ROTATE?r->op_class[0][1]:r->op_class[0][0];
  lj.kind=J_NONE;lj.done=0;
  if(kind==J_ROTATE){
-  if(load==UB_UFS_ABSENT||write==UB_UFS_DONE||write==UB_UFS_UNKNOWN){
+  if(load==UB_UFS_ABSENT||write==UB_UFS_DONE){
    rotated_gen=r->media_gen;
-   ub_log(ID,UB_INFO,"%s",load==UB_UFS_ABSENT?"no earlier log on the stick; nothing to keep":write==UB_UFS_DONE?"previous run's log kept as sub/ub820_submenu.prev.log":"keeping the previous log may not have completed; counted as kept");
+   ub_log(ID,UB_INFO,"%s",load==UB_UFS_ABSENT?"no earlier log on the stick; nothing to keep":"previous run's log kept as sub/ub820_submenu.prev.log");
    rot_failed.gen=0;rot_failed.pause=0;
   }else{
    rot_failed.gen=lj.gen;rot_failed.pause=SAVE_RETRY;   /* its own retry: the fallback snapshots run meanwhile */
@@ -202,6 +202,8 @@ static int action(struct ub_module *m,uint16_t id,uint32_t act_chg,uint32_t *ret
  if(!act_chg){
   if(save!=SAVE_MENU)return UB_SYS_R_UNAVAILABLE;
   if(!ub_engage_write_enabled())return UB_SYS_R_GATE;
+  struct ub_store_state_hdr ss;ub_engage_status(&ss);
+  if(ss.write_hold)return UB_SYS_R_UNAVAILABLE;
   if(lj.kind!=J_NONE||save_act){*retry_ms=250;return -1;}
   return 0;
  }
@@ -237,6 +239,7 @@ static void keep_saved(void){
   return;
  }
  ub_engage_status(&ss);
+ if(ss.write_hold)return;
  canonical=ub_engage_gen_current(rotated_gen);
  /* this attachment's previous log first; a pause set by another attachment's snapshot does not hold it */
  if(!canonical&&ss.media_gen&&(!kept.pause||ss.media_gen!=kept.gen)&&(ss.media_gen!=rot_failed.gen||!rot_failed.pause)){

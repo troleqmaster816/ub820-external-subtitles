@@ -9,18 +9,10 @@
  * else every new record as it comes (polled every 100 ms). A section or a run that cannot
  * be read says so ({"error":...}). Consumers pin "format" and "version" and ignore keys
  * they do not know; adding a key keeps the version, any other change increments it.
- * A diagnostic build (UB_CTL_MUTATIONS, build.py experiment ctl_mutations) also has
- *     <engage> ctl diag native-ev on|off
- * the one CTL mutation (platform/bus/ops.h SYS_DIAG_NATIVE_EV): one JSON line
- * {"format":"ub820-ctl-diag","version":1,"native_ev":"on","state":"done",...}, exit 0 only on
- * DONE (engage answers once launch.cfg carries it). A public build has no such command.
  * engage only (a static executable that owns its process): no payload links this file. */
 #include "platform/bus/sys.h"
 #include "platform/bus/frame.h"
 #include "platform/bus/keys.h"
-#ifdef UB_CTL_MUTATIONS
-#include "platform/bus/ops.h"
-#endif
 
 #define CTL_TIMEOUT_MS 3000u
 #define CTL_POLL_MS 100u
@@ -33,11 +25,6 @@ static struct {
  int ready, refused, answered, had_ready, new_incarnation;
  uint32_t ticket;
  struct ub_bus_client_event ans;
-#ifdef UB_CTL_MUTATIONS
- int settled;                  /* the mutation asked has its final state in mut */
- uint32_t mticket;
- struct ub_bus_outcome mut;
-#endif
 } ctl;
 static char text_engage[CTL_TEXT_MAX], text_bdplay[CTL_TEXT_MAX];
 
@@ -63,12 +50,6 @@ static void drain(const int *flag) {
   } else if (ev.kind == UB_BUS_CEV_QUERY && ev.u.query.ticket == ctl.ticket) {
    ctl.ans = ev; ctl.answered = 1;
   }
-#ifdef UB_CTL_MUTATIONS
-  else if (ev.kind == UB_BUS_CEV_MUTATION && ev.u.mut.ticket == ctl.mticket && ev.u.mut.state != UB_BUS_M_QUEUED &&
-           ev.u.mut.state != UB_BUS_M_SENT && ev.u.mut.state != UB_BUS_M_UNKNOWN && ev.u.mut.state != UB_BUS_M_DEFERRED) {
-   ctl.mut = ev.u.mut; ctl.mut.body = 0; ctl.mut.body_len = 0; ctl.settled = 1;   /* a final state; no body kept */
-  }
-#endif
  }
 }
 /* runs the client until *flag is set or the deadline passes: 1 / 0 */
@@ -88,11 +69,13 @@ static int wait_for(const int *flag, uint64_t until) {
   ub_bus_client_tick(&ctl.client);
  }
 }
-static int connect_to(const char *service, uint32_t role) {
+static int connect_topics(const char *service, uint32_t role, uint32_t topics) {
  struct ub_bus_client_cfg cfg;
  memset(&ctl, 0, sizeof ctl);
  memset(&cfg, 0, sizeof cfg);
+ cfg.topics = topics;
  cfg.service = service; cfg.role = UB_BUS_ROLE_CTL; cfg.server_role = role;
+ if (role == UB_BUS_ROLE_BDPLAY) cfg.server_roles = UB_BUS_ROLES_SUBTITLE_HOST;   /* bdplay.sock: either player */
  if (ub_bus_client_open(&ctl.client, &cfg)) return -1;
  /* no socket after the first attempt: no server (or not the one named); a diagnostic says
   * so at once instead of retrying */
@@ -101,6 +84,11 @@ static int connect_to(const char *service, uint32_t role) {
  if (!wait_for(&ctl.ready, ub_bus_mono_ms() + CTL_TIMEOUT_MS)) { ub_bus_client_close(&ctl.client); return -1; }
  return 0;
 }
+
+static int connect_to(const char *service, uint32_t role) {
+ return connect_topics(service,role,0);
+}
+
 /* one query, its answer in ctl: 0 answered, -1 not */
 static int ask(uint16_t op, uint32_t cursor, uint32_t rev) {
  uint8_t b[8];
@@ -290,39 +278,6 @@ static int cmd_trace(const char *server, int count) {
  return rc;
 }
 
-#ifdef UB_CTL_MUTATIONS
-/* SYS_DIAG_NATIVE_EV: one mutation, its final state printed. "done" only on DONE; "refused"
- * with the server's result (E_OP: a server without the op, E_ROLE: a public one; a R_* code
- * from its owner); "abandoned" never admitted (no effect); "lost" outcome unknowable;
- * "unknown" queued but nothing final within the time (it may still take effect: ask the
- * dump); "unavailable" engage not reached or the request never queued (no effect). */
-static int cmd_diag_native_ev(int on) {
- uint8_t b[UB_SYS_DIAG_NATIVE_EV_BYTES] = {(uint8_t)on}, buf[256];
- const char *state = "unavailable"; int32_t result = 0; struct ub_bus_json j;
- if (!connect_to(UB_BUS_SVC_ENGAGE, UB_BUS_ROLE_ENGAGE)) {
-  ctl.settled = 0;
-  if (!ub_bus_mutate(&ctl.client, UB_SYS_DIAG_NATIVE_EV, b, sizeof b, 0, CTL_TIMEOUT_MS, &ctl.mticket)) {
-   state = "unknown";
-   if (wait_for(&ctl.settled, ub_bus_mono_ms() + CTL_TIMEOUT_MS)) {
-    uint8_t s = ctl.mut.state;
-    state = s == UB_BUS_M_DONE ? "done" : s == UB_BUS_M_REFUSED ? "refused" : s == UB_BUS_M_ABANDONED || s == UB_BUS_M_COALESCED ? "abandoned" : "lost";
-    result = ctl.mut.result;
-   }
-  }
-  ub_bus_client_close(&ctl.client);
- }
- ub_bus_json_init(&j, buf, 0, sizeof buf);
- ub_bus_json_begin(&j, 0);
- ub_bus_json_str(&j, "format", "ub820-ctl-diag"); ub_bus_json_u32(&j, "version", 1);
- ub_bus_json_str(&j, "native_ev", on ? "on" : "off");
- ub_bus_json_str(&j, "state", state);
- ub_bus_json_i32(&j, "result", result);
- ub_bus_json_end(&j);
- ub_bus_json_raw(&j, "\n");
- out((const char *)buf, j.pos < sizeof buf ? j.pos : sizeof buf);
- return strcmp(state, "done") ? 1 : 0;
-}
-#endif
 
 int ub_bus_ctl_main(int argc, char **argv) {
  if (argc < 2 || strcmp(argv[1], "ctl")) return -1;
@@ -339,13 +294,7 @@ int ub_bus_ctl_main(int argc, char **argv) {
   if (i != argc || (strcmp(server, "engage") && strcmp(server, "bdplay"))) return 2;
   return cmd_trace(server, count);
  }
- #ifdef UB_CTL_MUTATIONS
- if (argc == 5 && !strcmp(argv[2], "diag") && !strcmp(argv[3], "native-ev") && (!strcmp(argv[4], "on") || !strcmp(argv[4], "off")))
-  return cmd_diag_native_ev(!strcmp(argv[4], "on"));
- static const char usage[] = "usage: ctl dump [engage|bdplay|keys|all] | ctl trace [engage|bdplay] [--count N] | ctl diag native-ev on|off\n";
-#else
  static const char usage[] = "usage: ctl dump [engage|bdplay|keys|all] | ctl trace [engage|bdplay] [--count N]\n";
-#endif
  out(usage, sizeof usage - 1);
  return 2;
 }

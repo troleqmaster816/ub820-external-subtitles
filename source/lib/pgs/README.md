@@ -1,11 +1,10 @@
 # libpgs
 
 Blu-ray Presentation Graphics (`.sup`) parser, RLE decoder and composition
-engine for external PGS subtitles, used by the Helper's PGS mode: the
-external_subtitles engine payload in apl_meda_bdplay links `pgs.c` as one of its
-sources (`features/subtitles/module.json`) and drives it from
-`features/subtitles/engines/pgs_mode.h`. This directory is a library, not a
-Helper module (no `module.json`).
+engine for external PGS subtitles. Helper links `pgs.c` into both subtitle
+payloads (`engine` and `dvd_engine` in `features/subtitles/module.json`).
+They share `features/subtitles/engines/pgs_mode.h`. This directory is a
+library and has no `module.json`.
 
 Original C99 (`pgs.h`, `pgs.c`). FFmpeg and libbluray were not used as code.
 The library calls no libc function, allocates nothing and does no I/O. The
@@ -131,76 +130,71 @@ The remaining cases are:
 Real-disc `.sup` files are kept outside the repository: `pgs_sample_test` and
 `subtitle_pgs_test` decode them when `UB820_PGS_SAMPLES` names them.
 
-## Stage 1: PGS mode in apl_meda_bdplay
+## PGS playback with Helper
 
-`features/subtitles/engines/pgs_mode.h`, used by `hosts/bdplay/backend.c`:
+The browser lists `.sup` files alongside text subtitles. Helper uses PGS
+for `.sup` and TEXT for `.srt` and `.txt`. Both support disc memory and
+RELOAD. In apl_meda_bdplay, Helper hooks the native ESL session and settings
+calls while its own presenter draws the subtitles.
 
-- The browser lists `.sup` files next to `.srt`. With Helper the controller
-  shows a `.srt` with TEXT and a `.sup` with PGS; the firmware's own ESL engine
-  never draws (its session entries are hooked for the playback lifecycle and
-  the player's settings, and the originals are never called). Choosing a
-  `.sup` checks that it starts with a PGS segment; a replacement that fails
-  goes back to the file shown before. Disc memory and RELOAD work for both
-  kinds.
+The PGS decoder and the shared presenter have separate responsibilities.
+See `features/subtitles/engines/pgs_mode.h` and `pgs_source.h`.
+
 - The file is read through libufs (`UFS_Init`, `UFS_Open`, `UFS_Read`,
   `UFS_Close`, as the native SRT parser does), with a 64 KB cache per handle.
-  `UFS_Seek` is used for backward or long jumps only after a read at the
-  sought position finds the indexed `PG` header. Otherwise the file is
-  reopened and read through.
-- A resident worker thread builds the index in 512 KB slices (a sequential
-  read of the whole file), decodes each display set when the media clock
-  reaches it, and handles seeks by restarting from the nearest epoch start
-  or acquisition point.
-- Time: the precise 45 kHz clock (`precision_source`) or the firmware's
-  whole-second Draw, media PTS = 2 × ticks + 90 × D (`ub_pgs_media_pts`), D
-  the controller's synchronization offset in ms
-  (`features/subtitles/model/sync_offset.h`; the Synchronization window, the
-  player's own row through Set_Attr at 0x1d2ac, the disc memory). Display
-  comes from Set_DisplayMode (hooked at 0x1d4e0) and the viewer's On/Off. The text level
-  scales the palette's RGB, not its alpha.
-- Display: a 1920×1080 DAVEX layer-0 window over UCDD 0x333 (pitch 7680),
+  After a backward or long jump with `UFS_Seek`, the reader checks for
+  the indexed `PG` header. If the seek fails verification, the reader
+  reopens the file and reads through to the requested position.
+- The decode thread builds the index in 512 KB steps and fills two LUT8
+  slots with the requested display set and the following one. A seek
+  restarts decoding at the nearest epoch start or acquisition point.
+- In apl_meda_bdplay the time source is the precise 45 kHz clock or the
+  firmware's whole-second Draw. The subtitle time in 90 kHz ticks is
+  `2 × ticks + 90 × D` before extrapolation (`ub_pgs_media_pts`). The
+  controller owns the offset D in ms (`features/subtitles/model/sub_sync.h`).
+  It takes updates from the Synchronization window, the player's own row
+  through Set_Attr (0x1d2ac) and disc memory. Display depends on
+  Set_DisplayMode (0x1d4e0) and the viewer's On/Off setting. See
+  `hosts/bdplay/backend_hooks.json` for firmware 1.82 and 1.85.
+- The presenter expands LUT8 to ARGB32 through the PGS source. The level
+  scales the palette's RGB and leaves alpha unchanged. The presenter owns
+  a 1920×1080 DAVEX layer-0 window over UCDD 0x333 (pitch 7680),
   created the way `esl_tst_PreDisplay` creates its 1498×408 one. Only the
   previous and new object areas are rewritten, then presented with
   `XdxUpdateWindow` + `XSync`. 720p and SD canvases are scaled
   nearest-neighbour. The whole buffer is cleared before the window and
   mapping are released.
-- Timing. On the player a presentation cost 25–40 ms
-  for an update plus `XSync`, and about 40 ms more when the window was
-  mapped; decoding cost 0–3 ms. Subtitles therefore appeared 1–2 frames after
-  their PTS. The changes:
-  - the window and buffer are set up at session start;
-  - the window is mapped about 1.5 s ahead of a set with content and
-    unmapped after a 3 s gap;
-  - the next set is read and fed ahead, except its END segment;
-  - while the precise clock plays, the worker extrapolates up to 250 ms past
-    the latest sample's stamp (samples reach it tens of ms after the query;
-    with 60 ms the media time stopped before a planned wake). The
-    backend hands its latest sample over again on every pass of its loop: a
-    stamp already seen is ignored (taken as fresh, it stopped playback until
-    the next new sample, so every early commit waited for one). The native time steps once per output frame
-    (at 24p every other ~20 ms sample repeats the last value), so a repeat
-    within 100 ms is not a stall. The media time kept is a lower bound: each
-    sample's value minus its arrival time (the read happened at the latest
-    then, and a stepped value is never ahead), the highest over the newest
-    256 samples. It never runs ahead of the clock; the stamps themselves
-    (the middle of a query of up to ~80 ms) would put the estimate ~15 ms
-    ahead and every set half a frame from its vsync. A stall is no sample
-    arriving for 120 ms;
-  - the worker commits at PTS minus a moving average of the commit cost
-    (compose, one `XdxUpdateWindow` per changed area, `XFlush`, `XSync`), so
-    the sync completes at about the PTS.
+- Timing measurements with Helper illustrate why the presenter works
+  ahead. An update plus `XSync` took 25–40 ms, mapping added about 40 ms,
+  and decoding took 0–3 ms. Starting at the PTS can cost 1–2 frames.
+  The presenter opens the window when the binding becomes visible, maps
+  about 1.5 s before content and unmaps after a 3 s gap.
+  While the precise clock advances, the presenter can extrapolate up to
+  250 ms past the latest sample's timestamp. A sample can take tens of ms
+  to arrive, so a 60 ms limit can stop the estimate before a planned wake.
+  The clock ignores timestamps already processed. The time value itself
+  can legitimately repeat because it advances once per output frame
+  (at 24p every other ~20 ms sample repeats the last value), so a repeat
+  within 100 ms is not a stall. The media time kept is a lower bound: each
+  sample's value minus its arrival time (the read happened at the latest
+  then, and a stepped value is never ahead), the highest over the newest
+  256 samples. It never runs ahead of the clock; the stamps themselves
+  (the middle of a query of up to ~80 ms) would put the estimate ~15 ms
+  ahead and every set half a frame from its vsync. A stall is no sample
+  arriving for 120 ms.
+- Without a vsync lock the presenter uses a moving average of the commit cost
+  (compose, one `XdxUpdateWindow` per changed area, `XFlush`, `XSync`), so
+  the sync completes at about the PTS.
 
   Mapping is followed by an invisible 1×1 update and sync, so the server's
-  work for the map is not paid by the next set (68 ms on the player, a slip).
+  mapping work finishes before the next set (one measured delay was 68 ms).
 
-  Nothing is done early while paused, when no sample arrived for 120 ms,
-  or on whole-second times. Each timed set logs `commit set k pts P: due D,
-  flush ±x ms, done ±y ms (… lead L ms)`. With the simulated device costs in
-  `subtitle_pgs_test`, every set lands within 1 ms of its PTS.
-- Vsync aim (`pgs_mode.h`, "vsync"). The server completes an update (its
-  `XSync` returns) on a vsync of the output, so the worker learns the output
-  grid from completion times alone: 23.976, 24, 25, 29.97, 50, 59.94 or
-  60 Hz, period and phase, relearnt after a mode change. A grid whose
+  The presenter avoids early commits while paused, after 120 ms without
+  a sample or on whole-second times. See `subtitle_pgs_test` for timing
+  checks with simulated display costs.
+- The presenter estimates the output grid from paced update completions
+  (`features/subtitles/present/vsync_grid.h`). It estimates period and phase
+  at 23.976, 24, 25, 29.97, 50, 59.94 or 60 Hz after each mode change. A grid whose
   completions also fit double the rate waits for one on an odd vsync. A
   0.1 % neighbour (24 vs 23.976) is corrected in place. The lock comes from
   the newest completions that fit (within 2 ms): older ones off the grid are
@@ -208,21 +202,19 @@ Real-disc `.sup` files are kept outside the repository: `pgs_sample_test` and
   syncs at title start, while the output switched to 24p, held the
   lock back for 140 s).
 
-  The firmware's own output rate is a prior: MOC_HDMIOUT_FrameRate (key
-  0x9b; 1 50 Hz, 2 60 Hz, 3 23.976 Hz, 4 24 Hz, from apl_dispsrv's log of
-  it) read with `RPC_start`, `_MOC_GetMonitorAttributes`, `RPC_end` as
-  apl_meda_bdplay itself does, every 500 ms on a thread of its own while
-  subtitles are shown, never again after 5 failures. With it, 4 completions
-  lock that rate; completions that do not fit it are tried on every rate
-  (they decide); a change of it relearns at once. The log shows
+  The output observer (`features/subtitles/present/output_observer.h`)
+  supplies a rate hint from MOC_HDMIOUT_FrameRate (key 0x9b, values
+  1 for 50 Hz, 2 for 60 Hz, 3 for 23.976 Hz and 4 for 24 Hz).
+  It queries `_MOC_GetMonitorAttributes` every 500 ms while subtitles
+  are shown and stops asking after 5 consecutive failures. Four matching
+  completions lock the hinted rate. If they disagree, the presenter tests
+  every rate. A hint change restarts learning. The log shows
   `firmware output rate: FrameRate f (…)`.
 
   Each set is aimed at the vsync nearest its PTS. The update goes out a
-  learnt lead before that vsync. The server needs ~13–20 ms after the send
-  on the player, so:
-  - 24p: one frame (37.7 ms) fits the server;
-  - 60 Hz: one frame does not, and it takes two (29.4 ms);
-  - 50 Hz: the server's time straddles a vsync, and it takes 1.5 frames.
+  learned interval before that vsync. With Helper, measured server delays
+  of about 13–20 ms after the send fit one frame at 24p but can require
+  two at 60 Hz. At 50 Hz they straddle a vsync.
 
   The lead is kept in half frames and learnt from where sets sent on plan
   land. Nine in ten late (four at least) means a whole frame more; one in four late and
@@ -236,16 +228,19 @@ Real-disc `.sup` files are kept outside the repository: `pgs_sample_test` and
   `commit set … vsync +v ms from due, landed +l ms from it, sent +p ms from
   plan, lead U us`.
 - Memory per open `.sup`: canvas 2025 KB, arena 4096 KB, reader 64 KB, two
-  64 KB caches, index 24 B per display set (at most 131072). About 6.3 MB
-  plus the index, freed when the session ends.
-- Log: channel `pgs` of Helper's one RAM log in the player (`/tmp/ub820_submenu.log` and its predecessor `.log.0`, rotated by engage at 512 KiB).
+  64 KB caches, index 24 B per display set (at most 131072) and two frame
+  slots for the drawn areas. About 6.3 MB plus the index and slots, freed
+  when the session ends.
+- Helper writes to the `pgs` channel in `/tmp/ub820_submenu.log`. Above
+  512 KiB, engage rotates the log to `/tmp/ub820_submenu.log.0`.
 - Cost per display set (decode, expand, present, two-line subtitle): 0.3 ms
   on the x86 host and 1.0 ms under qemu-arm.
 
-Still open:
-- whether palette entry 0xFF is meant to be transparent in real streams
-  (libpgs forces it and counts overrides);
-- `.sup` files with an absolute (m2ts) PTS origin, for which the sync range
-  is not enough;
-- a stream whose PTS go backwards: the index search assumes they increase
+### Stream limitations
+
+- libpgs forces palette entry 0xFF to transparent and counts overrides.
+  A stream that uses it for a visible colour loses that colour.
+- A `.sup` file with an absolute (m2ts) PTS origin can require an offset
+  beyond the synchronization range.
+- The index search assumes non-decreasing PTS. Check for backward jumps
   (`pts back` in the log).

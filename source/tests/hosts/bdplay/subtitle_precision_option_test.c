@@ -42,7 +42,7 @@ int main(void){
  picker_world();
  pthread_t thread;unsigned cases=0,base;
  snprintf(option_socket,sizeof option_socket,"ub820.option.missing.%u",(unsigned)getpid());
- /* No hint yet (D10): the clock thread runs on the firmware's whole seconds alone, with no client step. */
+ /* No hint yet: the clock thread runs on the firmware's whole seconds alone, with no client step. */
  setup();assert(!atomic_read(&cks.precision_on));
  assert(!pthread_create(&thread,0,ub_clock_main,0));
  /* The firmware's Draw: the clock thread hands the engine the whole second, with no fractional state. */

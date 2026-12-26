@@ -3,14 +3,13 @@
 # in that tree; copying validated binaries into bin/ is a separate packaging step.
 set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
-WORKSPACE=$(cd -- "$SCRIPT_DIR/../../.." && pwd)
 D=${1:?Usage: build_dropbear.sh patched-source-directory}
 D=$(cd -- "$D" && pwd)
 test -f "$D/localoptions.h" && grep -q UB820_HOME_PATH "$D/localoptions.h" || {
   echo "Apply patch_dropbear.py to a clean Dropbear 2022.83 tree first." >&2
   exit 1
 }
-TC=${UB820_MUSL_TC:-$WORKSPACE/analysis/ssh-runtime/arm-linux-musleabihf-cross/bin}
+TC=${UB820_MUSL_TC:?Set UB820_MUSL_TC to the bin directory of the musl cross toolchain}
 TC=$(cd -- "$TC" && pwd)
 LOG_DIR="$D/ub820-build-logs"
 mkdir -p -- "$LOG_DIR"

@@ -1,4 +1,4 @@
-/* TEXT mode through the real controller (backend.c + text_mode.h) with the
+/* TEXT mode through the real controller (controller.c + text_mode.h) with the
  * real libubsubtext (statically linked, FreeType 2.13.3 for Classic on the
  * host: the player's 2.3.11 is what fw2311 uses on the device) and fakes for
  * UFS, X11/Xdx, UCDD and the loader; the producer and presenter run inline on
@@ -24,6 +24,7 @@ static char play_path[160], lock_path[160], font_path[512], font_dir[100];
 #define UB_TEXT_DIR "/tmp/ub820-text-test/ram"
 #define UB_TEXT_FONT_DIR font_dir
 #define UB_ST_BUNDLED_FONT_PREFIX "/tmp/ub820-text-test/font_"
+#define UB_TEXT_UFONT_DIR "/tmp/ub820-text-test/ufonts"   /* engage's user fonts (UB_ST_USER_FONT_RAM_DIR) */
 /* the helper's files in the test's own directory (never the host's /tmp/ub820_*) */
 #include "features/subtitles/helper/text_publish.h"   /* ub_br_private_write: the handoff as engage writes it */
 #define UB_TEXT_ENC_CHOICE_FILE "/tmp/ub820-text-test/encoding.choice"
@@ -51,8 +52,8 @@ static void text_fail_window(void) {
  snprintf(ub_text_ctl.reason, sizeof ub_text_ctl.reason, "window or buffer could not be opened");
  pthread_mutex_unlock(&ub_text_ctl.lock);
 }
-/* Two-thread tests: the switch thread at SWITCH_SEAM inside a switch, the settings
- * lock held. */
+/* Two-thread tests: the switch thread at SWITCH_SEAM while the test
+ * holds the controller. */
 struct gate2 { pthread_mutex_t m; pthread_cond_t c; int at, go; };
 static struct gate2 g_switch = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
 static void gate2_arrive(struct gate2 *g) { pthread_mutex_lock(&g->m); g->at = 1; pthread_cond_broadcast(&g->c); while (!g->go) pthread_cond_wait(&g->c, &g->m); pthread_mutex_unlock(&g->m); }
@@ -264,20 +265,20 @@ static void reset_all(void) {
  ub_text_room_take(0);   /* no room open */
 }
 /* engage's STYLE snapshot through the controller: its pair handed to TEXT (controller.c style_hand; the read of
- * engage's blob is text_style_pair_test's), then Classic's height as the env tick applies it (style_position) */
+ * engage's blob is text_style_pair_test's), with the controller applying Classic on handoff */
 static uint32_t style_next = 1;
 static void style_take(const char *look, int fp, int pos) {
  struct ub_style_topic t;
  memset(&t, 0, sizeof t);
  t.epoch = 0x5eed; t.generation = style_next++; t.font_percent = (int16_t)fp; t.position = (int16_t)pos;
- ub_test_ctl_lock(); style_hand(&t, look, look ? (uint32_t)strlen(look) : 0); style_position(); ub_test_ctl_unlock();
+ ub_test_ctl_lock(); style_hand(&t, look, look ? (uint32_t)strlen(look) : 0); ub_test_ctl_unlock();
 }
 
 /* ------------------------------------------- the one presenter */
-/* The one presenter (present.c, linked) on backend.c's DAVEX runtime over the fake X11/Xdx/UCDD
+/* The one presenter (present.c, linked) on host_rt.c's DAVEX runtime over the fake X11/Xdx/UCDD
  * (ub_test_presenter; set up again at every reset), driving TEXT's source operations (text_source.h) and,
  * after a switch, PGS's; stepped inline by the test, and by the Close and SessionEnd hooks while they wait
- * for the END. backend.c is its controller: it binds the running engine's session with a new bind_id,
+ * for the END. controller.c binds the running engine's session with a new bind_id,
  * mirrors the display intent and ends the playback at Close and SessionEnd. */
 #define TS(f) (ub_text_src.f)                  /* TEXT's presenter-side state */
 #define WIN_UP() (pres_drt.w.dpy != 0)
@@ -452,7 +453,7 @@ static void shadow_retired_test(void) {
  media_ms = -1;
  cases++;
 }
-/* D in ms (sub_sync.h; PROPOSAL 4.2): TEXT own shows at media time m the picture of
+/* D in ms (sub_sync.h): TEXT own shows at media time m the picture of
  * subtitle time m + D, for a negative fractional D, -5 min and +5 min (clamped); each
  * change of D is a new epoch; once D has an owner the record's seconds are not D. */
 static int text_log_has(const char *what);
@@ -470,7 +471,7 @@ static void text_update_races_d(void) {
 static void sync_ms_test(void) {
  uint32_t e0, bom = 9;
  reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1);
- /* a saved look the library refuses: TEXT shows Classic, it does not fail (PROPOSAL 2.2) */
+ /* a saved look the library refuses: TEXT shows Classic, it does not fail */
  {
   static const char bad[] = "[style]\ntext.color = \xc3\x28\n";
   style_take(bad, 122, -8);
@@ -567,7 +568,7 @@ static void sync_ms_test(void) {
  ub_text_ctl.sync_owned = 0;
  CHECK(!ub_text_start_ms("/mnt/usb/sub/sub.srt", UB_TEXT_OWN, 255, -1250, ub_text_ctl.attrs));
  { int32_t sz[5] = {3, 0, 0, 1, 0}; CHECK(ub_hook_set_attr(sz) == 0); CHECK(ub_text_ctl.sync_ms == -1250 && ub_text_ctl.sync_owned); }
- bd.sync_window = 1;   /* with the window the row is not D's (backend.c) */
+ bd.sync_window = 1;   /* with the window the row is not D's (controller.c) */
  { int32_t a[5] = {4, 0, 0, 0, 2}; e0 = ub_text_ctl.epoch; CHECK(ub_hook_set_attr(a) == 0); CHECK(ub_text_ctl.sync_ms == -1250 && ub_text_ctl.epoch == e0); }
  bd.sync_window = 0;
  ub_text_set_sync_ms(0);
@@ -663,10 +664,10 @@ static void own_edges_test(void) {
  run(100);
  reference((int64_t)media_ms * 90, 2, 255);
  CHECK(nonzero(ref) > 1000 && !memcmp(screen, ref, 1920u * 1080u * 4u));
- /* the 60 Hz shadow run: samples stalled for 200 ms while playing, just
+ /* Simulate 60 Hz output with samples stalled for 200 ms while playing, just
   * after the clear of cue 2 went out ahead of its 4.0 s end. A stall is not a
-  * pause: no replan, nothing discarded or dropped (before the fix this was a
-  * replan whose old-epoch preparations counted as drops) */
+  * pause. Keep the current plan so the prepared frames remain in the
+  * same epoch and none are discarded or counted as late drops. */
  run((uint64_t)(3975 - media_ms));
  {
   uint32_t e0 = ub_text_ctl.epoch, dropped0 = ub_text_dropped_late, disc0 = TS(c.discarded);
@@ -934,6 +935,266 @@ static void restyle_hidden_cue_case(void) {
  media_ms = -1;
  cases++;
 }
+/* ------------------------------------------- the user's fonts (X1-X7, X9-X15) */
+/* engage's owner puts each checked font at UB_TEXT_UFONT_DIR/<16 hex>; here the test does, from the player's fonts:
+ * Letter Gothic (l021014m) and Nimbus Sans (n019th3g), both unlike the fallback's F015T */
+static char uf_buf[1 << 16];
+static void uf_path(char *p, size_t cap, const char *id) { CHECK(snprintf(p, cap, "%s/%s", UB_TEXT_UFONT_DIR, id) < (int)cap); }
+/* a copy of the player's font src as id (pad: its size made up to pad bytes with zeros, 0: as it is), mode */
+static void uf_put(const char *id, const char *src, size_t pad, mode_t mode) {
+ char a[600], z[160];
+ FILE *in, *out;
+ size_t k, n = 0;
+ snprintf(a, sizeof a, "%s/%s", font_dir, src); uf_path(z, sizeof z, id);
+ unlink(z);
+ CHECK((in = fopen(a, "rb")) && (out = fopen(z, "wb")));
+ while ((k = fread(uf_buf, 1, sizeof uf_buf, in)) > 0) { CHECK(fwrite(uf_buf, 1, k, out) == k); n += k; }
+ memset(uf_buf, 0, sizeof uf_buf);
+ while (n < pad) { k = pad - n < sizeof uf_buf ? pad - n : sizeof uf_buf; CHECK(fwrite(uf_buf, 1, k, out) == k); n += k; }
+ fclose(in); CHECK(!fclose(out) && !chmod(z, mode));
+}
+static void uf_clean(void) {
+ DIR *d;
+ struct dirent *e;
+ mkdir(UB_TEXT_UFONT_DIR, 0700);
+ CHECK((d = opendir(UB_TEXT_UFONT_DIR)));
+ while ((e = readdir(d))) if (e->d_name[0] != '.') { char p[160]; uf_path(p, sizeof p, e->d_name); CHECK(!unlink(p)); }
+ closedir(d);
+}
+static int uf_reg(const char *family) {
+ for (unsigned i = 0; i < UB_TEXT_UF_REGS; i++) if (ub_text_uf.reg[i].font && !strcmp(ub_text_uf.reg[i].family, family)) return 1;
+ return 0;
+}
+static unsigned uf_count(void) { unsigned n = 0; for (unsigned i = 0; i < UB_TEXT_UF_REGS; i++) n += ub_text_uf.reg[i].font != 0; return n; }
+static unsigned text_log_count(const char *what);
+/* a look whose [style] names family (and [style.hdr] hdr, when given) */
+static const char *uf_look(char *buf, size_t cap, const char *family, const char *hdr) {
+ if (hdr) snprintf(buf, cap, "preset = yellow\n[style]\nfont.family = %s\n[style.hdr]\nfont.family = %s\n", family, hdr);
+ else snprintf(buf, cap, "preset = yellow\n[style]\nfont.family = %s\n", family);
+ return buf;
+}
+/* the room's preview of look on the black plate, one line, for a profile (UB_SUB_RP_*) */
+static void uf_preview(uint32_t seq, const char *look, uint8_t profile) {
+ struct ub_text_room_req r;
+ memset(&r, 0, sizeof r);
+ r.req = ++room_req_next; r.owner = 7; r.seq = seq; r.profile = profile; r.plate = 4; r.frame = 0; r.sample = 1;
+ r.font_percent = 0; r.position = UB_SUB_ROOM_NO_POSITION; r.look = look; r.look_n = (uint32_t)strlen(look);
+ ub_text_room_take(&r);
+}
+/* a layout the test holds on TEXT's engine in a look naming family: the engine answers EBUSY for that font meanwhile */
+static struct ub_st_layout *uf_hold(const char *family) {
+ const struct ub_subtext_api *A = ub_text_lib.api;
+ struct ub_st_native_attrs na = {sizeof na, 0, -8, 122, 1, 255, 0};
+ struct ub_st_style_doc *d = 0;
+ struct ub_st_style *st = 0;
+ struct ub_st_layout *l = 0;
+ char look[160];
+ uf_look(look, sizeof look, family, 0);
+ CHECK(!A->style_doc_parse(ub_text_lib.e, look, (uint32_t)strlen(look), &d, 0) && !A->style_resolve(ub_text_lib.e, d, UB_ST_PROFILE_SDR, &na, &st));
+ A->style_doc_free(d);
+ CHECK(!A->text_layout(ub_text_lib.e, st, "Hold", &l) && l);
+ A->style_free(st);
+ return l;
+}
+static unsigned uf_wakes;
+static void (*uf_wake_next)(void);
+static void uf_wake_count(void) { uf_wakes++; if (uf_wake_next) uf_wake_next(); }
+static void user_fonts_test(void) {
+ static const char A_[] = "user:00000000000000a1", M_[] = "user:00000000000000b2", F_[] = "user:00000000000000c3", G_[] = "user:00000000000000d4",
+                   H_[] = "user:00000000000000e5", U_[] = "user:00000000000000AB", S_[] = "user:0000000000000051", HD_[] = "user:00000000000000f6";
+ struct ub_text_room_facts rf;
+ struct ub_st_stats st0, st1;
+ char look[256], look2[256];
+ uint8_t *shot = malloc(1920u * 1080u * 4u);
+ unsigned c0, i;
+ uint32_t g0;
+ CHECK(shot);
+ uf_clean();
+ reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1);
+ style_take(0, 122, -8);
+ CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && text_on());
+ CHECK(ub_hook_set_display(0) == 0);
+ media_ms = 0; media_paused = 0; run(1100);
+ media_paused = 1; seek_to(1500); run(300);                  /* cue 1 (1.0-2.5 s) held */
+ CHECK(!uf_count() && !ub_text_uf.maps);
+ memset(&st0, 0, sizeof st0); st0.size = sizeof st0; st1 = st0;
+ /* X1, X13: a look naming a present font (5 MiB: above the engine's 4 MiB default, inside the checker's limits that
+  * TEXT shares): registered under the look's family, borrowed from one mapping, drawn by the styled path in it */
+ uf_put(A_ + 5, "l021014m.ttf", 5u << 20, 0444);
+ CHECK(!ub_text_lib.api->engine_stats(ub_text_lib.e, &st0));
+ uf_preview(1, uf_look(look, sizeof look, A_, 0), UB_SUB_RP_SDR); run(300);
+ CHECK(uf_reg(A_) && uf_count() == 1 && ub_text_uf.maps == 1 && ub_text_room.active);   /* X1, X13 */
+ CHECK(!ub_text_lib.api->engine_stats(ub_text_lib.e, &st1) && st1.styled_layouts > st0.styled_layouts && st1.styled_fallbacks == st0.styled_fallbacks);
+ memcpy(shot, screen, 1920u * 1080u * 4u);
+ /* X2, X9: a look naming a font not there yet: drawn in another font; the environment pass looks for it, at most once a
+  * second, asks once when it is there; the producer registers it at its next step, wakes the presenter, and the
+  * preview's key (its user fonts' generation) reaches the request: drawn again, in it. A1 not wanted any more: released
+  * and unmapped (X4) */
+ uf_preview(2, uf_look(look, sizeof look, M_, 0), UB_SUB_RP_SDR); run(300);
+ CHECK(!uf_reg(M_) && !uf_reg(A_) && !uf_count() && !ub_text_uf.maps && text_log_has("font user:00000000000000a1 released"));   /* X4 */
+ CHECK(!strcmp(ub_text_ctl.uf_missing[UB_TEXT_UF_PREVIEW], M_ + 5) && memcmp(screen, shot, 1920u * 1080u * 4u));
+ memcpy(shot, screen, 1920u * 1080u * 4u);
+ g0 = ub_text_ctl.uf_arrivals;
+ ub_text_env_step(&rf); CHECK(ub_text_ctl.uf_arrivals == g0);  /* not there: nothing */
+ uf_put(M_ + 5, "n019th3g.ttf", 0, 0444);
+ ub_text_env_step(&rf); CHECK(ub_text_ctl.uf_arrivals == g0 + 1u);   /* X2: there, asked once */
+ ub_text_env_step(&rf); CHECK(ub_text_ctl.uf_arrivals == g0 + 1u);
+ c0 = room_shown().count;
+ uf_wakes = 0; uf_wake_next = ub_text_src_wake_presenter; ub_text_src_wake_presenter = uf_wake_count;
+ (void)ub_text_produce();                                    /* the producer's step alone */
+ ub_text_src_wake_presenter = uf_wake_next;
+ CHECK(uf_reg(M_) && uf_wakes > 0);                           /* X2, X9 */
+ run(300);
+ CHECK(ub_text_pv.want.ufonts == __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE) && room_shown().count > c0);   /* X9 */
+ CHECK(memcmp(screen, shot, 1920u * 1080u * 4u));
+ /* X6: a family written in upper case (by hand): the file is the lower-case id, the family keeps its spelling */
+ uf_put("00000000000000ab", "l021014m.ttf", 0, 0444);
+ CHECK(!ub_text_lib.api->engine_stats(ub_text_lib.e, &st0));
+ uf_preview(3, uf_look(look, sizeof look, U_, 0), UB_SUB_RP_SDR); run(300);
+ CHECK(uf_reg(U_) && !uf_reg("user:00000000000000ab") && !uf_reg(M_));
+ CHECK(!ub_text_lib.api->engine_stats(ub_text_lib.e, &st1) && st1.styled_layouts > st0.styled_layouts && st1.styled_fallbacks == st0.styled_fallbacks);
+ /* X3: files engage's owner would not have put there, or bytes the engine refuses: never mapped for long (the mapping
+  * counter back), marked failed for the process, and not tried again once a good font is there under the id */
+ {
+  static const char *const bad[5] = {"0000000000000ba1", "0000000000000ba2", "0000000000000ba3", "0000000000000ba4", "0000000000000ba5"};
+  char p[160], t[160], fam[UB_FONT_FAMILY_BYTES];
+  uint8_t junk[4096];
+  uf_path(p, sizeof p, bad[0]); write_file(p, "", 0, 0444);                                  /* empty */
+  for (i = 0; i < sizeof junk; i++) junk[i] = (uint8_t)(i * 2654435761u >> 13);
+  uf_path(p, sizeof p, bad[1]); write_file(p, junk, sizeof junk, 0444);                      /* not a font */
+  uf_put("00000000000000ff", "n019th3g.ttf", 0, 0444); uf_path(t, sizeof t, "00000000000000ff");
+  uf_path(p, sizeof p, bad[2]); unlink(p); CHECK(!symlink(t, p));                            /* a link to a font */
+  uf_path(p, sizeof p, bad[3]); unlink(p); CHECK(!mkfifo(p, 0444));                          /* a FIFO: never waited on */
+  uf_put(bad[4], "n019th3g.ttf", 0, 0664);                                                    /* others may write */
+  for (i = 0; i < 5; i++) {
+   ub_font_family_put(fam, bad[i]);
+   uf_preview(10 + i, uf_look(look, sizeof look, fam, 0), UB_SUB_RP_SDR); run(200);
+   CHECK(!uf_reg(fam) && !uf_count() && !ub_text_uf.maps && ub_text_uf_failed(bad[i]) && ub_text_room.active);   /* X3 */
+  }
+  for (i = 0; i < 5; i++) {                                    /* good fonts under the same ids: still not tried */
+   uf_path(p, sizeof p, bad[i]); unlink(p); uf_put(bad[i], "n019th3g.ttf", 0, 0444);
+   ub_font_family_put(fam, bad[i]);
+   uf_preview(20 + i, uf_look(look, sizeof look, fam, 0), UB_SUB_RP_SDR); run(200);
+   CHECK(!uf_reg(fam) && !ub_text_uf.maps);                    /* X3 */
+  }
+  CHECK(text_log_count("font user:0000000000000ba5 not usable") == 1);
+ }
+ /* X12: the preview's profile picks the family from its own scope (HDR's section, else inherited from [style]) */
+ uf_put(S_ + 5, "l021014m.ttf", 0, 0444); uf_put(HD_ + 5, "n019th3g.ttf", 0, 0444);
+ uf_preview(30, uf_look(look, sizeof look, S_, HD_), UB_SUB_RP_HDR); run(200);
+ CHECK(uf_reg(HD_) && !uf_reg(S_));                            /* X12 */
+ uf_preview(31, look, UB_SUB_RP_SDR); run(200);
+ CHECK(uf_reg(S_) && !uf_reg(HD_));
+ uf_preview(32, uf_look(look, sizeof look, S_, 0), UB_SUB_RP_HDR); run(200);
+ CHECK(uf_reg(S_) && uf_count() == 1);                         /* inherited */
+ /* X7: the preview's key moves when a user font is registered or released, also by the film: drawn again for the
+  * same request */
+ uf_put(F_ + 5, "n019th3g.ttf", 0, 0444);
+ uf_preview(33, "preset = yellow\n", UB_SUB_RP_SDR); run(300);
+ c0 = room_shown().count; g0 = __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE);
+ style_take(uf_look(look2, sizeof look2, F_, 0), 122, -8); run(300);
+ CHECK(uf_reg(F_) && __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE) != g0 && room_shown().count > c0);   /* X7 */
+ c0 = room_shown().count; g0 = __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE);
+ style_take(0, 122, -8); run(600);
+ CHECK(!uf_reg(F_) && __atomic_load_n(&ub_text_ufonts_gen, __ATOMIC_ACQUIRE) != g0 && room_shown().count > c0);   /* X7 */
+ /* X4: a font a layout still uses is kept (EBUSY) and released at a later sync, once that layout is gone */
+ {
+  struct ub_st_layout *l;
+  uf_preview(34, uf_look(look, sizeof look, F_, 0), UB_SUB_RP_SDR); run(200);
+  CHECK(uf_reg(F_));
+  l = uf_hold(F_);
+  uf_preview(35, "preset = yellow\n", UB_SUB_RP_SDR); run(200);
+  CHECK(uf_reg(F_) && ub_text_uf.maps == 1);                   /* X4: busy, kept and mapped */
+  ub_text_lib.api->layout_free(l); run(50);
+  CHECK(!uf_reg(F_) && !uf_count() && !ub_text_uf.maps);       /* X4: released at the next sync */
+ }
+ /* X5: at most four registered: what no look wants goes first; with four in use by layouts a fifth is not registered
+  * (said once, drawn in another font) until one goes */
+ {
+  static const char *const five[5] = {"0000000000000c01", "0000000000000c02", "0000000000000c03", "0000000000000c04", "0000000000000c05"};
+  struct ub_st_layout *l[4];
+  char fam[5][UB_FONT_FAMILY_BYTES];
+  for (i = 0; i < 5; i++) { uf_put(five[i], i & 1 ? "n019th3g.ttf" : "l021014m.ttf", 0, 0444); ub_font_family_put(fam[i], five[i]); }
+  for (i = 0; i < 4; i++) {
+   uf_preview(40 + i, uf_look(look, sizeof look, fam[i], 0), UB_SUB_RP_SDR); run(200);
+   CHECK(uf_reg(fam[i]));
+   l[i] = uf_hold(fam[i]);
+  }
+  CHECK(uf_count() == 4);
+  uf_preview(44, uf_look(look, sizeof look, fam[4], 0), UB_SUB_RP_SDR); run(200);
+  CHECK(!uf_reg(fam[4]) && uf_count() == 4 && ub_text_room.active);   /* X5 */
+  uf_preview(45, look, UB_SUB_RP_SDR); run(200);
+  CHECK(!uf_reg(fam[4]) && text_log_count("font user:0000000000000c05 not registered now: 4 user fonts in use") == 1);   /* X5: once */
+  for (i = 0; i < 4; i++) ub_text_lib.api->layout_free(l[i]);
+  run(50);
+  CHECK(uf_reg(fam[4]) && uf_count() == 1);                    /* X5: the others went, the fifth came */
+ }
+ /* X10, X14: no font slot in the engine (as no memory): not marked; tried again after a release. The film's look names
+  * G while the room's preview holds H and the engine has no slot left: the held cue is drawn without G; the room
+  * ends, H goes, G comes, and the cue already shown is drawn again in G */
+ {
+  uint32_t fill[16], nfill = 0, id;
+  struct ub_st_font_opts fo = {sizeof fo, UB_ST_BACKEND_FT213, 0, 0, "test:fill"};
+  char p[600];
+  int rc;
+  uf_put(G_ + 5, "l021014m.ttf", 0, 0444); uf_put(H_ + 5, "n019th3g.ttf", 0, 0444);
+  uf_preview(50, uf_look(look, sizeof look, H_, 0), UB_SUB_RP_SDR); run(200);
+  CHECK(uf_reg(H_));
+  snprintf(p, sizeof p, "%s/f015003t.ttf", font_dir);
+  while (nfill < 16 && !(rc = ub_text_lib.api->font_add_path(ub_text_lib.e, p, &fo, &id))) fill[nfill++] = id;
+  CHECK(rc == UB_ST_ELIMIT && nfill > 0);
+  style_take(uf_look(look2, sizeof look2, G_, 0), 122, -8); run(300);
+  CHECK(!uf_reg(G_) && !ub_text_uf_failed(G_ + 5) && text_log_has("font user:00000000000000d4 not registered now (-3)"));   /* X10 */
+  room_off(); run(300);
+  CHECK(uf_reg(G_) && !uf_reg(H_) && !ub_text_room.active);   /* X10: registered after the release */
+  {
+   uint32_t gid = 0;
+   struct ub_st_font_opts go = {sizeof go, UB_ST_BACKEND_FT213, 0, 0, G_};
+   char gp[160];
+   uf_path(gp, sizeof gp, G_ + 5);
+   CHECK(!R->font_add_path(re, gp, &go, &gid));
+   ref_look = look2; reference((int64_t)media_ms * 90, 0, 255);
+   CHECK(nonzero(ref) > 1000 && !memcmp(screen, ref, 1920u * 1080u * 4u));   /* X14: the held cue drawn again in G */
+   CHECK(!R->font_remove(re, gid));
+   ref_look = 0;
+  }
+  for (i = 0; i < nfill; i++) CHECK(!ub_text_lib.api->font_remove(ub_text_lib.e, fill[i]));
+ }
+ /* X11: the film's look through six user fonts, one after another: each earlier one is released right after the
+  * slots' memory is freed (not at the next look), so never more than one stays and the cap is never met. Held on the
+  * file's last cue (nothing prepared ahead in an older look keeps a font busy) */
+ {
+  char fam[UB_FONT_FAMILY_BYTES], id[UB_FONT_ID_HEX + 1];
+  seek_to(7030); run(300);
+  CHECK(nonzero(screen) > 0);
+  for (i = 0; i < 6; i++) {
+   snprintf(id, sizeof id, "00000000000000%02x", 0x70 + i);
+   uf_put(id, i & 1 ? "n019th3g.ttf" : "l021014m.ttf", 0, 0444); ub_font_family_put(fam, id);
+   style_take(uf_look(look2, sizeof look2, fam, 0), 122, -8); run(300);
+   CHECK(uf_reg(fam) && uf_count() == 1);                      /* X11 */
+  }
+  CHECK(text_log_count("user fonts in use") == 1);           /* X11: only X5's fifth was ever refused for the cap */
+ }
+ /* X15: the session ends: the film's font goes; a preview still open keeps its own; the room ends with no session: the
+  * producer is woken and its sync releases it */
+ {
+  uint32_t w;
+  uf_preview(60, uf_look(look, sizeof look, M_, 0), UB_SUB_RP_SDR); run(200);
+  CHECK(uf_reg(M_) && uf_count() == 2);
+  CHECK(hook_close() == 0); run(200);
+  CHECK(!ub_text_ctl.want && uf_reg(M_) && uf_count() == 1);   /* X15: the film's went, the preview's stays */
+  w = ub_precision_wake_generation(&ub_text_wake_prod);
+  room_off();
+  CHECK(ub_precision_wake_generation(&ub_text_wake_prod) != w);   /* X15: the producer woken */
+  run(50);
+  CHECK(!uf_count() && !ub_text_uf.maps);                       /* X15 */
+ }
+ style_take(0, 122, -8);
+ uf_clean();
+ free(shot);
+ media_paused = 0; media_ms = -1;
+ cases++;
+}
 /* play_dat held by its owner (the player's srt thread reads it under the lock about once a
  * second): a switch made then must not lose settings */
 static int held_fd = -1;
@@ -944,7 +1205,7 @@ static void hold_playdat(int on) {
 /* One external-subtitle product, every engine the same settings. Each switch, TEXT -> PGS
  * -> TEXT -> PGS, hands over the settings of now: the OPTIONS changes the player sent (Sync,
  * Size, Position), with play_dat not yet written (stock writes it after its Set_Attr) and
- * held by its owner during every switch (m1). */
+ * held by its owner during every switch. */
 /* Through the one presenter (ops mode) each switch is also one inside the playback: the old binding
  * released and the window cleared with one commit, kept (no second XOpenDisplay), the new engine bound under
  * a new bind_id; no slot of a retired session stays READY or SHOWN. */
@@ -981,8 +1242,8 @@ static void handover_test(void) {
  CHECK(ub_hook_set_attr(sy) == 0 && ub_hook_set_attr(sz) == 0 && ub_hook_set_attr(ps) == 0);
  hold_playdat(1);
  ub_test_ctl_lock(); rc = scoped_select("/mnt/usb/sub/movie.sup", SEL_RELOAD); ub_test_ctl_unlock();               /* TEXT own -> PGS */
- CHECK(rc == UB_OK && pgs_on() && !text_on() && sync_now() == 0 && ub_pgs_ctl.sync_ms == 0);   /* another file: its own D (none remembered: 0); since 6d D follows the
-                                                                                * source on every switch, as a SELECT / RELOAD always did (replace_file) */
+ CHECK(rc == UB_OK && pgs_on() && !text_on() && sync_now() == 0 && ub_pgs_ctl.sync_ms == 0);   /* D follows the selected file on every switch.
+                                                                                * No offset is remembered for this file, so D is zero. */
  ops_switched(UB_SRC_PGS); CHECK(nonzero(screen) == 0);                        /* TEXT's cue cleared by the switch */
  sy[4] = 4; CHECK(ub_hook_set_attr(sy) == 0);                                              /* Sync under PGS */
  ub_test_ctl_lock(); rc = scoped_select("/mnt/usb/sub/sub.srt", SEL_RELOAD); ub_test_ctl_unlock();                  /* PGS -> TEXT own */
@@ -1017,9 +1278,9 @@ static const int32_t *player_rec;
 static void player_fn(void) { (void)ub_hook_set_attr(player_rec); }
 static int switch_rc;
 static void text_select_fn(void) { ub_test_ctl_lock(); switch_rc = scoped_select("/mnt/usb/sub/sub.srt", SEL_RELOAD); ub_test_ctl_unlock(); }
-/* PGS ->
- * TEXT, the settings read; an OPTIONS Sync then: TEXT must get it (fails with the settings lock
- * made a no-op). */
+/* Switch from PGS to
+ * TEXT and post an OPTIONS Sync change after the controller reads the settings.
+ * The controller must apply the change to the new TEXT session. */
 static void race_test(void) {
  static const int32_t sync7[5] = {4, 0, 0, 0, 7};
  struct worker p, h;
@@ -1036,7 +1297,7 @@ static void race_test(void) {
  gate2_wait_at(&g_switch);                                          /* the settings read, TEXT not started */
  ub_test_switch_seam = 0;
  CHECK(!pthread_create(&p.t, 0, worker_main, &p));
- (void)worker_ended_within(&p, 200);                                /* with the lock it waits for TEXT */
+ (void)worker_ended_within(&p, 200);                                /* let the player thread post during the switch */
  gate2_release(&g_switch);
  pthread_join(h.t, 0); pthread_join(p.t, 0);
  CHECK(switch_rc == UB_OK && text_on() && ub_text_ctl.sync_ms == 7000 && ub_text_ctl.attrs[4] == 0 && bd.settings.rec[4] == 0 && sync_now() == 7000);
@@ -1045,7 +1306,7 @@ static void race_test(void) {
  CHECK(!WIN_UP() && ops_health().state == UB_P_IDLE);
  cases++;
 }
-/* The 60 Hz soak round: the typical glyphs are warm after a restyle (a catch-up
+/* At 60 Hz, the typical glyphs are warm after a restyle (a catch-up
  * after a seek prepares without a cache miss); a clear 20 ms before the next cue is not
  * sent on its own (the next cue's commit clears it), one 500 ms before is; the window stays
  * mapped through a 5 s gap, so a catch-up after a seek does not pay the map. */
@@ -1091,8 +1352,8 @@ static void soak60_test(void) {
 }
 
 /* The output profile at 60 Hz (24p Output Off; on the player, fw 1.82 with Helper): mocserver answered HdrInfo 0
- * for one query about every 4 s while the output stayed SDR, and each 0 used to restyle and redraw the cue on
- * screen (twice: to unknown and back). Replayed through the real observer (output_observer.h) and TEXT's
+ * for one query about every 4 s while the output stayed SDR, so a zero must preserve the current
+ * profile. Replayed through the real observer (output_observer.h) and TEXT's
  * environment step, with the player's answers per 1 s query: the first answer 0 (playback starting, as at 24p),
  * then 1, the FrameRate 3 (24p Automatic) changing to 2 (Off) during playback, then 0 at the queries the log
  * shows (9, 13, 17, 25, 30 ... 62 s after the first 1). A steady SDR output never restyles, redraws or drops a
@@ -1406,7 +1667,7 @@ static void held_clear_test(void) {
   run(300);
   CHECK(nonzero(screen) > 0 && TS(c.clears) == c0);    /* and stays while paused */
   media_paused = 0; clock_in((uint64_t)media_ms * 45u, sim_ms, 1); last_sample = sim_ms;
-  run(1);                                                     /* the first step after the resume sample (M4): */
+  run(1);                                                     /* the first step after the resume sample: */
   CHECK(nonzero(screen) > 0 && TS(c.clears) == c0);    /* A2 stays, the disarmed clear is not sent early */
   run(199);                                                   /* playing again: B2 */
   CHECK(nonzero(screen) > 0 && media_ms > 61030);
@@ -1441,7 +1702,7 @@ static void overtake_hook(void) { CHECK(ub_text_choose_encoding(hook_key, UB_ST_
  * when it is opened again (this process's memory, the stick's entry by key); the next file
  * reads its own; a file that did not parse opens with a new choice. */
 /* Classic's height saved in the Subtitle Configurator holds for the rest of
- * the film (it snapped back: the status's position was read and dropped). A save with
+ * the film. A save with
  * another height moves the cue; a size record after it keeps that height; the player's
  * own Position record still wins after that. */
 static int top_row(void) { uint32_t y, x; for (y = 0; y < 1080; y++) for (x = 0; x < 1920; x++) if (((const uint32_t *)(const void *)screen)[y * 1920 + x]) return (int)y; return -1; }
@@ -1462,7 +1723,7 @@ static void classic_height_test(void) {
  style_take(0, 125, 6); run(60);  /* another save, same height: nothing moves */
  CHECK(ub_text_ctl.attrs[2] == -6);
  /* the controller keeps the saved height too: a RELOAD in the same playback starts TEXT with it
-  * (it came back as the film's -8) */
+  * instead of reverting to the film's initial -8 */
  CHECK(bd.settings.rec[2] == -6);
  ub_test_ctl_lock(); CHECK(scoped_select("/mnt/usb/sub/sub.srt", SEL_RELOAD) == UB_OK); ub_test_ctl_unlock(); run(1300);
  CHECK(text_on()); CHECK(ub_text_ctl.attrs[2] == -6); CHECK(top_row() > 0);
@@ -1480,7 +1741,36 @@ static void classic_height_test(void) {
  media_ms = -1;
  cases++;
 }
-/* engine_completion (commit C): a choice's outcome and its install are decided by one liveness
+/* The record when the library ranks no readings (its enc_choice fails; an older library has none): the reading that
+ * parsed is its one candidate and its detection, flagged Unicode only for a Unicode reading (text_mode.h, the record's
+ * fallback after the parse). */
+static int enc_choice_fail(struct ub_st_engine *e, const void *bytes, uint32_t n, int32_t charcode, struct ub_st_enc_choice *out) {
+ (void)e; (void)bytes; (void)n; (void)charcode; (void)out;
+ return UB_ST_EINVAL;
+}
+static void encoding_record_fallback_test(void) {
+ static struct ub_subtext_api unranked;
+ const struct ub_subtext_api *real;
+ struct ub_enc_choice rc;
+ uint32_t bom;
+ reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1);
+ unlink(UB_TEXT_ENC_CHOICE_FILE);
+ memset(ub_text_enc_mem, 0, sizeof ub_text_enc_mem);
+ real = ub_text_lib.api; unranked = *real; unranked.enc_choice = enc_choice_fail; ub_text_lib.api = &unranked;
+ CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && text_on());
+ media_ms = 0; media_paused = 0; run(100);
+ CHECK(text_encoding(&bom) == UB_ST_ENC_UTF8 && choice_read(&rc) && rc.count == 1 && rc.detected == UB_ST_ENC_UTF8 &&
+       rc.cand[0].enc == UB_ST_ENC_UTF8 && rc.cand[0].score == 100 && (rc.flags & UB_ENC_UNICODE));
+ CHECK(ub_hook_close() == 0); run(10);
+ CHECK(ub_hook_open("/mnt/usb/sub/pl1250.srt") == 0 && text_on()); run(100);
+ CHECK(text_encoding(&bom) == UB_ST_ENC_CP1250 && choice_read(&rc) && rc.count == 1 && rc.detected == UB_ST_ENC_CP1250 &&
+       rc.cand[0].enc == UB_ST_ENC_CP1250 && !(rc.flags & UB_ENC_UNICODE));
+ CHECK(ub_hook_close() == 0); run(10);
+ ub_text_lib.api = real;
+ media_ms = -1;
+ cases++;
+}
+/* engine_completion: a choice's outcome and its install are decided by one liveness
  * read, in ub_text_choice_done_locked. E1 while TEXT re-reads (the reparse seam: after the first validity check,
  * before the parse): the outcome GONE and nothing installed (the epoch, the cues, the encoding, the choice in force
  * unchanged) and nothing remembered, for an APPLIED and for a parse's REFUSED; the same choices live: kept. */
@@ -1937,7 +2227,7 @@ static void sol_r1_room_case(void) {
  cases++;
 }
 
-/* ---------------------------- the presenter cutover's seams */
+/* ---------------------------- presenter test hooks */
 /* with no film clock at all, the room ends (its end is committed: cleared); and
  * with the viewer's Off and no clock, a new room's picture is shown and its end goes back to hidden */
 static void sol5_no_clock_case(void) {
@@ -2039,7 +2329,7 @@ static void m2_case(void) {
  CHECK(hook_close() == 0);
  cases++;
 }
-/* 6g: the room ends (ROOM_STOP, or its session gone) while a picture's commit waits for its send: the picture lands
+/* The room ends (ROOM_STOP, or its session gone) while a picture's commit waits for its send: the picture lands
  * (a refusal at the authorisation would keep it in the window as pending damage, sent with the next
  * commit), but it is no longer the room's request: nothing is recorded for ROOM_SHOWN, and the next
  * prepare clears */
@@ -2067,7 +2357,7 @@ static void stop_in_wait_case(void) {
  CHECK(hook_close() == 0);
  cases++;
 }
-/* m6: with the presenter's "no clock" (INT64_MIN) and TEXT's own clock valid, as while an old binding is
+/* With the presenter's "no clock" (INT64_MIN) and TEXT's own clock valid, as while an old binding is
  * attached during an Open's probe, prepare() answers nothing of the film (and never computes on INT64_MIN:
  * with D < 0 that overflowed, which UBSan stops) */
 static void m6_case(void) {
@@ -2083,8 +2373,8 @@ static void m6_case(void) {
  media_ms = -1;
  cases++;
 }
-/* (display and binding transitions under the settings lock) and m7 (a reload binds with the display
- * intent of then): the viewer's toggle (Set_DisplayMode inside the popup's External row) from the player's
+/* A reload binds with the display intent in effect at the time of binding. Post
+ * the viewer's toggle (Set_DisplayMode inside the popup's External row) from the player's
  * thread at exact points of Helper's switch and of its display command */
 static int popup_on;
 static int popup_original(int how) { (void)how; return ub_hook_set_display(popup_on ? 0u : 1u); }
@@ -2136,8 +2426,8 @@ static void seam_display_case(void) {
  run(100);
  CHECK(hidden_now());
  cases++;
- /* C (m7): Helper's RELOAD while the viewer's Off comes during its unlocked probe: the new binding starts
-  * hidden (it was shown with the intent read before the probe) */
+ /* C: Helper's RELOAD while the viewer's Off comes during its unlocked probe: the new binding starts
+  * hidden even though the viewer wanted it visible before the probe */
  popup_toggle(1); run(300); CHECK(nonzero(screen) > 0 && mapped);
  read_hook = viewer_off;
  ub_test_ctl_lock(); switch_rc = scoped_select("/mnt/usb/sub/sub.srt", SEL_RELOAD); ub_test_ctl_unlock();
@@ -2151,7 +2441,7 @@ static void seam_display_case(void) {
 }
 /* A cue's end that came due while the subtitles
  * were hidden is applied before the first frame after they are shown again. With Helper the clock lane runs
- * only while subtitles are shown (backend.c subtitle_live): while hidden the one estimator (media_clock.h)
+ * only while subtitles are shown (controller.c subtitle_live): while hidden the one estimator (media_clock.h)
  * keeps the last lane sample (not fresh, not extrapolated) and, 1.5 s after it, takes the stock Draw hook's
  * whole seconds. The replay runs the clock as on the player: the lane while shown (its first answer 40 ms
  * after it is asked again, then every 20 ms), Draw's second while hidden (5 ms after it begins, none while
@@ -2307,7 +2597,7 @@ static void ops_cases(void) {
 
 /* PR15: TEXT's slots at close and reuse with the producer and the presenter on their own
  * threads (the engine's producer loop; present.c's thread), the clock fed in real time by this thread
- * (which also wakes the presenter, as the clock thread and the producer will at the cutover):
+ * (which also wakes the presenter, as the clock thread and producer do):
  * a session started, bound, shown, ended while commits may be in flight (END confirmed through the
  * waiter), started again, PR15_CYCLES times. After every END no slot is SHOWN or BUSY and none of an
  * earlier session is held; the retired session's are FREE (release() frees its later epochs too) but a slot
@@ -2347,7 +2637,7 @@ static void pr15_threads(void) {
    * hang), so "shown" never rests on the presenter beating a 10-40 ms window on a loaded host */
   while (real_ms() < until || (!cycle && !ops_health().commits && real_ms() < t0 + 5000)) {
    clock_in((media0 + (real_ms() - t0)) * 45u, real_ms(), 1);
-   ub_pres_wake();                                             /* as the clock thread and the producer will */
+   ub_pres_wake();                                             /* as the clock thread and the producer do */
    usleep(4000);
   }
   commits = ops_health().commits;
@@ -2374,11 +2664,11 @@ static void pr15_threads(void) {
  cases++;
 }
 
-/* ------------------------------------------- files of 4 MiB (gate T25-T33, TXT-HOST-4MIB) */
+/* ------------------------------------------- files of 4 MiB */
 /* Valid files up to the 4 MiB limit load, through TEXT's own entry with the engine the
  * player gets (24 MiB heap, the ROM fonts, the glyph cache): every cue of the file, no
  * ENOMEM, cold (a new session: the old file freed first) and warm (a re-read in another
- * encoding while the old cues are still held). Rule (fixed before measuring): READY with
+ * encoding while the old cues are still held). Required: READY with
  * exactly the generated cue count, the encoding read as expected, and after the load at
  * most BIG_HEAP_AFTER of the heap in use, so the slots' layouts and the cache keep 6 MiB;
  * the densest one is then drawn. Dense: two lines a cue (about 38 000 cues); sparse: six
@@ -2390,8 +2680,8 @@ static void pr15_threads(void) {
  * spare, and an ENOMEM there keeps the old text (the re-read is refused, nothing lost). */
 #define BIG_SIZE (4u << 20)
 #define BIG_HEAP_AFTER (18u << 20)
-/* Added after the first measurement (13.4 MiB with the line-at-a-time reading, 19.3 MiB
- * with a decoded copy of the file): the heap's peak over every load, the warm re-reads
+/* Reading one line at a time peaks at 13.4 MiB compared with 19.3 MiB
+ * with a decoded copy of the file. The peak over the loads above, warm re-reads
  * included, stays 8 MiB under the 24 MiB cap (a look's layouts in the slots). */
 #define BIG_HEAP_PEAK (16u << 20)
 enum { BL_CP1251, BL_KOI8R, BL_CP1253, BL_CP1256, BL_CP1250, BL_UTF8 };
@@ -2463,15 +2753,15 @@ static void big_add(const char *path, uint8_t *data, uint32_t n, uint32_t cues, 
 }
 static void big_make(void) {
  static const struct { const char *path; int which; unsigned lines; int utf16; uint32_t size, enc; } spec[] = {
-  {"/mnt/usb/sub/big-utf8-sparse.srt", BL_UTF8, 6, 0, BIG_SIZE, UB_ST_ENC_UTF8},             /* T25 */
-  {"/mnt/usb/sub/big-utf16le.srt", BL_UTF8, 2, 1, BIG_SIZE, UB_ST_ENC_UTF16LE},             /* T27 */
-  {"/mnt/usb/sub/big-utf16be.srt", BL_UTF8, 2, 2, BIG_SIZE, UB_ST_ENC_UTF16BE},             /* T28 */
-  {"/mnt/usb/sub/big-cp1250.srt", BL_CP1250, 2, 0, BIG_SIZE, UB_ST_ENC_CP1250},              /* T29 */
-  {"/mnt/usb/sub/big-cp1251-dense.srt", BL_CP1251, 2, 0, BIG_SIZE, UB_ST_ENC_CP1251},        /* T30 */
-  {"/mnt/usb/sub/big-cp1251-sparse.srt", BL_CP1251, 6, 0, BIG_SIZE, UB_ST_ENC_CP1251},       /* T31 */
-  {"/mnt/usb/sub/big-cp1253.srt", BL_CP1253, 2, 0, BIG_SIZE, UB_ST_ENC_CP1253},              /* T32 */
-  {"/mnt/usb/sub/big-cp1256.srt", BL_CP1256, 2, 0, BIG_SIZE, UB_ST_ENC_CP1256},              /* the gate's harness case */
-  {"/mnt/usb/sub/big-koi8r.srt", BL_KOI8R, 2, 0, BIG_SIZE, 0},                               /* T33: read as KOI8-R by choice */
+  {"/mnt/usb/sub/big-utf8-sparse.srt", BL_UTF8, 6, 0, BIG_SIZE, UB_ST_ENC_UTF8},
+  {"/mnt/usb/sub/big-utf16le.srt", BL_UTF8, 2, 1, BIG_SIZE, UB_ST_ENC_UTF16LE},
+  {"/mnt/usb/sub/big-utf16be.srt", BL_UTF8, 2, 2, BIG_SIZE, UB_ST_ENC_UTF16BE},
+  {"/mnt/usb/sub/big-cp1250.srt", BL_CP1250, 2, 0, BIG_SIZE, UB_ST_ENC_CP1250},
+  {"/mnt/usb/sub/big-cp1251-dense.srt", BL_CP1251, 2, 0, BIG_SIZE, UB_ST_ENC_CP1251},
+  {"/mnt/usb/sub/big-cp1251-sparse.srt", BL_CP1251, 6, 0, BIG_SIZE, UB_ST_ENC_CP1251},
+  {"/mnt/usb/sub/big-cp1253.srt", BL_CP1253, 2, 0, BIG_SIZE, UB_ST_ENC_CP1253},
+  {"/mnt/usb/sub/big-cp1256.srt", BL_CP1256, 2, 0, BIG_SIZE, UB_ST_ENC_CP1256},              /* Arabic */
+  {"/mnt/usb/sub/big-koi8r.srt", BL_KOI8R, 2, 0, BIG_SIZE, 0},                               /* read as KOI8-R by choice */
   {"/mnt/usb/sub/big-cp1251-minus1.srt", BL_CP1251, 2, 0, BIG_SIZE - 1u, UB_ST_ENC_CP1251}}; /* 4 MiB - 1 */
  unsigned i;
  for (i = 0; i < sizeof spec / sizeof spec[0]; i++) {
@@ -2482,7 +2772,7 @@ static void big_make(void) {
  {
   uint8_t *d = malloc(BIG_SIZE);
   CHECK(d);
-  big_add("/mnt/usb/sub/big-utf8-tiny.srt", d, BIG_SIZE, big_tiny(d, BIG_SIZE, 190000u), UB_ST_ENC_UTF8);   /* T26 */
+  big_add("/mnt/usb/sub/big-utf8-tiny.srt", d, BIG_SIZE, big_tiny(d, BIG_SIZE, 190000u), UB_ST_ENC_UTF8);
  }
 }
 static uint32_t big_expect(const char *path, uint32_t *enc) {
@@ -2515,7 +2805,7 @@ static void big_ready(const char *path, uint32_t enc_want) {
   CHECK(0);
  }
 }
-/* D2 (TXT-HOST-TMPLAYER): the format comes from the content, never the name: TMPlayer in an .srt
+/* The format comes from the content, never the name: TMPlayer in an .srt
  * READY with the cues of its source (times, ends, lines), SRT in sub.txt READY, MicroDVD refused
  * as not subtitles (stock refused it too); each through TEXT's own entry. */
 static int text_cue(uint32_t i, int64_t a, int64_t b, const char *t) {
@@ -2535,7 +2825,7 @@ static void formats_test(void) {
  run(50);
  ready_now(&en);
  CHECK(en.ready && !en.failed && en.cues == 2 && text_cue(0, 90000, 180000, "Z pliku .txt"));
- {   /* UTF-32 (D6): read, its encoding said; the text decoded */
+ {   /* UTF-32: read, its encoding said; the text decoded */
   static const char *const p32[2] = {"/mnt/usb/sub/utf32le.srt", "/mnt/usb/sub/utf32be.srt"};
   uint32_t k, bom;
   for (k = 0; k < 2; k++) {
@@ -2546,7 +2836,7 @@ static void formats_test(void) {
    CHECK(text_encoding(&bom) == (k ? UB_ST_ENC_UTF32BE : UB_ST_ENC_UTF32LE) && bom == 4);
   }
  }
- /* D5: a file read with losses: READY, PARTIAL, every kind said, one log line each part; a file without: COMPLETE */
+ /* A file read with losses: READY, PARTIAL, every kind said, one log line each part; a file without: COMPLETE */
  CHECK(!ub_text_start_ms("/mnt/usb/sub/lossy.srt", UB_TEXT_OWN, 255, 0, 0));
  run(50);
  ready_now(&en);
@@ -2648,7 +2938,7 @@ int main(int argc, char **argv) {
                             "6\n00:00:05,070 --> 00:00:05,500\nNaprawde koniec.\n";
   files[nfiles++] = (struct fake_file){"/mnt/usb/sub/gap.srt", (const uint8_t *)gap, sizeof gap - 1};
  }
- {   /* a cue every 2 s, 1.5 s long, for 82 s (as the 60 Hz pass's file on the player) */
+ {   /* a cue every 2 s, 1.5 s long, for 82 s */
   static char obs60[41 * 48];
   size_t k, at = 0;
   for (k = 0; k < 41; k++)
@@ -2704,7 +2994,7 @@ int main(int argc, char **argv) {
   static const char blank_cues[] = "1\n00:00:01,000 --> 00:00:02,000\n\n2\n00:00:03,000 --> 00:00:04,000\n\n";
   files[nfiles++] = (struct fake_file){"/mnt/usb/sub/blank_cues.srt", (const uint8_t *)blank_cues, sizeof blank_cues - 1};
  }
- {   /* D2 (gate T39-T41): TMPlayer in an .srt, SRT in a .txt, MicroDVD */
+ {   /* TMPlayer in an .srt, SRT in a .txt, MicroDVD */
   static const char tmp[] = "00:00:01:Pierwsza|linia\n00:00:03:Druga\n0:00:10,1=Trzecia\n0:00:10,2=jeszcze\n";
   static const char srt_txt[] = "1\n00:00:01,000 --> 00:00:02,000\nZ pliku .txt\n\n2\n00:00:03,000 --> 00:00:04,000\nDwa\n";
   static const char mdvd[] = "{25}{50}MicroDVD\n{75}{100}nie\n";
@@ -2712,7 +3002,7 @@ int main(int argc, char **argv) {
   files[nfiles++] = (struct fake_file){"/mnt/usb/sub/sub.txt", (const uint8_t *)srt_txt, sizeof srt_txt - 1};
   files[nfiles++] = (struct fake_file){"/mnt/usb/sub/mdvd.txt", (const uint8_t *)mdvd, sizeof mdvd - 1};
  }
- {   /* D5 (gate T44, T46, T49, T50-T52): a file that loads with losses of every kind */
+ {   /* a file that loads with losses of every kind */
   static char lossy[4096];
   int n = snprintf(lossy, sizeof lossy, "\xEF\xBB\xBF" "1\n00:00:01,000 --> 00:00:02,000\nZ\xff" "ly bajt\n\n"        /* invalid UTF-8: U+FFFD */
                    "2\n00:00:03,000 -> 00:00:04,000\nzgubiony\n\n"                                               /* a broken timing line */
@@ -2727,7 +3017,7 @@ int main(int argc, char **argv) {
   static const char dialogue[] = "1\n00:00:01,000 --> 00:00:02,000\nPociag\n10:30 -> 11:30\n";
   files[nfiles++] = (struct fake_file){"/mnt/usb/sub/dialogue.srt", (const uint8_t *)dialogue, sizeof dialogue - 1};
  }
- {   /* D6 (gate T42/T43): UTF-32 by its BOM, little and big endian, with a letter beyond ASCII */
+ {   /* UTF-32 by its BOM, little and big endian, with a letter beyond ASCII */
   static const char src[] = "1\n00:00:01,000 --> 00:00:02,000\nZa\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87\n";
   static uint8_t le[4 * sizeof src], be[4 * sizeof src];
   uint32_t n = 0, cp, i = 0, k;
@@ -2760,6 +3050,7 @@ int main(int argc, char **argv) {
  own_edges_test();
  room_test();
  restyle_hidden_cue_case();
+ user_fonts_test();
  sync_ms_test();
  handover_test();
  race_test();
@@ -2774,6 +3065,7 @@ int main(int argc, char **argv) {
  formats_test();
  cjk_test();
  encoding_choice_test();
+ encoding_record_fallback_test();
  engine_completion_test();
  ops_cases();
  sol_r1_text_case();
@@ -2788,6 +3080,6 @@ int main(int argc, char **argv) {
  classic_height_test();
  CHECK(text_dir_others(0) == 0);  /* after every scenario's states, failures, re-reads and summaries */
  pr15_threads();                  /* last: its threads stay */
- printf("subtitle_text_test passed: %u scenarios; %s; shadow retired (handoff, start refused), D in ms (negative fractional, -5 min, +5 min clamped, new epochs, record seconds ignored once owned), own (native closed, exact pixels on 0x333, map ahead, partial Set_Attr records, Off/On, seek back, level, the facts without a status file, close), room (the STYLE pair and its generation incl. 32-bit ones, ROOM_ENGINE's facts, the controller's preview request with plate, bars and film cue, the picture recorded for ROOM_SHOWN, the request's number as its key, bundled font arriving, a look above 64 KiB refused, a stopped request's late picture not recorded, GREEN and its COMMIT scope), a look saved while the cue of now is off screen (the room's preview, the viewer's Off; paused) shown on it when it comes back, 60 Hz soak (glyphs warm after a restyle, a clear just before a cue merged, mapped through a gap), the output profile at 60 Hz (the player's HdrInfo 0 answers replayed through the observer: no restyle, redraw or drop on steady SDR; HDR10+ as PQ (8) restyles and redraws once, kept through a 0; DV (10) its own profile, DV to SDR (12) SDR), start clock (a cue that ended during the parse past, not dropped; a catch-up after the parse; an empty gap leaves the cold start to the first cue; the parse with no engine bound), readiness (cues, a valid file without cues, zero bytes, BOM bytes as text, a blank UTF-16 file, not subtitles, empty cues, over 4 MiB, unreadable, a window failure keeping ready, a new session and Stop clearing the receipt), held clear (a sample stall sends it, a pause before its submit keeps the cue, a delayed step past a missed cue, a restyle while held, a warm-up error, the 30 s idle deadline with a cue near, a 24p grid inherited), own edges (restyle at a boundary, a 200 ms stall with Draw repeating, pause before a committed boundary, paused 60 ms cue, second Open), handover (TEXT -> PGS -> TEXT -> PGS with play_dat stale and held), two threads (OPTIONS during PGS -> TEXT), failure (one retry, then recovery; size, library, unreadable file), CJK fallback (ZYXiHei mapped once, in place; ideographs drawn in Classic), encoding chooser per file (the record, applied with a new epoch, refused with the old text kept, overtaken, cancelled or overtaken mid re-read and a file changed in place: nothing installed, the controller's key, Not now, the choice again from memory and the stick's entry, the next file its own, gone, a parse failure reopened); through the one presenter and TEXT's source operations: own, own edges, room, 60 Hz soak and held clear with the same expectations, the handover (TEXT -> PGS -> TEXT -> PGS) and the two-thread switch with both sources bound in turn (each switch a new binding: the window kept and cleared once, nothing of the old session held), a slot finished for a retired session never READY, one published between an END's release and the retirement never drawn and freed by the next binding, a new session and a restart in place drawing only their own frames, the room's picture while Off and back to hidden, with no film clock its end and a new picture while Off (back to hidden), a refused preview commit while the next picture is not made (the presenter waits, nothing written) and while Off (never unmapped), no film answer to the presenter's no-clock prepare, the viewer's Set_DisplayMode inside Helper's RELOAD, inside Helper's display command and during a RELOAD's probe (the binding ends hidden), %u start/show/END cycles with the producer and the presenter on their own threads (%u slots published between an END's release and the retirement, held until the next binding)\n", cases, big_summary, (unsigned)PR15_CYCLES, pr15_held);
+ printf("subtitle_text_test passed: %u scenarios; %s; shadow retired (handoff, start refused), D in ms (negative fractional, -5 min, +5 min clamped, new epochs, record seconds ignored once owned), own (native closed, exact pixels on 0x333, map ahead, partial Set_Attr records, Off/On, seek back, level, the facts without a status file, close), room (the STYLE pair and its generation incl. 32-bit ones, ROOM_ENGINE's facts, the controller's preview request with plate, bars and film cue, the picture recorded for ROOM_SHOWN, the request's number as its key, bundled font arriving, a look above 64 KiB refused, a stopped request's late picture not recorded, GREEN and its COMMIT scope), the user's fonts (registered under the look's family from the RAM directory, 5 MiB inside the shared limits, arrival, an upper-case family, refused files never tried again, the HDR scope, the preview's key, EBUSY kept, at most four, no engine slot until a release and the held cue laid out again, released after the slots' memory, at the session's and the room's end), a look saved while the cue of now is off screen (the room's preview, the viewer's Off; paused) shown on it when it comes back, 60 Hz soak (glyphs warm after a restyle, a clear just before a cue merged, mapped through a gap), the output profile at 60 Hz (the player's HdrInfo 0 answers replayed through the observer: no restyle, redraw or drop on steady SDR; HDR10+ as PQ (8) restyles and redraws once, kept through a 0; DV (10) its own profile, DV to SDR (12) SDR), start clock (a cue that ended during the parse past, not dropped; a catch-up after the parse; an empty gap leaves the cold start to the first cue; the parse with no engine bound), readiness (cues, a valid file without cues, zero bytes, BOM bytes as text, a blank UTF-16 file, not subtitles, empty cues, over 4 MiB, unreadable, a window failure keeping ready, a new session and Stop clearing the receipt), held clear (a sample stall sends it, a pause before its submit keeps the cue, a delayed step past a missed cue, a restyle while held, a warm-up error, the 30 s idle deadline with a cue near, a 24p grid inherited), own edges (restyle at a boundary, a 200 ms stall with Draw repeating, pause before a committed boundary, paused 60 ms cue, second Open), handover (TEXT -> PGS -> TEXT -> PGS with play_dat stale and held), two threads (OPTIONS during PGS -> TEXT), failure (one retry, then recovery; size, library, unreadable file), CJK fallback (ZYXiHei mapped once, in place; ideographs drawn in Classic), encoding chooser per file (the record, the record without the library's ranking (the reading's own, Unicode flagged), applied with a new epoch, refused with the old text kept, overtaken, cancelled or overtaken mid re-read and a file changed in place: nothing installed, the controller's key, Not now, the choice again from memory and the stick's entry, the next file its own, gone, a parse failure reopened); through the one presenter and TEXT's source operations: own, own edges, room, 60 Hz soak and held clear with the same expectations, the handover (TEXT -> PGS -> TEXT -> PGS) and the two-thread switch with both sources bound in turn (each switch a new binding: the window kept and cleared once, nothing of the old session held), a slot finished for a retired session never READY, one published between an END's release and the retirement never drawn and freed by the next binding, a new session and a restart in place drawing only their own frames, the room's picture while Off and back to hidden, with no film clock its end and a new picture while Off (back to hidden), a refused preview commit while the next picture is not made (the presenter waits, nothing written) and while Off (never unmapped), no film answer to the presenter's no-clock prepare, the viewer's Set_DisplayMode inside Helper's RELOAD, inside Helper's display command and during a RELOAD's probe (the binding ends hidden), %u start/show/END cycles with the producer and the presenter on their own threads (%u slots published between an END's release and the retirement, held until the next binding)\n", cases, big_summary, (unsigned)PR15_CYCLES, pr15_held);
  return 0;
 }

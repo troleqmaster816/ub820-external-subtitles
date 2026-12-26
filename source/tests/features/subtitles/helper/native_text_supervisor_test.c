@@ -40,7 +40,7 @@ int ub_hash_file(const char *path,char result[65]){
  strcpy(result,hash);return 0;
 }
 static struct ub_target target(void){struct ub_target t={0};t.pid=42;return t;}
-/* M5: the part's prepare is its readiness in the batch; the core installs
+/* The part's prepare is its readiness in the batch; the core installs
  * (in the same stop as ui/menu), so prepare never installs anything. */
 static int ready(struct ub_target *t){t->retry=0;english_text_prepare(0,t);return t->failed?-1:t->retry?0:1;}
 int main(void){

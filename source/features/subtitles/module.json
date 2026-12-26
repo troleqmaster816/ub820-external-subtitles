@@ -7,22 +7,62 @@
       "name": "precision_source",
       "sources": [
         "hosts/bdv/precision_source.c",
+        "hosts/bdv/mm_gate.c",
+        "hosts/bdv/audio_hooks.c",
+        "hosts/bdv/audio.c",
+        "hosts/bdv/audio_io.c",
+        "hosts/bdv/audio_sink.c",
+        "hosts/bdv/audio_host.c",
+        "hosts/bdv/audio_loop.c",
+        "hosts/bdv/audio_ctl.c",
+        "features/audio/model/identity.c",
+        "platform/bus/client.c",
+        "platform/bus/link.c",
+        "platform/bus/sys.c",
+        "features/audio/format/cbr.c",
+        "features/audio/format/lpcm.c",
+        "features/audio/format/frame.c",
+        "features/audio/format/silence.c",
+        "features/audio/format/qual.c",
+        "features/audio/model/damage.c",
+        "platform/store/volume.c",
+        "platform/store/ident.c",
+        "platform/os/fs.c",
+        "features/subtitles/helper/disc_id.c",
+        "features/audio/clip/geometry.c",
+        "features/audio/clip/grammar.c",
+        "features/audio/clip/mpls.c",
+        "features/audio/clip/clpi.c",
+        "features/audio/clip/ts.c",
         "platform/log/line.c"
       ],
       "manifest": "hosts/bdv/precision_source_hooks.json"
     },
     {
-      "name": "engine",
+      "name": "disc",
       "sources": [
-        "hosts/bdplay/lifecycle.c",
-        "hosts/bdplay/hooks.c",
-        "hosts/bdplay/controller.c",
+        "hosts/bdv/disc.c",
+        "platform/bus/report.c",
+        "platform/bus/link.c",
+        "platform/bus/sys.c"
+      ],
+      "manifest": "hosts/bdv/disc_hooks.json"
+    },
+    {
+      "name": "engine",
+      "defines": ["UB_BD_SIZE_REPORT"],
+      "sources": [
+        "features/subtitles/host/life_record.c",
+        "hosts/bdplay/life_bd.c",
+        "features/subtitles/host/hooks.c",
+        "features/subtitles/host/controller.c",
         "hosts/bdplay/clock.c",
-        "hosts/bdplay/io.c",
-        "hosts/bdplay/ufs_gate.c",
+        "features/subtitles/host/io.c",
+        "features/subtitles/host/ufs_gate.c",
         "hosts/bdplay/playdat.c",
-        "hosts/bdplay/present/host_rt.c",
-        "hosts/bdplay/present/present.c",
+        "platform/bus/report.c",
+        "features/subtitles/present/host_rt.c",
+        "features/subtitles/present/present.c",
         "features/subtitles/engines/engines.c",
         "lib/pgs/pgs.c",
         "platform/store/ident.c",
@@ -37,11 +77,59 @@
       "manifest": "hosts/bdplay/backend_hooks.json"
     },
     {
+      "name": "dvd_engine",
+      "sources": [
+        "features/subtitles/host/life_record.c",
+        "hosts/dvdv/dvd_life.c",
+        "features/subtitles/host/hooks.c",
+        "features/subtitles/host/controller.c",
+        "hosts/dvdv/dvd_clock.c",
+        "features/subtitles/host/io.c",
+        "features/subtitles/host/ufs_gate.c",
+        "hosts/dvdv/playdat_mem.c",
+        "features/subtitles/present/host_rt.c",
+        "features/subtitles/present/present.c",
+        "features/subtitles/engines/engines.c",
+        "lib/pgs/pgs.c",
+        "platform/store/ident.c",
+        "platform/log/line.c",
+        "platform/bus/client.c",
+        "platform/bus/server.c",
+        "platform/bus/json.c",
+        "platform/bus/link.c",
+        "platform/bus/sys.c",
+        "platform/bus/blob.c"
+      ],
+      "defines": [
+        "UB_X_LATE"
+      ],
+      "manifest": "hosts/dvdv/dvd_subs_hooks.json"
+    },
+    {
       "name": "native_text",
       "sources": [
         "hosts/dispsrv/native_text.c"
       ],
       "manifest": "hosts/dispsrv/native_text_hooks.json"
+    }
+  ],
+  "assets": [
+    {
+      "name": "x_bridge",
+      "sources": [
+        "features/subtitles/present/x_bridge.c"
+      ],
+      "needed": [
+        "rootfs/usr_root/X11R6/lib/libXdavex.so.1.0",
+        "rootfs/usr_root/X11R6/lib/libXext.so.6.4",
+        "rootfs/usr_root/X11R6/lib/libX11.so.6.2"
+      ]
+    }
+  ],
+  "patches": [
+    {
+      "name": "mm_guard",
+      "manifest": "hosts/bdv/mm_guard_patches.json"
     }
   ]
 }

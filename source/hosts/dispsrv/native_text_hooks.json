@@ -16,7 +16,7 @@
       "replacement": "ub_hook_native_lookup",
       "original_pointer": "ub_original_native_lookup",
       "prototype": "const char *fn(unsigned int language_column, unsigned int text_id)",
-      "note": "Shared lookup called by gettext_ppro2 at294509e8 and dgettext_ppro2 at29450adc in both versions. First4B push.w {r4-r8,sb,lr} safe. Original always runs; only empty12b5..12c0 may use Englishcolumn16. Covers direct native popup providers and CTK alike."
+      "note": "Shared lookup called by gettext_ppro2 at 0x294509e8 and dgettext_ppro2 at 0x29450adc in both versions. Safe 4-byte push.w {r4-r8,sb,lr}. Call the original first. For a missing or empty 0x12b3 return Subtitle Configurator. For empty strings 0x12b5 through 0x12c0 outside column 16, try English column 16. Covers native popup providers and CTK."
     }
   ],
   "variants": [

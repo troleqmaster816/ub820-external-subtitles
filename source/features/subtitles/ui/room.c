@@ -18,7 +18,7 @@
  * what became of a save from that topic's component records.
  *
  * Without an engine that draws styles (ROOM_ENGINE without its canvas) the room offers Classic and
- * its size and height only, with one line saying so (mockup 31).
+ * its size and height only, with one line saying so.
  *
  * Panel geometry is in CTK's logical 960x540 (the HD skin doubles it): a black panel 880
  * wide at (40,16); Looks is compact (192, 214 with a notice line), Adjust and Details and
@@ -87,7 +87,7 @@ enum { RA_FONT, RA_SIZE, RA_BRIGHT, RA_EDGE, RA_COLOUR, RA_HEIGHT };
 enum { RC_GROUP, RC_CLASSIC };   /* what the confirmation is for */
 
 static const char *const ro_group_name[RG_N]={"Text","Outline","Shadow","Box","Layout","Advanced"};
-/* The palette (Mid grey and Warm gold instead of neon green and pink). */
+/* Colour swatches in display order. */
 static const struct { uint32_t rgb; const char *name; } ro_colours[12]={
  {0xFFFFFF,"White"},{0xF2EEE0,"Warm white"},{0xD9D9D9,"Light grey"},{0xB0B0B0,"Mid grey"},{0xFFE14D,"Yellow"},{0xFFF3A8,"Pale yellow"},
  {0xFFB84D,"Amber"},{0xD4B44C,"Warm gold"},{0x9FE6FF,"Ice blue"},{0x000000,"Black"},{0x202020,"Dark grey"},{0x1E3A8A,"Navy"}};
@@ -103,7 +103,7 @@ static const char *const ro_scope_short[RM_SCOPES]={"All screens","SDR","HDR","D
 /* Edge: one choice that sets several keys. */
 static const char *const ro_edges[]={"None","Classic edge","Smooth edge","Edge and shadow","Soft shadow","Box per line","Box, one block"};
 #define RO_EDGES 7u
-/* The player's fonts (ub_subtext_looks.h) and, from the font index, the stick's. */
+/* The player's fonts (ub_subtext_looks.h) and, from engage's fonts index (font_index.h), the stick's. */
 #define RO_FONT_ENTRY(family,file,name) {family,name,file},
 static const struct { const char *family,*name,*file; } ro_rom_fonts[UB_ST_ROM_FONTS]={UB_ST_ROM_FONT_LIST(RO_FONT_ENTRY)};
 #undef RO_FONT_ENTRY
@@ -112,8 +112,11 @@ static const struct { const char *family,*name,*file; } ro_rom_fonts[UB_ST_ROM_F
 static const struct { const char *family,*name,*file; } ro_bundled_fonts[UB_ST_BUNDLED_FONTS]={UB_ST_BUNDLED_FONT_LIST(RO_BUNDLED_ENTRY)};
 #undef RO_BUNDLED_ENTRY
 #define RO_FIRST_USER (UB_ST_ROM_FONTS+UB_ST_BUNDLED_FONTS)
-#define RO_USER_FONTS 16u
-struct ro_font { char family[RM_FAMILY_MAX],name[64],file[64],reason[64]; unsigned char ok; };
+#define RO_USER_FONTS UB_UF_ROWS
+/* one row of the stick's: the family it is chosen as (user:<id>; "" for a row without one), the font's name (its file
+ * when the font has none), the file's display-safe name, why it is greyed (ok 0) */
+struct ro_font { char family[RM_FAMILY_MAX],name[UB_FONT_FILE_BYTES],file[UB_FONT_FILE_BYTES],reason[UB_FONT_FILE_BYTES+24]; unsigned char ok; };
+_Static_assert(UB_FONT_FAMILY_BYTES<=RM_FAMILY_MAX&&UB_FONT_NAME_BYTES<=UB_FONT_FILE_BYTES,"an index row fits the room's");
 
 /* Every widget of the room, cleared as one when the panel goes. */
 struct ro_widgets {
@@ -136,7 +139,10 @@ static struct rs {
  unsigned colour_key;              /* the colour list edits this key */
  int mix[3];
  char notice[128];
- struct ro_font fonts[RO_USER_FONTS];unsigned user_fonts;int font_index;
+ struct ro_font fonts[RO_USER_FONTS];unsigned user_fonts;
+ /* the index they came from: its ref as last read (fonts_read 0: none yet), whether it decoded (fonts_have) or could not
+  * be read (fonts_bad), its scan state (enum ub_font_scan) and the files past its rows */
+ struct ub_bus_blob_ref fonts_ref;int fonts_read,fonts_have,fonts_bad;unsigned fonts_state,fonts_more;
  unsigned bundled;                 /* bit i: the i-th Helper font is in place (the helper copied and checked it) */
  unsigned compare_wait;            /* Compare met a look being published: drawn again on the next tick */
  struct ro_widgets w;
@@ -280,13 +286,15 @@ static int ro_font_ok(unsigned i){
  return i-RO_FIRST_USER<rs.user_fonts&&rs.fonts[i-RO_FIRST_USER].ok;
 }
 static const char *ro_font_family(unsigned i){
- return i<UB_ST_ROM_FONTS?ro_rom_fonts[i].family:i<RO_FIRST_USER?ro_bundled_fonts[i-UB_ST_ROM_FONTS].family:rs.fonts[i-RO_FIRST_USER].family;
+ return i<UB_ST_ROM_FONTS?ro_rom_fonts[i].family:i<RO_FIRST_USER?ro_bundled_fonts[i-UB_ST_ROM_FONTS].family:
+        i-RO_FIRST_USER<rs.user_fonts?rs.fonts[i-RO_FIRST_USER].family:RM_CLASSIC_FAMILY;   /* past the live rows: none of theirs */
 }
 static const char *ro_font_name(const char *family){
  unsigned i;
  for(i=0;i<UB_ST_ROM_FONTS;i++)if(!strcmp(ro_rom_fonts[i].family,family))return ro_rom_fonts[i].name;
  for(i=0;i<UB_ST_BUNDLED_FONTS;i++)if(!strcmp(ro_bundled_fonts[i].family,family))return ro_bundled_fonts[i].name;
  for(i=0;i<rs.user_fonts;i++)if(!strcmp(rs.fonts[i].family,family))return rs.fonts[i].name;
+ {char id[UB_FONT_ID_HEX+1];if(ub_font_family_get(family,id))return "USB font (not on this stick)";}   /* never the bare id */
  {const char *c=strchr(family,':');return c&&c[1]?c+1:family;}   /* a family this version does not know: its name, never the prefix */
 }
 /* q6 pixels as words: "2.5 px" */
@@ -343,7 +351,7 @@ static int ro_in_black_bar_in(unsigned es,int classic){
  else{int32_t mv=ro_get(es,RMK_MARGIN_V);int px=(mv&1)?0:(mv>>1)>>6;top=1080-px-46;}
  return top>bottom;
 }
-/* The owner's style: "+0", "+2", "-12" (and where it lands, when that is a black bar). */
+/* Signed height offsets: "+0", "+2", "-12" (and where it lands, when that is a black bar). */
 static const char *ro_height_text_in(char *b,size_t cap,unsigned es,int classic){
  snprintf(b,cap,"%+d%s",ro_height_in(es,classic),ro_in_black_bar_in(es,classic)?"  \xc2\xb7  in black bar":"");
  return b;
@@ -520,8 +528,6 @@ static uint32_t ro_doc_hash(const struct rm_doc *d){
  h=ro_hash_text(ro_text,used);
  return h==0?1u:h==RO_HASH_UNWRITABLE?RO_HASH_UNWRITABLE-1u:h;
 }
-/* The font index the helper keeps for the stick's fonts (one per line, tab-separated:
- * family, name, file, ok 0|1, reason). Absent: no font service yet. */
 /* a file that exists (open and close: the menu payload already imports both) */
 static int ro_exists(const char *path){int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd>=0)close(fd);return fd>=0;}
 /* Helper's fonts in place (the helper copies them after it starts, so asked again later) */
@@ -529,8 +535,84 @@ static void ro_read_bundled(void){
  unsigned k;rs.bundled=0;
  for(k=0;k<UB_ST_BUNDLED_FONTS;k++){char path[320];snprintf(path,sizeof path,"%s%s",UB_ST_BUNDLED_FONT_PREFIX,ro_bundled_fonts[k].file);if(ro_exists(path))rs.bundled|=1u<<k;}
 }
-/* The stick's own fonts: no service lists them yet, so none is offered. */
-static void ro_read_fonts(void){rs.user_fonts=0;rs.font_index=0;}
+/* The stick's own fonts: engage's index (font_index.h), a bus blob whose ref rides in the STYLE topic, read again only
+ * when that ref changed. A zero ref (no index published yet) is never asked for: no font, "Reading fonts...";
+ * an index that cannot be read or does not decode offers nothing. 1 when the rows changed. */
+static uint8_t ro_fonts_blob[UB_FONT_INDEX_MAX];
+/* why a row is greyed, in the user's words (enum ub_font_why: every member, no default) */
+static void ro_font_reason(const struct ub_font_row *r,char *out,size_t cap){
+ const char *w="";
+ switch((enum ub_font_why)r->why){
+ case UB_FW_OK:break;
+ case UB_FW_TOO_LARGE:snprintf(out,cap,"larger than %u MB",UB_UF_FILE_MAX>>20);return;
+ case UB_FW_OVER_BUDGET:snprintf(out,cap,"fonts over %u MB in total",UB_UF_TOTAL_MAX>>20);return;
+ case UB_FW_TOO_MANY:snprintf(out,cap,"more than %u fonts",UB_UF_FONTS_MAX);return;
+ case UB_FW_EMPTY:w="empty file";break;
+ case UB_FW_COLLECTION:w="font collections are not supported";break;
+ case UB_FW_WEBFONT:w="web fonts are not supported";break;
+ case UB_FW_NAME:w="rename the file";break;
+ case UB_FW_UNREADABLE:w="could not be read from the stick";break;
+ case UB_FW_NOT_FONT:w="not a font the player can use";break;
+ case UB_FW_CHECK_FAILED:w="this font failed the check";break;
+ case UB_FW_SAME_AS:snprintf(out,cap,"same font as %s",rs.fonts[r->same_as].file);return;   /* an earlier row (the decoder) */
+ case UB_FW_PENDING:w="being checked...";break;
+ case UB_FW_END:break;
+ }
+ snprintf(out,cap,"%s",w);
+}
+static int ro_read_fonts(void){
+ const struct ub_bus_blob_ref *ref;
+ struct ub_font_index_hdr h;
+ int32_t n;
+ unsigned i;
+ if(!ro_topic_ok)return 0;
+ ref=&ro_topic.fonts;
+ if(rs.fonts_read&&!memcmp(ref,&rs.fonts_ref,sizeof *ref))return 0;
+ rs.fonts_ref=*ref;rs.fonts_read=1;rs.user_fonts=0;rs.fonts_have=rs.fonts_bad=0;rs.fonts_state=0;rs.fonts_more=0;
+ if(ub_style_ref_zero(ref))return 1;
+ n=ub_bus_blob_get(&hl.server,ref,ro_fonts_blob,sizeof ro_fonts_blob);
+ if(n<0||ub_font_index_get(ro_fonts_blob,(uint32_t)n,&h)){rs.fonts_bad=1;return 1;}
+ for(i=0;i<h.count;i++){
+  struct ub_font_row r;struct ro_font *f=&rs.fonts[i];
+  ub_font_index_row(ro_fonts_blob,i,&r);
+  memset(f,0,sizeof *f);
+  if(r.why==UB_FW_OK||r.why==UB_FW_SAME_AS)ub_font_family_put(f->family,r.id);
+  memcpy(f->file,r.file,sizeof f->file);
+  memcpy(f->name,r.name[0]?r.name:r.file,r.name[0]?sizeof r.name:sizeof r.file);
+  f->ok=r.why==UB_FW_OK;
+  ro_font_reason(&r,f->reason,sizeof f->reason);
+ }
+ rs.user_fonts=h.count;rs.fonts_have=1;rs.fonts_state=h.state;rs.fonts_more=h.more;
+ return 1;
+}
+/* The rows again when engage published another index; an open Fonts popup keeps its font by its family (the content
+ * id) while it is still offered, else ro_focus_fix moves it to the nearest enabled row. 1 when they changed. */
+static int ro_fonts_refresh(void){
+ char fam[RM_FAMILY_MAX];
+ unsigned i,u=rs.pop_sel-RO_FIRST_USER;
+ int keep=rs.popup==RP_FONT&&rs.pop_sel>=RO_FIRST_USER&&u<rs.user_fonts;
+ if(keep)ui_copy(fam,rs.fonts[u].family,sizeof fam);
+ if(!ro_read_fonts())return 0;
+ if(keep)for(i=0;i<rs.user_fonts;i++)if(rs.fonts[i].ok&&!strcmp(rs.fonts[i].family,fam)){rs.pop_sel=RO_FIRST_USER+i;break;}
+ return 1;
+}
+/* The USB section's line under its rows (0: none): the index's state in the user's words (enum ub_font_scan: every
+ * member, no default). */
+static const char *ro_fonts_line(void){
+ if(rs.fonts_bad)return "Fonts list unavailable";
+ if(!rs.fonts_have)return "Reading fonts from the USB stick...";
+ switch((enum ub_font_scan)rs.fonts_state){
+ case UB_FS_NO_STICK:return "No USB stick.";
+ case UB_FS_READING:return rs.user_fonts?"Checking fonts...":"Reading fonts from the USB stick...";
+ case UB_FS_CHECKING:return "Checking fonts...";
+ case UB_FS_DONE:return rs.user_fonts?0:"No fonts in sub/fonts.";
+ case UB_FS_NO_ENGINE:return "Fonts from the USB stick need the text engine.";
+ case UB_FS_FAILED:return "Could not read sub/fonts. Insert the stick again to retry.";
+ case UB_FS_UNAVAILABLE:return "Fonts from the USB stick are not available.";
+ case UB_FS_END:break;
+ }
+ return "Fonts list unavailable";
+}
 static void ro_environment(void){
  unsigned gen;uint32_t ep;int usb,fp,pos;
  ro_read_engine();ro_read_bundled();
@@ -781,7 +863,7 @@ static int ro_notice_text(char *b,size_t cap){
  if(rs.usb&&ro_topic_ok&&ro_m.saved_gen){
   uint8_t reason;unsigned v=ub_style_save_view(&ro_topic,(uint8_t)ro_m.saved_what,ro_m.saved_gen,&reason);
   if(v==UB_STYLE_V_SAVED_SPLIT){ui_copy(b,"Saved on different USB sticks",cap);return 1;}
-  if(v==UB_STYLE_V_SAVED){ui_copy(b,hm_text(HM_T_SAVED),cap);return 1;}   /* W4: this room's save settled SAVED */
+  if(v==UB_STYLE_V_SAVED){ui_copy(b,hm_text(HM_T_SAVED),cap);return 1;}   /* this room's save settled SAVED */
  }
  if(!rs.usb&&helper_model_banner(&hl.model)){ui_copy(b,hm_text(helper_model_banner(&hl.model)),cap);return 1;}
  if(ro_m.doc.problems){snprintf(b,cap,"subtitle_style.cfg line %u ignored: %s",(unsigned)ro_m.doc.problem_line,ro_m.doc.problem?ro_m.doc.problem:"");return 1;}
@@ -888,8 +970,7 @@ static void ro_build_details(Widget b){
   snprintf(name,sizeof name,"ub820_room_detra_%u_SLBL_B_18",i);rs.w.det_ra[i]=rw_pix(b,name,RO_PNG_DIR "icon_chap_right_f.png",798,y+7,8,15);
   snprintf(name,sizeof name,"ub820_room_detmark_%u_SLBL_B_18",i);rs.w.det_mark[i]=rw_pix(b,name,RO_PNG_DIR "navi_dot.png",814,y+3,24,24);
  }
- {void *adj=gtk_adjustment_new(0.0f,0.0f,1.0f,1.0f,1.0f,1.0f);rs.w.det_scroll=adj?CTK_vscrollbar_new(adj):0;}
- if(rs.w.det_scroll)rw_put(b,rs.w.det_scroll,"ub820_room_det_scroll_ScrA_18",846,0,12,RO_DET_ROWS*RO_ROW-4);
+ rs.w.det_scroll=ui_vscroll_new(b,"ub820_room_det_scroll_ScrA_18",846,0,12,RO_DET_ROWS*RO_ROW-4);
  rs.w.det_info=rw_label(b,"ub820_room_det_info_SLBL_A_16",176,RO_DET_ROWS*RO_ROW+2,688,24,0.0f);
 }
 static const int ro_tab_x[3]={256,340,428},ro_tab_w[3]={80,84,88};
@@ -959,7 +1040,7 @@ static void ro_render_header(void){
  if(rs.output==OUT_HDR){rw_setpix(rs.w.out_pix,RO_PNG_DIR "navi_HDR.png");rw_move(rs.w.fixed,rs.w.out_pix,724,11,20,20);}
  else if(rs.output==OUT_DV){rw_setpix(rs.w.out_pix,RO_PNG_DIR "guibar_dolby_logo.png");rw_move(rs.w.fixed,rs.w.out_pix,720,13,26,16);}
  else{rw_setpix(rs.w.out_pix,RO_PNG_DIR "guibar_icon_hdmi_video.png");rw_move(rs.w.fixed,rs.w.out_pix,718,10,30,22);}
- /* C5: the only caption is the warning when the preview cannot be true */
+ /* the only caption is the warning when the preview cannot be true */
  if(rs.output==OUT_SDR&&(rs.scope==2||rs.scope==3))rw_text(rs.w.out_lbl,rs.scope==2?"HDR in SDR":"DV in SDR");
  else rw_text(rs.w.out_lbl,rs.output==OUT_HDR?"HDR10":rs.output==OUT_DV?"DV":rs.output==OUT_SDR?"SDR":"");
  show_if(rs.w.usb_pix,rs.usb);
@@ -999,7 +1080,7 @@ static void ro_render_looks(int h){
   rw_text(rs.w.tile_cap[i],cap);
   if(rs.w.tile_cap[i])gtk_widget_set_sensitive(rs.w.tile_cap[i],on);
  }
- /* C10: no description; one notice line only for an exception */
+ /* no description; one notice line only for an exception */
  if(ro_notice_text(n,sizeof n)){rw_move(rs.w.fixed,rs.w.notice_w,16,h-RO_FOOT_H-RO_NOTICE_H-2,848,RO_NOTICE_H);rw_text(rs.w.notice_w,n);show_if(rs.w.notice_w,1);}
  else show_if(rs.w.notice_w,0);
 }
@@ -1007,7 +1088,7 @@ static int ro_adj_on(unsigned i){return ro_styles()||i==RA_SIZE||i==RA_HEIGHT;}
 /* ---- what can take the focus ----------------------------------------------------------
  * One rule per kind of control, used three ways: the drawing (the native insensitive look),
  * the arrows (a disabled control is skipped, as CTK skips an insensitive widget) and the
- * actions (nothing acts on one). The room's keys come through the FIFO, not CTK's focus
+ * actions (nothing acts on one). The room's keys come through keys.sock, not CTK's focus
  * chain, so the room walks its own rows with these rules. */
 static unsigned ro_group_keys(unsigned g,unsigned *ids){unsigned k,n=0;for(k=0;k<RM_KEYS;k++)if(rm_keys[k].group==g)ids[n++]=k;return n;}
 static int ro_tab_on(unsigned t){return t!=RT_DETAILS||ro_styles();}   /* Details: only the look's keys */
@@ -1082,7 +1163,7 @@ static void ro_render_adjust(void){
   }
  }
  rw_move(rs.w.adj_box[RA_COLOUR],rs.w.adj_boxl[RA_COLOUR],44,0,RO_BOX_W-52,26);
- /* C7: the card is the look's thumbnail, its name and how far you are from it */
+ /* the card is the look's thumbnail, its name and how far you are from it */
  {char p[96],t[96];unsigned n=ro_changes();snprintf(p,sizeof p,RO_PNG "look%u_N.png",(unsigned)ro_look());rw_setpix(rs.w.card_tile,p);
   if(n)snprintf(t,sizeof t,"%s\n%u change%s",ro_custom()?"Your style":rm_looks[ro_look()].name,n,n==1?"":"s");
   else ui_copy(t,rm_looks[ro_look()].name,sizeof t);
@@ -1114,7 +1195,7 @@ static void ro_render_details(void){
   if(rm_keys[k].kind==RK_BOOL){
    char p[96];snprintf(p,sizeof p,RO_PNG_DIR "chkbox_%s_%s.png",v?"on":"off",f?"fcson":"fcsoff");
    rw_setpix(rs.w.det_chk[i],p);show_if(rs.w.det_chk[i],1);rw_text(rs.w.det_boxl[i],"");
-  }else if(ro_bar_key(k)){   /* C1: bounded 0..100 % */
+  }else if(ro_bar_key(k)){   /* bounded 0..100 % */
    if(v<0)ui_copy(b,"Player's",sizeof b);else snprintf(b,sizeof b,"%d%%",(int)v);rw_text(rs.w.det_boxl[i],"");rw_bar_range(rs.w.det_bar[i],v<0?100:v,rm_keys[k].min<0?0:rm_keys[k].min,rm_keys[k].max);rw_text(rs.w.det_barv[i],b);show_if(rs.w.det_bar[i],1);show_if(rs.w.det_barv[i],1);
   }else if(rm_keys[k].kind==RK_COLOR){
    int ci=ro_colour_index((uint32_t)v);char p[96],nm[24];snprintf(p,sizeof p,RO_PNG "sw_%d.png",ci<0?9:ci);rw_setpix(rs.w.det_sw[i],p);show_if(rs.w.det_sw[i],1);
@@ -1123,11 +1204,8 @@ static void ro_render_details(void){
   /* the white dot: this scope has its own value */
   show_if(rs.w.det_mark[i],from==es);
  }
- if(rs.w.det_scroll){
-  if(n>RO_DET_ROWS){void *adj=gtk_adjustment_new((float)rs.det_first,0.0f,(float)n,1.0f,(float)RO_DET_ROWS,(float)RO_DET_ROWS);if(adj)gtk_range_set_adjustment(cast(rs.w.det_scroll,gtk_range_get_type()),adj);gtk_widget_show(rs.w.det_scroll);}
-  else gtk_widget_hide(rs.w.det_scroll);
- }
- /* C8: the enthusiast's bridge to the file, bare */
+ ui_vscroll_set(rs.w.det_scroll,rs.det_first,n,RO_DET_ROWS);
+ /* Show the selected setting as it appears in the style file. */
  if(rows&&rs.det_sel<n){
   unsigned k=ids[rs.det_sel];char v[64],t[200];
   rm_get_text(&ro_m.doc,es,k,v,sizeof v,0);
@@ -1151,37 +1229,46 @@ static Widget ro_popup_window(int x,int y,int w,int h,const char *fixed_style){
 #define RO_POP_W (RO_W-RO_BOX_X+6-8)
 #define RO_POP_TOP 42
 #define RO_POP_H (RO_H_FULL-RO_FOOT_H-4-RO_POP_TOP)
-/* Fonts: the player's, then the stick's (from the font index); C9: the focused font's file. */
+/* The Fonts popup's lines at most: every font, three section titles, the state line and "and N more files". */
+#define RO_FONT_LINES (UB_ST_ROM_FONTS+UB_ST_BUNDLED_FONTS+RO_USER_FONTS+5u)
+_Static_assert(RO_FONT_LINES<=RO_USER_FONTS+16u,"every line of the Fonts popup fits its line arrays");
+/* Fonts: the player's, then the stick's (from engage's index, the section's state line under its rows, then "and N more
+ * files"); the focused font's file. */
 static void ro_popup_font(void){
  static const char *const sections[3]={"Built into the player","Come with UB820 Helper","On your USB stick (sub/fonts)"};
- Widget f;unsigned i,n=0,line,first,sel_line=0,cnt=0,kind[RO_USER_FONTS+16],idx[RO_USER_FONTS+16];char name[64],facts[160];const char *title;
+ Widget f;unsigned i,n=0,line,first,sel_line=0,cnt=0,kind[RO_USER_FONTS+16],idx[RO_USER_FONTS+16];char name[64],facts[160];const char *title,*state=ro_fonts_line();
  for(i=0;i<ro_font_count();i++){
   if(i==0||i==UB_ST_ROM_FONTS||i==RO_FIRST_USER){kind[cnt]=1;idx[cnt++]=i==0?0:i==UB_ST_ROM_FONTS?1:2;}
   if(i==rs.pop_sel)sel_line=cnt;
   kind[cnt]=0;idx[cnt++]=i;
  }
- if(!rs.user_fonts){kind[cnt]=1;idx[cnt++]=2;kind[cnt]=2;idx[cnt++]=0;}
+ if(!rs.user_fonts){kind[cnt]=1;idx[cnt++]=2;}
+ if(state){kind[cnt]=2;idx[cnt++]=0;}
+ if(rs.fonts_more){kind[cnt]=3;idx[cnt++]=0;}
  first=sel_line>5?sel_line-5:0;if(first+8>cnt)first=cnt>8?cnt-8:0;
  f=ro_popup_window(RO_POP_X,ro_py()+RO_POP_TOP,RO_POP_W,RO_POP_H,"ub820_room_pop_fixed_CmnP_18");if(!f)return;
  ro_frame(f,RO_POP_W,RO_POP_H);
  for(line=first;line<cnt&&line<first+8;line++){
   int y=10+(int)(line-first)*28;
   if(kind[line]==1){snprintf(name,sizeof name,"ub820_room_pop_sect_%u_SLBL_A_16",line);rs.w.pw[n]=rw_label(f,name,14,y+2,330,24,0.0f);rw_text(rs.w.pw[n++],sections[idx[line]]);}
-  else if(kind[line]==2){rs.w.pw[n]=rw_label(f,"ub820_room_pop_nofonts_SLBL_A_16",26,y,330,24,0.0f);rw_text(rs.w.pw[n++],"No fonts in sub/fonts.");}
+  else if(kind[line]==2){rs.w.pw[n]=rw_label(f,"ub820_room_pop_nofonts_SLBL_A_16",26,y,330,24,0.0f);rw_text(rs.w.pw[n++],state);}
+  else if(kind[line]==3){char t[48];snprintf(t,sizeof t,"and %u%s more files",rs.fonts_more,rs.fonts_more==255u?" or":"");   /* the count saturates */
+   rs.w.pw[n]=rw_label(f,"ub820_room_pop_more_SLBL_A_16",26,y,330,24,0.0f);rw_text(rs.w.pw[n++],t);}
   else{
    i=idx[line];snprintf(name,sizeof name,"ub820_room_pop_font_%u_SBTN_A_18",i);rs.w.pw[n]=rw_button(f,name,14,y,330,26);
    if(i<RO_FIRST_USER)rw_btext(rs.w.pw[n],ro_font_name(ro_font_family(i)));
-   else{const struct ro_font *u=&rs.fonts[i-RO_FIRST_USER];char t[140];if(u->ok)rw_btext(rs.w.pw[n],u->name);else{snprintf(t,sizeof t,"%s: %s",u->file,u->reason);rw_btext(rs.w.pw[n],t);}}
+   else{const struct ro_font *u=&rs.fonts[i-RO_FIRST_USER];char t[sizeof u->file+sizeof u->reason+2];if(u->ok)rw_btext(rs.w.pw[n],u->name);else{snprintf(t,sizeof t,"%s: %s",u->file,u->reason);rw_btext(rs.w.pw[n],t);}}
    rw_state(rs.w.pw[n],i==rs.pop_sel?2:0);if(!ro_font_ok(i)&&rs.w.pw[n])gtk_widget_set_sensitive(rs.w.pw[n],0);n++;
   }
  }
  if(cnt>8){void *adj=gtk_adjustment_new((float)first,0.0f,(float)cnt,1.0f,8.0f,8.0f);Widget sb=adj?CTK_vscrollbar_new(adj):0;if(sb){rw_put(f,sb,"ub820_room_pop_scroll_ScrA_18",350,10,10,220);rs.w.pw[n++]=sb;}}
- /* C9: the font's file; a Helper font not on the stick says where it belongs */
+ /* the font's file; a Helper font not on the stick says where it belongs */
  if(rs.pop_sel<UB_ST_ROM_FONTS)snprintf(facts,sizeof facts,"%s",strrchr(ro_rom_fonts[rs.pop_sel].file,'/')+1);
  else if(rs.pop_sel<RO_FIRST_USER){unsigned k=rs.pop_sel-UB_ST_ROM_FONTS;
   if(rs.bundled>>k&1u)snprintf(facts,sizeof facts,"%s",ro_bundled_fonts[k].file);
   else snprintf(facts,sizeof facts,"Not on the stick:\n" UB_ST_BUNDLED_FONT_DIR "/%s",ro_bundled_fonts[k].file);}
- else snprintf(facts,sizeof facts,"%s",rs.fonts[rs.pop_sel-RO_FIRST_USER].file);
+ else if(rs.pop_sel-RO_FIRST_USER<rs.user_fonts)snprintf(facts,sizeof facts,"%s",rs.fonts[rs.pop_sel-RO_FIRST_USER].file);   /* only a live row */
+ else facts[0]=0;
  title=ro_font_name(ro_font_family(rs.pop_sel));
  rs.w.pw[n]=rw_label(f,"ub820_room_pop_finfo_t_SLBL_A_18",376,10,250,26,0.0f);rw_text(rs.w.pw[n++],title);
  rs.w.pw[n]=rw_label(f,"ub820_room_pop_finfo_SLBL_A_16",376,40,250,48,0.0f);if(rs.w.pw[n])gtk_misc_set_alignment(cast(rs.w.pw[n],gtk_misc_get_type()),0.0f,0.0f);
@@ -1240,17 +1327,18 @@ static void ro_popup_scope(void){
  ro_popup_list(rows,RM_SCOPES,RO_X+RO_W-8-330,ro_py()+RO_POP_TOP,310,RO_BODY_Y+5*RO_ROW-6-RO_POP_TOP);
 }
 /* OPTION: the room's tools, inside the panel; RETURN closes, RED resets. */
+#define RO_TOOLS 5u
 static unsigned ro_tools(const char **rows){
- static char r[6][64];unsigned n=0;
+ static char r[RO_TOOLS][64];unsigned n=0;
  snprintf(r[0],64,"Plate: %s",ro_plates[rs.plate]);snprintf(r[1],64,"Picture shape: %s",ro_frames[rs.frame<UB_SUB_ROOM_FRAMES?rs.frame:0]);
  snprintf(r[2],64,"Sample text: %s",ro_samples[rs.sample]);ui_copy(r[3],rs.compare?"Show my change":"Compare with saved",64);
- ui_copy(r[4],"Back to Classic...",64);ui_copy(r[5],"Rescan fonts",64);
- for(n=0;n<(rs.font_index?6u:5u);n++)rows[n]=r[n];
+ ui_copy(r[4],"Back to Classic...",64);
+ for(n=0;n<RO_TOOLS;n++)rows[n]=r[n];
  return n;
 }
-/* six rows fill the panel down to the key bar; five (no font service) end on the panel's
- * sixth row boundary, so no row under the list is cut in half */
-static void ro_popup_tools(void){const char *rows[6];unsigned n=ro_tools(rows);ro_popup_list(rows,n,RO_X+RO_W-8-300,ro_py()+RO_POP_TOP,280,n==6?RO_H_FULL-RO_FOOT_H-4-RO_POP_TOP:RO_BODY_Y+6*RO_ROW-RO_POP_TOP);}
+/* the five rows end on the panel's sixth row boundary, so no row under the list is cut in half (engage reads the
+ * stick's fonts by itself: no rescan) */
+static void ro_popup_tools(void){const char *rows[RO_TOOLS];unsigned n=ro_tools(rows);ro_popup_list(rows,n,RO_X+RO_W-8-300,ro_py()+RO_POP_TOP,280,RO_BODY_Y+6*RO_ROW-RO_POP_TOP);}
 static unsigned ro_group_own(unsigned g){unsigned ids[RM_KEYS],n=ro_group_keys(g,ids),i,c=0;int s=rm_sc(ro_edit_scope());for(i=0;i<n;i++)if(rm_bit(ro_m.doc.set[s],ids[i]))c++;return c;}
 static void ro_popup_confirm(void){
  Widget f=ro_popup_window(RO_X+220,ro_py()+80,440,150,"ub820_room_pop_fixed_CmnP_18");char t[160];if(!f)return;ro_frame(f,440,150);
@@ -1298,7 +1386,7 @@ static void ro_popup_render(void){
  case RP_HUD:ro_popup_hud(0);break;
  case RP_MOVE:ro_popup_hud(1);break;
  default:
-  if(rs.compare){   /* C8: a native banner, two words */
+  if(rs.compare){   /* a native banner, two words */
    Widget f=ro_popup_window(40,24,200,34,"ub820_room_banner_fixed_Banner_CmnB_18");
    if(f){rs.w.pw[0]=rw_label(f,"ub820_room_banner_lbl_Banner_CmnB_18",12,2,180,30,0.0f);rw_text(rs.w.pw[0],"Saved look");gtk_widget_show(rs.w.pop);}
   }
@@ -1366,7 +1454,7 @@ static int room_opened(void *self,uint32_t gen){
  int adjust=room_adjust_arg;
  (void)self;
  memset(&rs,0,sizeof rs);
- ro_assets_ready();ro_environment();ro_read_fonts();ro_load();
+ ro_assets_ready();ro_environment();(void)ro_read_fonts();ro_load();
  rs.plate=rs.film?0:1;rs.tab=adjust?RT_ADJUST:RT_LOOKS;rs.adj_sel=adjust?RA_BRIGHT:0;rs.focus=RF_BODY;rs.look_focus=ro_applied();
  rs.open=1;rs.gen=gen;
  rs.opening=1;rs.render_failed=0;
@@ -1393,7 +1481,7 @@ const char *room_summary(void){
  ui_copy(b,rm_looks[l<0?0:l].name,sizeof b);return b;
 }
 
-/* ---- keys (all through the FIFO; playback keys never come here) ------------------------ */
+/* ---- keys (all through keys.sock; playback keys never come here) ------------------------ */
 static void ro_open_list(unsigned kind);
 static void ro_details_key(unsigned key){
  unsigned ids[RM_KEYS],n=ro_group_keys(rs.grp,ids),k,es=ro_edit_scope();
@@ -1408,14 +1496,15 @@ static void ro_details_key(unsigned key){
  }
 }
 static void ro_open_list(unsigned kind){
+ if(kind==RP_FONT)(void)helper_link_action(&hl,UB_SYS_A_FONTS_REFRESH);   /* best effort: fonts added to the stick since show up */
  unsigned es=ro_edit_scope();
  rs.popup=kind;rs.mixer=0;
  if(kind==RP_FONT){const char *fam;unsigned i;rm_get(&ro_m.doc,es,RMK_FAMILY,&fam,0);rs.pop_sel=0;
-  for(i=0;i<ro_font_count();i++)if(!strcmp(ro_font_family(i),fam))rs.pop_sel=i;}
+  for(i=0;i<ro_font_count();i++)if(!strcmp(ro_font_family(i),fam)){rs.pop_sel=i;break;}}
  if(kind==RP_COLOUR){int c=ro_colour_index((uint32_t)ro_get(es,RMK_TEXT_COLOR));rs.pop_sel=c<0?12u:(unsigned)c;rs.colour_key=RMK_TEXT_COLOR;}
 }
 static void ro_popup_key(unsigned key){
- unsigned n=rs.popup==RP_FONT?ro_font_count():rs.popup==RP_SCOPE?RM_SCOPES:rs.popup==RP_TOOLS?(rs.font_index?6u:5u):2u,es=ro_edit_scope();
+ unsigned n=rs.popup==RP_FONT?ro_font_count():rs.popup==RP_SCOPE?RM_SCOPES:rs.popup==RP_TOOLS?RO_TOOLS:2u,es=ro_edit_scope();
  if(rs.popup==RP_COLOUR&&rs.mixer){
   if(key==KEY_UP&&rs.mix_sel)rs.mix_sel--;else if(key==KEY_DOWN&&rs.mix_sel<2)rs.mix_sel++;
   else if(key==KEY_LEFT||key==KEY_RIGHT){int v=rs.mix[rs.mix_sel]+(key==KEY_RIGHT?5:-5);rs.mix[rs.mix_sel]=v<0?0:v>255?255:v;}
@@ -1646,8 +1735,9 @@ void room_tick(int poll){
  else if((ro_m.dirty_yours||ro_m.retry)&&!ro_m.wait&&rs.popup!=RP_HUD&&rs.popup!=RP_MOVE)ro_save();
  if(answered||rs.compare_wait){if(!rs.compare)rs.compare_wait=0;ro_render();}
  if(poll){
-  int engine=rs.engine,output=rs.output,film=rs.film,pgs=rs.pgs,usb=rs.usb;unsigned gen=ro_m.generation,bundled=rs.bundled;uint32_t gep=ro_m.gen_ep;
+  int engine=rs.engine,output=rs.output,film=rs.film,pgs=rs.pgs,usb=rs.usb,fonts;unsigned gen=ro_m.generation,bundled=rs.bundled;uint32_t gep=ro_m.gen_ep;
   ro_environment();
+  fonts=ro_fonts_refresh();   /* engage's index moved: the rows, an open Fonts popup with them */
   {unsigned g;uint32_t ep;int u,f,q,changed=ro_read_style_status(&g,&ep,&u,&f,&q)&&(g!=gen||ep!=gep);
    if(changed&&!ro_m.wait&&!ro_m.dirty&&!ro_m.dirty_yours&&!ro_m.retry&&!ro_m.look_error&&!ro_m.unsaved&&rs.popup==RP_NONE){
     ro_m.loaded=0;ro_load();rs.look_focus=ro_applied();ro_render();   /* nothing of the room's own is lost */
@@ -1655,7 +1745,7 @@ void room_tick(int poll){
    else if(changed&&ro_m.doc_locked&&!ro_m.wait&&rs.popup==RP_NONE){if(ro_unlock(g,ep)){rs.look_focus=ro_applied();ro_render();}}
    else if(ro_rebase(0)>0)ro_render();   /* a draft of its own: merged with what was published */
   }
-  if(engine!=rs.engine||output!=rs.output||film!=rs.film||pgs!=rs.pgs||usb!=rs.usb||bundled!=rs.bundled||
+  if(engine!=rs.engine||output!=rs.output||film!=rs.film||pgs!=rs.pgs||usb!=rs.usb||bundled!=rs.bundled||fonts||
      rs.preview_conn!=sub_link_connection()||sub_link_room_resend())ro_render();   /* a new connection, or the latest picture
                                                                                      * not taken: the engine has not got it */
  }

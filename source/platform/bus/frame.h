@@ -11,7 +11,7 @@
 
 static inline uint16_t ub_bus_frame_put(uint8_t *out, uint8_t kind, uint8_t disp, uint16_t op, uint32_t seq,
                                         int32_t result, uint32_t aux, const void *body, uint16_t len) {
- struct ub_bus_hdr h = {UB_BUS_MAGIC, UB_BUS_MAJOR, UB_BUS_MINOR, kind, disp, op, len, seq, result, aux};
+ struct ub_bus_hdr h = {UB_BUS_MAGIC, UB_BUS_MAJOR, ub_bus_min_minor(op), kind, disp, op, len, seq, result, aux};
  ub_bus_hdr_put(out, &h);
  if (len && body != out + UB_BUS_HDR_BYTES) memcpy(out + UB_BUS_HDR_BYTES, body, len);
  return (uint16_t)(UB_BUS_HDR_BYTES + len);

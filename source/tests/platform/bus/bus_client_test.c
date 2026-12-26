@@ -1,5 +1,5 @@
 /* The bus client (platform/bus/client.c): the mutation lifecycle, the link and paged queries.
- * Tests CM1-CM16, L1-L4, P1-P3 and the client halves of M9, M11, M12, M15 of the bus test plan,
+ * Tests CM1-CM16, L1-L4, P1-P3 and the client halves of M9, M11, M12, M15,
  * on the host with ASan, UBSan and the alignment sanitizer. A raw server stand-in (a listening
  * socket the test answers by hand) plays the server that misbehaves or is held; CM11 runs real
  * server processes. */

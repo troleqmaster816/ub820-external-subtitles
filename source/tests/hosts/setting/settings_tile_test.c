@@ -9,6 +9,10 @@
 static int fixture_destroyed(const void *w);
 #define UB_OBJECT_DESTROYED(w) fixture_destroyed(w)
 #include "hosts/setting/settings.c"
+#include "tests/platform/ui/skins_fake.h"
+void gtk_rc_parse(const char *path){(void)path;}
+int gtk_rc_reparse_all(void){return 1;}
+#include "tests/platform/ui/vscroll_fake.h"   /* the submenu's scroll indicator (platform/ui/vscroll.c) */
 
 static int view[64],timer_result=1,timer_calls,render_calls,make_calls,fail_make,disabled;
 static unsigned int text_id;  /* the text ID CTK keeps in the tile button */
@@ -31,20 +35,29 @@ static int fixture_destroyed(const void *w){
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #define VOID(name,args) void name args {}
 #define TYPE(name) GType name(void){return 1;}
-#define NEW(name) Widget name(void){return 0;}
-NEW(CTK_window_new) NEW(CTK_fixed_new)
-Widget CTK_label_new(const char *text){return 0;}
-Widget CTK_stock_button_new(int style,const char *text){return 0;}
+/* CTK makes no widgets, unless a test asks for them (make_widgets: settings_scroll_test opens the
+ * submenu); those remember their name, place and size */
+static int make_widgets;static char made[512];static unsigned made_n;
+static struct { char name[48],text[96]; int x,y,w,h; } geo[512];
+static Widget make(void){if(!make_widgets)return 0;assert(made_n<512);return &made[made_n++];}
+static int is_made(Widget w){return (char *)w>=made&&(char *)w<made+512;}
+#define GEO(w) geo[(char *)(w)-made]
+Widget CTK_window_new(void){return make();} Widget CTK_fixed_new(void){return make();}
+Widget CTK_label_new(const char *text){return make();}
+Widget CTK_stock_button_new(int style,const char *text){return make();}
+Widget CTK_vscrollbar_new(void *adj){return vs_made(make(),adj);}
+void *gtk_adjustment_new(float v,float lo,float hi,float st,float pg,float sz){return vs_adjustment(v,lo,hi,st,pg,sz);}
 TYPE(CTK_window_get_type) TYPE(CTK_fixed_get_type) TYPE(CTK_button_get_type)
 TYPE(gtk_container_get_type) TYPE(gtk_fixed_get_type) TYPE(gtk_label_get_type)
 Widget gtk_type_check_object_cast(Widget w,GType type){return w;}
-VOID(gtk_widget_set_name,(Widget w,const char *name))
-void gtk_widget_show(Widget w){assert(w!=(Widget)0x80&&!fixture_destroyed(w));}
-VOID(gtk_widget_hide,(Widget w))
-VOID(gtk_widget_set_usize,(Widget w,int width,int height)) VOID(gtk_widget_set_uposition,(Widget w,int x,int y))
+void gtk_widget_set_name(Widget w,const char *name){if(is_made(w))snprintf(GEO(w).name,sizeof GEO(w).name,"%s",name);}
+void gtk_widget_show(Widget w){assert(w!=(Widget)0x80&&!fixture_destroyed(w));vs_visible(w,1);}
+void gtk_widget_hide(Widget w){vs_visible(w,0);}
+void gtk_widget_set_usize(Widget w,int width,int height){if(is_made(w)){GEO(w).w=width;GEO(w).h=height;}}
+void gtk_widget_set_uposition(Widget w,int x,int y){if(is_made(w)){GEO(w).x=x;GEO(w).y=y;}}
 VOID(gtk_widget_set_state,(Widget w,int state)) VOID(gtk_widget_set_sensitive,(Widget w,int enabled)) VOID(gtk_widget_destroy,(Widget w))
 VOID(gtk_container_add,(Widget w,Widget child)) VOID(gtk_fixed_put,(Widget w,Widget child,int x,int y))
-VOID(gtk_label_set_text,(Widget w,const char *text)) VOID(gtk_label_set_justify,(Widget w,int alignment))
+void gtk_label_set_text(Widget w,const char *text){if(is_made(w))snprintf(GEO(w).text,sizeof GEO(w).text,"%s",text);} VOID(gtk_label_set_justify,(Widget w,int alignment))
 VOID(CTK_window_set_layer,(Widget w,int layer)) VOID(CTK_fixed_set_shape,(Widget w,int shape)) VOID(CTK_fixed_set_alpha,(Widget w,int alpha))
 void CTK_button_set_text(Widget w,const char *text){assert(!fixture_destroyed(w));snprintf(last_label,sizeof last_label,"%s",text);}
 VOID(CTK_button_set_shape,(Widget w,int shape))

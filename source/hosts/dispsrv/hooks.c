@@ -74,6 +74,11 @@ static uint32_t *event_key_slot(void){
  if(!ev||ev[0x1c/4]!=2u||ev[0x20/4]!=0x36u)return 0;
  return &ev[0x30/4];
 }
+/* The stock event's press class (+0x24, read by 0x1b69e4; 1.82 and 1.85): 1 a press, 3 a held key's
+ * repeat, 4 a long press (apl_mgr repeatKey/longpresskey); 0 when the event is not a key. */
+unsigned key_class(void){uint32_t *slot=event_key_slot();return slot?slot[(0x24-0x30)/4]:0;}
+/* Sound Settings as a row of Operation Menu (with the External Audio tile). */
+#include "hosts/dispsrv/sound_row.h"
 /* Subtitle Settings (stock page 0xb): its rows and value hooks. */
 #include "features/subtitles/ui/subtitle_panel.h"
 int options_sync_seconds(int32_t *s){
@@ -85,9 +90,19 @@ int options_sync_seconds(int32_t *s){
 /* engage's link (hl): a topic or an answer changed what a page shows (rendered by the tick). */
 static int hl_changed;
 static void hl_on_change(void *user){(void)user;hl_changed=1;}
-static void hl_on_topic(void *user,uint16_t topic,const uint8_t *body,uint16_t len){(void)user;if(topic==UB_STYLE_TOPIC)room_style_topic(body,len);}
-static void hl_on_answer(void *user,uint32_t ticket,uint8_t state,int32_t result,const uint8_t *body,uint16_t len){(void)user;room_style_answer(ticket,state,result,body,len);}
-static void hl_on_link(void *user,int up){(void)user;room_style_link(up);}
+static void hl_on_topic(void *user,uint16_t topic,const uint8_t *body,uint16_t len){
+ (void)user;if(topic==UB_STYLE_TOPIC)room_style_topic(body,len);
+ if(topic==UB_AUD_TOPIC)audio_ui_topic(body,len);
+}
+static void hl_on_answer(void *user,uint32_t ticket,uint8_t state,int32_t result,const uint8_t *body,uint16_t len){
+ (void)user;
+ if(ticket && ticket==m.audio.ticket){audio_ui_answer(ticket,state);return;}
+ room_style_answer(ticket,state,result,body,len);
+}
+static void hl_on_link(void *user,int up){
+ (void)user;room_style_link(up);
+ if(!up)audio_ui_topic(NULL,0);
+}
 static int timer_tick(void *unused){
  (void)unused;
  if(ub_ov_busy(&ovm))return 1;   /* the manager runs a callback (a nested GTK loop): nothing of the windows is touched */
@@ -99,6 +114,8 @@ static int timer_tick(void *unused){
  enc_tick();
  sp_table();
  sp_sync();
+ audio_ui_tick();
+ dark_tick();            /* the menus' look, once no OPTIONS window is open */
  if(++m.ticks<POLL_TICKS)return 1;
  m.ticks=0;
  if(m.active&&!m.overlay&&!owner_alive())close_options_page(0);
@@ -127,12 +144,13 @@ static int host_options_shown(void *c){(void)c;return options_shown();}
 static uint32_t host_page_focus(void *c){
  (void)c;
  if(!m.active||m.overlay||m.preview||!owner_alive())return 0;
+ if(m.kind==PAGE_AUDIO)return UB_OV_KIND_AUDIO;
  return m.kind==PAGE_SUBS?UB_OV_KIND_PICKER:UB_OV_KIND_HELPER;
 }
 static int host_helper_page_shown(void *c){(void)c;return m.active&&!m.overlay;}
 static int host_engine_live(void *c){(void)c;return subs_engine_live();}
 /* The button policy (CL0) from engage's SYSTEM topic: the remote module's NETFLIX_KEY and
- * INTERNET_KEY values while its payload runs (REMOTE_KEYS), and EXTSUB. Before the first snapshot
+ * INTERNET_KEY values and optional digits with REMOTE_KEYS, and EXTSUB. Before the first snapshot
  * nothing is routed; while engage is gone the last snapshot's policy stays. */
 uint32_t ub_button_policy(const struct helper_model *md){
  uint32_t f,policy=0;int32_t netflix=-1,internet=-1;
@@ -143,6 +161,7 @@ uint32_t ub_button_policy(const struct helper_model *md){
   if(md->sys.opt[i].id==UB_SYS_O_INTERNET_KEY)internet=md->sys.opt[i].value;
  }
  if(f&UB_SYS_F_REMOTE_KEYS){
+  if(f&UB_SYS_F_ALT_DIGITS)policy|=UB_KEY_ALT_DIGITS;
   if(netflix==UB_SYS_NETFLIX_HELPER)policy|=UB_KEY_NETFLIX_HELPER;
   if(netflix==UB_SYS_NETFLIX_NOTHING)policy|=UB_KEY_NETFLIX_OFF;
   if(internet==UB_SYS_INTERNET_SUBTITLES)policy|=UB_KEY_INTERNET_SUBS;
@@ -168,7 +187,9 @@ void ensure_timer(void){
  if(ub_ui_loop_start(&ui_loop,menu_tick,0))return;
  m.timer=1;
  hl.changed=hl_on_change;hl.topic=hl_on_topic;hl.answer=hl_on_answer;hl.link=hl_on_link;
- (void)helper_link_start(&hl,&ui_loop,UB_BUS_ROLE_DISPSRV,UB_ENGAGE_SUB_SYSTEM|UB_ENGAGE_SUB_STORE_STATE|UB_ENGAGE_SUB_STYLE);
+ uint32_t topics=UB_ENGAGE_SUB_SYSTEM|UB_ENGAGE_SUB_STORE_STATE|UB_ENGAGE_SUB_STYLE;
+ topics|=UB_ENGAGE_SUB_AUDIO;
+ (void)helper_link_start(&hl,&ui_loop,UB_BUS_ROLE_DISPSRV,topics);
  (void)sub_link_start(&ui_loop);   /* bdplay.sock: the subtitle engine */
  ub_ov_tick(&ovm);       /* the key channel, at once */
 }
@@ -190,17 +211,24 @@ int ub_hook_key_router(void){
  int rc;
  /* the stock event as it came while the slot changes (its key is never rewritten for an open
   * the slot would refuse) or while an overlay holds the keys */
- if(ub_ov_busy(&ovm)||(m.active&&m.overlay))return ub_original_key_router?ub_original_key_router():0;
+ if(ub_ov_busy(&ovm)||(m.active&&m.overlay)){
+  (void)sr_back(ctx,key);   /* never the parked entry selected when stock goes to the column */
+  return ub_original_key_router?ub_original_key_router():0;
+ }
  if(m.active&&!m.preview){
   if(!owner_alive()){close_options_page(0);return ub_original_key_router?ub_original_key_router():0;}
-  switch(page_key(key)){
+  int pk=page_key(key);
+  switch(pk){
   case PK_EXIT:close_options_page(1);return ub_original_key_router?ub_original_key_router():0;
   /* Subtitle Configurator: OPTIONS closes as on OPTION, then the room opens over the picture */
-  case PK_ROOM:{
+  /* Synchronization, Character Code (the Helper page on DVD): the same, then their window */
+  case PK_ROOM:case PK_SYNC:case PK_CODE:{
    /* only when stock can be handed the OPTION press: else the page stays as it is */
    uint32_t *slot=event_key_slot();
    if(!slot||!ub_original_key_router)return 0;
-   close_options_page(1);*slot=KEY_EXIT;rc=ub_original_key_router();room_open(0);return rc;
+   close_options_page(1);*slot=KEY_EXIT;rc=ub_original_key_router();
+   if(pk==PK_ROOM)room_open(0);else if(pk==PK_SYNC)open_timing();else open_encoding(ENC_ROW);
+   return rc;
   }
   /* Return: the focus goes back to the tile, the page stays as its preview */
   case PK_CLOSE:m.preview=1;m.header=0;m.drop_kind=DROP_NONE;m.log_view=0;ub_ov_refresh(&ovm);render();ub_hook_refresh();return 0;
@@ -211,6 +239,7 @@ int ub_hook_key_router(void){
   }
  }
  {int r=sp_key(key);if(r>=0)return r;}   /* Subtitle Settings: the room, the timing window */
+ {int r=sr_key(ctx,key);if(r>=0){sync_preview();ub_ov_refresh(&ovm);return r;}}   /* the sound page's way back */
  if(ctx&&ctx==m.ctx&&root_window(ctx)==m.owner&&*field(ctx,PAGE_OFF)==0&&(key==KEY_OK||key==KEY_RIGHT)){
   s=*field(ctx,SELECT_OFF);
   if(m.count&&s>=m.base&&s<m.base+m.count){

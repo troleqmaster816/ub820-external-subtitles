@@ -1,8 +1,8 @@
 /* Real launcher environment/fork branch; no player executable is launched.
- * D1: launch.cfg v3 only (a v2 record, a wrong size,
+ * launch.cfg v3 only (a v2 record, a wrong size,
  * unknown flags: stock); flags bit 0 puts EV_DEBUG=1 in the child, flag 0
  * keeps it out, whatever file sits where the old request marker lived.
- * DVD_PAL (bit 1): ENABLE_PAL=Y, exactly once, in apl_meda_dvdv only (DP1-DP6);
+ * DVD_PAL (bit 1): ENABLE_PAL=Y, exactly once, in apl_meda_dvdv only;
  * every other child keeps the parent's value; the parent's never changes. */
 #define _GNU_SOURCE
 #define UB_BD_RAM_DIR "/tmp/ub820-bd-launch-test"
@@ -111,15 +111,15 @@ int main(void){
  setenv("ENABLE_PAL","N",1);
  {char dvdv[]="/usr/dtvrec/bin/apl_meda_dvdv",bdplay[]="/usr/dtvrec/bin/apl_meda_bdplay",bdv[]="/usr/dtvrec/bin/apl_bdv";
   expect_name="apl_meda_dvdv";argv[0]=(char *)expect_name;desc[3]=(uintptr_t)dvdv;
-  expect_pal="Y";config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);CHECK(!strcmp(getenv("ENABLE_PAL"),"N"));   /* DP1 */
-  expect_debug=1;config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL|UB_BD_LAUNCH_EV_DEBUG,0);launch_ok(desc);expect_debug=0;            /* DP2 both */
-  expect_pal=0;config(0,UB_PREMAIN_DVDV,0);launch_ok(desc);                                                                             /* DP3 no flag */
-  calls=original_calls;config_flags(0,UB_PREMAIN_BDV,UB_BD_LAUNCH_DVD_PAL,0);desc[7]=0;CHECK(ub_hook_launch(desc)==42&&original_calls==calls+1);   /* DP4 no plan */
+  expect_pal="Y";config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);CHECK(!strcmp(getenv("ENABLE_PAL"),"N"));   /* child gets Y, parent keeps N */
+  expect_debug=1;config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL|UB_BD_LAUNCH_EV_DEBUG,0);launch_ok(desc);expect_debug=0;            /* both flags */
+  expect_pal=0;config(0,UB_PREMAIN_DVDV,0);launch_ok(desc);                                                                             /* no flag */
+  calls=original_calls;config_flags(0,UB_PREMAIN_BDV,UB_BD_LAUNCH_DVD_PAL,0);desc[7]=0;CHECK(ub_hook_launch(desc)==42&&original_calls==calls+1);   /* no plan */
   expect_name="apl_meda_bdplay";argv[0]=(char *)expect_name;desc[3]=(uintptr_t)bdplay;
-  config_flags(0,UB_PREMAIN_BDPLAY|UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);                                            /* DP5 another child */
+  config_flags(0,UB_PREMAIN_BDPLAY|UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);                                            /* another child */
   expect_name="apl_bdv";argv[0]=(char *)expect_name;desc[3]=(uintptr_t)bdv;
   config_flags(0,UB_PREMAIN_BDV|UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);
   unsetenv("ENABLE_PAL");expect_name="apl_meda_dvdv";argv[0]=(char *)expect_name;desc[3]=(uintptr_t)dvdv;
-  expect_pal="Y";config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);CHECK(!getenv("ENABLE_PAL"));expect_pal=0;}   /* DP6 none inherited */
+  expect_pal="Y";config_flags(0,UB_PREMAIN_DVDV,UB_BD_LAUNCH_DVD_PAL,0);launch_ok(desc);CHECK(!getenv("ENABLE_PAL"));expect_pal=0;}   /* none inherited */
  printf("bd_launch_test %s\n",failures?"FAILED":"passed");return failures?1:0;
 }

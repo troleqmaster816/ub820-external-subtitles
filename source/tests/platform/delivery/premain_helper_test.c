@@ -1,11 +1,12 @@
 /* The helper's side of pre-main delivery (platform/delivery/premain.c), with the real
  * plan builder and real embedded payload/patch data re-pinned to stand-in
  * program files (UB_PREMAIN_BIN_DIR): plan composition from parts (payload
- * units, plan() callbacks adding patch units, the legacy-flag rule),
+ * units, plan() callbacks adding patch units, valid flags),
  * ub_premain_only in this process and from the plan file in another one,
  * unchanged plans not rewritten, a monotonic generation across a restart,
  * clear and sweep; a payload whose hooks lie in a library, and
- * the launch requests of plan() callbacks (LR1-LR6). */
+ * the launch requests of plan() callbacks (LR1-LR6); a unit left out for want of a variant
+ * said once per change of the result with its evidence, not at every refresh (N1-N3). */
 #define _GNU_SOURCE
 #include "platform/delivery/premain.h"
 #include "platform/delivery/plan_build.h"
@@ -39,7 +40,7 @@ static struct ub_part bdv_parts[]={
  {"region","apl_bdv",bdv_sha,0,0,0,0,{0},0,0,region_plan},
 };
 static struct ub_part set_parts[]={{"settings","apl_setting",set_sha,&settings_payload,0,0,0,{0},0,0,0}};
-static struct ub_part dvd_parts[]={{"dvd","apl_meda_dvdv",0,0,0,0,0,{0},0,0,0}};      /* no payload, no plan: may patch live */
+static struct ub_part dvd_parts[]={{"dvd","apl_meda_dvdv",0,0,0,0,0,{0},0,0,0}};      /* no payload or plan() callback, so no unit */
 static struct ub_module bdvm={"bdv","test",1,0,0,bdv_parts,2,0,0,0,0,0};
 static struct ub_module setm={"set","test",1,0,0,set_parts,1,0,0,0,0,0};
 static struct ub_module dvdm={"dvd","test",1,0,0,dvd_parts,1,0,0,0,0,0};
@@ -49,7 +50,18 @@ static int navi_wants=1;
 static int navi_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){(void)p;(void)sha;ub_plan_request_launch(b,UB_BD_LAUNCH_DVD_PAL);return navi_wants;}
 static struct ub_part navi_parts[]={{"navi","apl_meda_dvdv",0,&navi_payload,0,0,0,{0},0,0,navi_plan}};
 static struct ub_module navim={"navi","test",0,0,0,navi_parts,1,0,0,0,0,0};
-struct ub_module *const ub_modules[]={&bdvm,&setm,&dvdm,&navim,0};
+/* N1-N3: the engine with its real 1.82/1.85 variants, for a bdplay stand-in no variant knows */
+static struct ub_payload engine_payload;static struct ub_payload_variant engine_own;
+static struct ub_part engine_parts[]={{"engine","apl_meda_bdplay",0,&engine_payload,0,0,0,{0},0,0,0}};
+static struct ub_module enginem={"engine","test",0,0,0,engine_parts,1,0,0,0,0,0};
+struct ub_module *const ub_modules[]={&bdvm,&setm,&dvdm,&navim,&enginem,0};
+/* lines of the RAM log holding text */
+static int log_count(const char *text){
+ char line[1024];int n=0;FILE *f=fopen(UB_LOG_FILE,"r");
+ if(!f)return 0;
+ while(fgets(line,sizeof line,f))n+=strstr(line,text)!=0;
+ fclose(f);return n;
+}
 
 static int plan_of(const char *program,struct ub_plan_view *v,unsigned char *buf,size_t cap,struct stat *st){
  char path[256];FILE *f;size_t n;
@@ -121,7 +133,7 @@ int main(int argc,char **argv){
   snprintf(path,sizeof path,UB_PREMAIN_RECEIPTS "/%d",(int)dead);FILE *f=fopen(path,"w");if(f){fputs("UBR1\n",f);fclose(f);}
   snprintf(path,sizeof path,UB_PREMAIN_RECEIPTS "/%d",(int)getpid());f=fopen(path,"w");if(f){fputs("UBR1\n",f);fclose(f);}
   CHECK(ub_premain_sweep()==1);CHECK(!access(path,F_OK));unlink(path);}
- /* a library patch variant's module: by identity, its hash checked once, one index per file (M4) */
+ /* a library patch variant's module: by identity, its hash checked once, one index per file */
  {static char libsha[65];struct ub_plan_builder b;struct ub_plan_identity id={1,2,3};int m;
   struct ub_patch_variant lib={"1.82",bdv_sha,0,0,UB_PREMAIN_BIN_DIR "/libstand.so.0",libsha};
   copy("/bin/true",UB_PREMAIN_BIN_DIR "/libstand.so.0");CHECK(!ub_hash_file(UB_PREMAIN_BIN_DIR "/libstand.so.0",libsha));
@@ -155,6 +167,39 @@ int main(int argc,char **argv){
   CHECK(ub_premain_publish(0)==bits&&ub_premain_launch()==UB_BD_LAUNCH_DVD_PAL);
   unlink(UB_PREMAIN_BIN_DIR "/apl_meda_dvdv");CHECK(ub_premain_publish(0)==(bits&~(int)UB_PREMAIN_DVDV)&&ub_premain_launch()==0);   /* LR6 */
   copy("/bin/true",UB_PREMAIN_BIN_DIR "/apl_meda_dvdv");navim.enabled=0;}
+ /* N1 (a player whose bdplay is not a pinned build) replays the refresh schedule of a real 1.85
+  * player with a modified apl_meda_bdplay (Helper 0.4.1): 949 plan publications at the 1 s refresh
+  * and on events. The region unit changes apl_bdv's plan before publications 1 and 23.
+  * The missing engine variant must be logged just once, with the evidence
+  * (the file, the hash it saw, its size, the 1.82 and 1.85 pins). N2: the result changes (a variant
+  * for this build: the unit is in the plan, nothing to say; then out again): said once more. N3: the
+  * module off (plans cleared) and on again: said again. Log level info, as on that player. */
+ {char bdplay_sha[65],want[256];struct stat bs;const struct ub_payload_variant *real=ub_payload_external_subtitles_engine.variants;
+  const char *said="apl_meda_bdplay: no external_subtitles_engine variant for this firmware (";int level=ub_log_level,lines;
+  ub_log_level=UB_INFO;unlink(UB_LOG_FILE);
+  copy("/bin/echo",UB_PREMAIN_BIN_DIR "/apl_meda_bdplay");CHECK(!ub_hash_file(UB_PREMAIN_BIN_DIR "/apl_meda_bdplay",bdplay_sha));
+  CHECK(!stat(UB_PREMAIN_BIN_DIR "/apl_meda_bdplay",&bs));
+  CHECK(ub_payload_external_subtitles_engine.variant_count==2&&!strcmp(real[1].firmware,"1.85"));
+  engine_payload=ub_payload_external_subtitles_engine;enginem.enabled=1;
+  for(int k=0;k<949;k++){
+   if(k==1||k==23)region_choice=region_choice<0?1:-1;
+   CHECK(ub_premain_publish(0)==(bits|(int)UB_PREMAIN_BDPLAY));
+  }
+  lines=log_count(said);
+  if(lines!=1)printf("N1 replay: %d lines of the left-out engine for 949 publications\n",lines);
+  CHECK(lines==1&&log_count("apl_bdv: launch plan generation")==2);                            /* N1 */
+  snprintf(want,sizeof want,"%s/apl_meda_bdplay sha %.16s, %lld B; expected 1.82 %.8s or 1.85 %.8s); not in the plan",
+           UB_PREMAIN_BIN_DIR,bdplay_sha,(long long)bs.st_size,real[0].sha256,real[1].sha256);
+  CHECK(log_count(want)==1);
+  CHECK(!plan_of("apl_meda_bdplay",&v,buf,sizeof buf,&st2)&&v.h->unit_count==0);
+  engine_own=real[0];engine_own.sha256=bdplay_sha;engine_payload.variants=&engine_own;engine_payload.variant_count=1;
+  for(int k=0;k<3;k++)CHECK(ub_premain_publish(0)==(bits|(int)UB_PREMAIN_BDPLAY));
+  CHECK(!plan_of("apl_meda_bdplay",&v,buf,sizeof buf,&st2)&&v.h->unit_count==1&&log_count(said)==1);
+  engine_payload=ub_payload_external_subtitles_engine;
+  for(int k=0;k<3;k++)CHECK(ub_premain_publish(0)==(bits|(int)UB_PREMAIN_BDPLAY));
+  CHECK(log_count(said)==2&&log_count(want)==2);                                                /* N2 */
+  ub_premain_clear();CHECK(ub_premain_publish(0)==(bits|(int)UB_PREMAIN_BDPLAY)&&log_count(said)==3);   /* N3 */
+  enginem.enabled=0;unlink(UB_PREMAIN_BIN_DIR "/apl_meda_bdplay");ub_premain_publish(0);ub_log_level=level;}
  /* clear: no plans, nothing refused any more */
  ub_premain_clear();CHECK(plan_of("apl_bdv",&v,buf,sizeof buf,&st)<0);CHECK(ub_premain_only("apl_bdv")==0);
  printf("premain_helper_test %s\n",failures?"FAILED":"passed: plan composition, refusal in and across processes, no rewrite when unchanged, generation across restart, sweep, clear");

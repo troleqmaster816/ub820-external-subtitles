@@ -1,4 +1,4 @@
-/* W10 of the bus test plan: the bus compiled as payload code and linked dynamically against the
+/* The bus compiled as payload code and linked dynamically against the
  * player's glibc 2.20, run under qemu-arm with the firmware's own ld-2.20 and libc-2.20 (job
  * bus_payload_arm, both firmware extracts). The driver itself is compiled with the cross
  * headers too, so it binds the calls those headers rename (sendmsg) by their 2.20 names, as

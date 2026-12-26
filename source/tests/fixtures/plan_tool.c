@@ -3,8 +3,9 @@
  * real firmware executable, plus deliberate defects for the negative cases.
  *   plan_tool <out> <exe> <program> <variant 0|1> <flags> [option...]
  * options: libev=<path> libufs=<path> unit=precision|engine|settings
+ *   audio=<path to libavcc.so> (follow with guard=<path to libavd.so>)
  *   region=<choice> guard=<path> guardbad=<path> guardcontent=<path> notstock import abi misalign
- *   span=<hex VA> (a 4-byte patch across that address, for the F1 test)
+ *   span=<hex VA> (a 4-byte patch across that address)
  *   badsym (the first hook's replacement symbol points outside the image)
  *   navi=<path> dvd=<gate>,<source> dvdauto=<gate>,<source> (region_dvd units)
  *   navihook=<hex VA> (after navi=: a payload unit whose one 4-byte hook lies in libnavi_api.so at
@@ -12,7 +13,12 @@
  *     makes it for a prefix without PC use: a library hook of a pre-main payload)
  *   uop=<choice> (uop_bd in apl_bdv, or uop_dvd in libnavi_api.so after navi=: that choice at every site)
  *   palnavi (after navi=: the real PAL DVD translation payload dvd_pal_navi, its hooks in libnavi_api.so)
- *   (the ESL style and libtiwin outline units went with ESL: one engine) */
+ *   dvdengine (after navi=: the real DVD subtitle engine payload external_subtitles_dvd_engine, its variant: three hooks in
+ *     the program, one in libnavi_api.so, six bindings in libnavi_api.so's data)
+ *   dvdhooks (after navi=: a payload unit with the DVD life adapter's layout, hosts/dvdv/dvd_subs_hooks.json: three
+ *     4-byte hooks in the program (in_program: 0x23494, 0x239c0, 0x13fac) and one in libnavi_api.so (0x2a371aa8),
+ *     each made as navihook's, on the PAL DVD payload's ELF: not with palnavi)
+ *   The engine handles subtitle styling without separate ESL or libtiwin units. */
 #define _GNU_SOURCE
 #include "platform/delivery/plan_build.h"
 #include "generated/payloads.h"
@@ -64,7 +70,13 @@ int main(int argc,char **argv){
      sym->st_value=0x00fffff1u;pcopy.elf=elf_copy;}
     p=&pcopy;v=&vcopy;
    }
-   last=ub_plan_add_payload(&b,p,v,0,0);
+   if(p==&ub_payload_ui_settings)ub_plan_param(&b,"ub_dark_menus",1);
+   last=ub_plan_add_payload(&b,p,v,b.pending,b.pending_count);
+   b.pending_count=0;
+  }else if(!strncmp(a,"audio=",6)){
+   const struct ub_payload *p=&ub_payload_external_audio_libavd;
+   int target=ub_plan_add_module(&b,"libavcc.so",ident(a+6),0,UB_PLAN_ROLE_NONE);
+   last=ub_plan_add_payload_in(&b,p,ub_payload_variant(p,sha),0,0,target);
   }else if(!strncmp(a,"region=",7)){
    const struct ub_patch_variant *v=ub_patch_variant(&ub_patches_region_bd_source,sha);unsigned char ch[3];
    for(unsigned k=0;v&&k<3;k++)ch[k]=(unsigned char)ub_patch_choice(&v->sites[k],a+7);
@@ -86,6 +98,10 @@ int main(int argc,char **argv){
    const struct ub_payload_variant *v=ub_payload_variant(&ub_payload_dvd_pal_navi,sha);
    if(navi<0||!v){fprintf(stderr,"palnavi: needs navi=<path> first and a variant for this program\n");return 1;}
    last=ub_plan_add_payload_in(&b,&ub_payload_dvd_pal_navi,v,0,0,navi);
+  }else if(!strcmp(a,"dvdengine")){   /* the DVD engine unit as engage's plan builder adds it (premain.c): its variant, module the library */
+   const struct ub_payload_variant *v=ub_payload_variant(&ub_payload_external_subtitles_dvd_engine,sha);
+   if(navi<0||!v){fprintf(stderr,"dvdengine: needs navi=<path> first and a variant for this program\n");return 1;}
+   last=ub_plan_add_payload_in(&b,&ub_payload_external_subtitles_dvd_engine,v,0,0,navi);
   }else if(!strncmp(a,"navihook=",9)){
    static struct ub_payload lp;static struct ub_payload_variant lv;static struct ub_hook_spec lh;static unsigned char lexp[4],ltramp[12];
    static const unsigned char ldr_pc[4]={0xdf,0xf8,0x00,0xf0};   /* ldr.w pc,[pc,#0] */
@@ -96,6 +112,25 @@ int main(int argc,char **argv){
    lv=base->variants[0];lv.sha256=sha;lv.hooks=&lh;lv.hook_count=1;lv.bindings=0;lv.binding_count=0;lv.gateway_hint=0;
    lv.module="/usr/dtvrec/lib/libnavi_api.so";lv.module_sha256="-";lp=*base;lp.variants=&lv;lp.variant_count=1;
    last=ub_plan_add_payload_in(&b,&lp,&lv,0,0,navi);
+  }else if(!strcmp(a,"dvdhooks")){
+   static struct ub_payload mp;static struct ub_payload_variant mv;static struct ub_hook_spec mh[4];static unsigned char mexp[4][4],mtramp[4][12];
+   static const unsigned char ldr_pc[4]={0xdf,0xf8,0x00,0xf0};   /* ldr.w pc,[pc,#0] */
+   static const uint32_t at[4]={0x23494,0x239c0,0x13fac,0x2a371aa8};
+   /* the PAL DVD payload's ELF (its imports resolve in apl_meda_dvdv): its two replacements, and four distinct pointer
+    * symbols for the four originals (its two originals and two of its binding variables, unbound here) */
+   static const char *const orig[4]={"ub_original_send_moni_attr","ub_original_player_close","ub_navi_moni_queue","ub_navi_moni_count"};
+   const struct ub_payload *base=&ub_payload_dvd_pal_navi;
+   if(strncmp(argv[i-1],"navi=",5)||navi<0){fprintf(stderr,"dvdhooks: needs navi=<path> first\n");return 1;}
+   for(unsigned k=0;k<4;k++){
+    uint32_t back=at[k]+4u+1u;
+    if(read_va(k<3?exe:argv[i-1]+5,at[k],mexp[k],4)){fprintf(stderr,"dvdhooks: %x not mapped\n",at[k]);return 1;}
+    memcpy(mtramp[k],mexp[k],4);memcpy(mtramp[k]+4,ldr_pc,4);memcpy(mtramp[k]+8,&back,4);
+    mh[k]=base->variants[0].hooks[k%2u];mh[k].original_pointer=orig[k];mh[k].target=at[k];mh[k].length=4;mh[k].expected=mexp[k];mh[k].trampoline=mtramp[k];mh[k].trampoline_length=12;
+    mh[k].in_program=k<3;
+   }
+   mv=base->variants[0];mv.sha256=sha;mv.hooks=mh;mv.hook_count=4;mv.bindings=0;mv.binding_count=0;mv.gateway_hint=0;
+   mv.module="/usr/dtvrec/lib/libnavi_api.so";mv.module_sha256="-";mp=*base;mp.variants=&mv;mp.variant_count=1;
+   last=ub_plan_add_payload_in(&b,&mp,&mv,0,0,navi);
   }else if(!strncmp(a,"guard=",6)){char h[65];if(ub_hash_file(a+6,h)){fprintf(stderr,"guard: hash\n");return 1;}ub_plan_add_guard_digest(&b,last,a+6,ident(a+6),h);}
   else if(!strncmp(a,"guardbad=",9)){struct ub_plan_identity id=ident(a+9);id.size++;ub_plan_add_guard(&b,last,a+9,id);}
   else if(!strncmp(a,"guardcontent=",13)){  /* the right identity, other content (a reused inode on another disc) */

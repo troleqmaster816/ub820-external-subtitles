@@ -1,5 +1,5 @@
 /* The subtitle synchronization D, in ms, and its one transformation, for
- * every engine Helper drives: TEXT, PGS stage 1, the experimental apl_bdv ring.
+ * every engine Helper drives: TEXT and PGS.
  *
  *   subtitle time = title time + D
  *
@@ -157,5 +157,5 @@ struct ub_engine_now {
 #define UB_LOST_CUT      2u   /* text over a limit (lines, bytes, cues): cut or dropped */
 #define UB_LOST_REPLACED 4u   /* bytes not valid in the file's encoding, shown as U+FFFD */
 #define UB_LOST_NOFONT   8u   /* characters no font of the look has, shown as a box */
-#define UB_LOST_RTL      16u  /* Hebrew or Arabic, shown left to right (no bidi yet) */
+#define UB_LOST_RTL      16u  /* Hebrew or Arabic, shown left to right (no bidirectional layout) */
 #endif

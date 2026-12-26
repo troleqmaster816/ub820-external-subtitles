@@ -21,18 +21,18 @@
  *   G1m  the look's blob cannot be put at GREEN's commit (the publisher's slots all held): the topic keeps the published
  *        look; the owner's step publishes GREEN's look with a new generation once a slot is free; the join still
  *        settles on GREEN's own look version
- *   G1n  the user story: GREEN's look cannot be published; the room saves a draft made from the look it
+ *   G1n  GREEN's look cannot be published; the room saves a draft made from the look it
  *        could read (BUSY while the look is due, then the client's retry after the recovery): GREEN's edit is
  *        re-applied to it and the stick's look is kept as before
  *   G1o  recover_green_put: GREEN's look edit made while the look's blob is due (its own put fails too), the lag ended by
  *        the owner's step: GREEN's record moves to the recovered generation, so a room draft based on the topic of the lag
  *        (which showed the old bytes) gets GREEN's edit re-applied
  *   G1p  two_scopes: GREEN's edits of two scopes, then a room draft based before both: both re-applied (one record per
- *        scope); the join's look version is exactly the version GREEN committed (O1 never moves it)
+ *        scope); the join's look version is exactly the version GREEN committed even after republication
  *   G1q  lag_ended_by_green: GREEN's HDR edit while due, then its All-screens edit whose own put succeeds (that put ends
- *        the lag, A11): the HDR record moves too, so a draft based on the lag's topic gets both
- *   GONE (10 G1's last clause): the join settles whatever became of the session (ub_engage_settle on its ref); that the
- *        bus then deletes the GONE session is the bus's own (bus_session_test, submem_cover_test K14). */
+ *        the lag): the HDR record moves too, so a draft based on the lag's topic gets both
+ *   GONE: the join settles whatever became of the session (ub_engage_settle on its ref); that the
+ *        bus then deletes the GONE session is the bus's own (bus_session_test, submem_cover_test). */
 #define main subtitle_startup_main
 #include "tests/features/subtitles/subtitle_startup_test.c"
 #undef main

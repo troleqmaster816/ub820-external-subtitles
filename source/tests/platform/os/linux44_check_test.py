@@ -1,6 +1,7 @@
 """linux44_check.py on hand-written objdump text: what counts as a site, how its number
 is found, and the gates. The real-binary half (glibc's own statx, rseq and clock_gettime64
 sites found without platform/os/linux44.c, none with it) is run_tests.py's linux44_guard."""
+import os
 import struct
 import sys
 from pathlib import Path
@@ -44,7 +45,20 @@ def findings(text, words=None, tail=L.RSEQ_TUNABLE):
     return L.problems(funcs, L.sites(funcs, L.Image(data)), data)
 
 
+def interworking():
+    stub = ('syscall@plt', ['bx\tpc', 'b.n\t1000 <syscall@plt>'])
+    for target in ('1000 <syscall@plt>', '1004 <syscall@plt+0x4>'):
+        caller = ('caller', ['movw\tr0, #435', 'blx\t' + target])
+        bad = findings(dump(stub, caller))
+        assert len(bad)==1 and 'clone3' in bad[0] and 'caller' in bad[0], bad
+    assert findings(dump(('syscall@plt', ['nop', 'b.n\t1000 <syscall@plt>'])))
+
+
 def main():
+    interworking()
+    if 'interworking' in os.getenv('UB820_TEST_CASE','').split(','):
+        print('linux44_check_test passed: interworking')
+        return
     # glibc's statx in fstatat: movw ip, then __libc_do_syscall
     bad = findings(dump(('__fstatat64_time64', ['movw\tip, #397\t@ 0x18d', 'orr.w\tr2, r6, #2048', 'bl\t31a50 <__libc_do_syscall>'])))
     assert len(bad) == 1 and 'syscall 397 (statx)' in bad[0], bad

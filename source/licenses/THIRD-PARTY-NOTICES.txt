@@ -1,0 +1,34 @@
+UB820 Helper · Third-party notices
+
+Helper source code remains under the MIT license in the repository root.
+This build of engage includes static FFmpeg libraries and GNU libc. The
+combined executable is provided under the GNU Lesser General Public
+License version 2.1. Its full text is in glibc-LGPL-2.1.txt. Modification
+for personal use and reverse engineering to debug those changes are
+permitted.
+
+FFmpeg 7.1.6, copyright the FFmpeg developers. libavformat, libavcodec,
+libswresample and libavutil, LGPL version 2.1 or later. The local build limits
+libavutil transforms to 32768 points in tx.c and tx_template.c. The
+Matroska demuxer skips discarded blocks before payload allocation and
+refuses malformed clusters. The exact changes are in trim_fft and
+skip_blocks in source/third_party/ffmpeg/build.py. GPL, version 3 and
+nonfree components are disabled.
+Complete corresponding release source, SHA-256
+d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
+https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+
+Sonic, copyright 2010 Bill Cox, Apache License 2.0 (Sonic-Apache-2.0.txt).
+The streaming tempo subset in source/third_party/sonic/sonic.h uses
+float samples, double precision for timing and pitch error, fixed speed
+and checked allocations. Upstream revision
+https://github.com/waywardgeek/sonic/tree/b93885dcb70aae50c6f76b0fe4e0868f029a077e
+
+GNU C Library 2.39, copyright the Free Software Foundation, Inc.
+LGPL version 2.1 or later. See README.md here for the corresponding
+Ubuntu sources, toolchain versions and rebuild instructions.
+
+Source and relinking materials accompany the binary. The exact upstream
+archive, configuration in source/third_party/ffmpeg/build.py, Helper
+sources, generated inputs and source/build.py allow rebuilding with a
+modified compatible library. See source/licenses/README.md for details.

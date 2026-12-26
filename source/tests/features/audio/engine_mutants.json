@@ -1,0 +1,223 @@
+{
+ "title": "External Audio change requests, circuit breaker and UI controls",
+ "mutants": [
+  {
+   "name": "libavd_guarded",
+   "what": "Enable the guard for the libavd part of apl_bdv",
+   "job": "session_parts_test",
+   "cases": [
+    "session_parts_unguarded"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/module.c",
+     "old": ".guarded=0,.plan=audio_plan",
+     "new": ".guarded=1,.plan=audio_plan"
+    }
+   ]
+  },
+  {
+   "name": "ui_role_refused",
+   "what": "Refuse the UI's audio SET",
+   "job": "audio_owner_test",
+   "cases": [
+    "ui_role_sets"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "(peer->role != UB_BUS_ROLE_CTL && peer->role != UB_BUS_ROLE_DISPSRV)",
+     "new": "peer->role != UB_BUS_ROLE_CTL"
+    }
+   ]
+  },
+  {
+   "name": "report_header_ack",
+   "what": "Stamp a report with the pending revision (an Off in flight)",
+   "job": "audio_test",
+   "cases": [
+    "off_in_flight_keeps_pick"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "report.h.rev = c->live ? h->last_rev : 0;",
+     "new": "report.h.rev = c->live ? (h->ack > h->last_rev ? h->ack : h->last_rev) : 0;"
+    }
+   ]
+  },
+  {"name": "report_header_ack_listed", "what": "Stamp a report with the pending revision during a fresh pick from a listed file", "job": "audio_test", "cases": ["off_in_flight_keeps_pick"], "edits": [{"file": "hosts/bdv/audio_loop.c", "old": "report.h.rev = c->live ? h->last_rev : 0;", "new": "report.h.rev = c->live ? (h->ack > h->last_rev ? h->ack : h->last_rev) : 0;"}]},
+  {
+   "name": "status_ack_pending",
+   "what": "Report the successor mark as pending",
+   "job": "audio_test",
+   "cases": [
+    "mute_selection_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_host.c",
+     "old": ": h->mute ? AC_PICK : 0;",
+     "new": ": h->ack || h->mute ? AC_PICK : 0;"
+    }
+   ]
+  },
+  {
+   "name": "ack_outlives_end",
+   "what": "Keep the successor mark after engage ended the change",
+   "job": "audio_test",
+   "cases": [
+    "ended_change_not_pending"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "if (h->ack <= t->h.rev) h->ack = 0;",
+     "new": "if (0) h->ack = 0;"
+    }
+   ]
+  },
+  {"name": "lane_kept_on_mute", "what": "Keep a muted plan's decoder lane open", "job": "flac_test", "cases": ["muted_plan_releases_decoder"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "int left=p->failed || !p->ref || a->closing || p->muted;", "new": "int left=p->failed || !p->ref || a->closing;"}]},
+  {"name": "mute_serving_only", "what": "Mute only the serving plan for a successor", "job": "audio_test", "cases": ["second_change_before_start"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "if ((all || i == r) && a->bind[i].plan", "new": "if (i == r && a->bind[i].plan"}]},
+  {"name": "kill_newer_pick", "what": "Kill the old child as soon as a newer pick is pending", "job": "audio_owner_test", "cases": ["no_third_decoder"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "begun=t->state.pending==UB_AI_PICK && ", "new": "begun=0 && "}]},
+  {"name": "restore_keeps_mute", "what": "Keep the mute after a completed return to the disc", "job": "audio_test", "cases": ["mute_ends_with_restore"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  if (home) h->mute = 0;\n", "new": ""}]},
+  {
+   "name": "media_keeps_mute",
+   "what": "Drop a queued pick of a removed stick without a reason",
+   "job": "audio_test",
+   "cases": [
+    "media_gone_before_offer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "{ h->action = 0; h->reason = UB_AI_LOST; ub_ah_unmute(a,1); }",
+     "new": "h->action = 0;"
+    }
+   ]
+  },
+  {
+   "name": "engage_takes_old_report",
+   "what": "Take a report of an older revision as the current one",
+   "job": "audio_owner_test",
+   "cases": [
+    "off_in_flight_keeps_pick"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "} else if (m.h.rev != t->h.rev) return 0;",
+     "new": "} else if (m.h.rev > t->h.rev) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "red_changed_lost",
+   "what": "Refuse the viewer's pick of a remembered file that changed",
+   "job": "audio_memory_test",
+   "cases": [
+    "files_pick_after_change",
+    "pcm_remembered"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " if (a->recalling!=2 || !memcmp(was,now,32)) return 0;",
+     "new": " if (a->recalling!=2 || !memcmp(was,now,32) || 1) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "pcm_toggle_refused",
+   "what": "Refuse to switch between Original and PCM when editing the chosen track",
+   "job": "audio_owner_test",
+   "cases": [
+    "pcm_toggle_keeps_track"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "   if (!t->pick || !t->route || t->state.active!=t->h.rev || t->state.pending) return 0;",
+     "new": "   if (!t->pick || !t->route || t->state.active!=t->h.rev || t->state.pending || m.pcm!=t->pcm) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "recall_list_unsent",
+   "what": "The child answers a recall without the file's list",
+   "job": "flac_test",
+   "cases": [
+    "token_listed",
+    "recall_lists_tracks"
+   ],
+   "edits": [
+    {
+     "file": "features/audio/decoder/decoder.c",
+     "old": "unsigned k=token && d->list.n>1 ? d->list.n : 0;",
+     "new": "unsigned k=token && d->list.n>16 ? d->list.n : 0;"
+    }
+   ]
+  },
+  {
+   "name": "recall_list_unpublished",
+   "what": "apl_bdv keeps the recalled file's track list to itself",
+   "job": "flac_test",
+   "cases": [
+    "token_listed",
+    "recall_lists_tracks"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_io.c",
+     "old": "io->done_plan->decoded && io->tracks.n)",
+     "new": "io->done_plan->decoded && io->tracks.n==1)"
+    }
+   ]
+  },
+  {
+   "name": "loads_never_reused",
+   "what": "Never reuse a closed load: audio ends after 32 composed opens",
+   "job": "audio_test",
+   "cases": [
+    "loads_recycled"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "if (a->load[l].state == UB_AUD_LOAD_DEAD && l != a->cur && i == UB_AUD_READERS) return l;",
+     "new": "if (0 && a->load[l].state == UB_AUD_LOAD_DEAD && l != a->cur && i == UB_AUD_READERS) return l;"
+    }
+   ]
+  },
+  {
+   "name": "load_reused_under_reader",
+   "what": "Reuse a closed load a reader still holds",
+   "job": "audio_test",
+   "cases": [
+    "loads_recycled"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": "&& l != a->cur && i == UB_AUD_READERS) return l;",
+     "new": "&& l != a->cur && i <= UB_AUD_READERS) return l;"
+    }
+   ]
+  },
+  {
+   "name": "w64_unlisted",
+   "what": "Leave .w64 out of the suffix table",
+   "job": "bus_audio_private_test",
+   "cases": [
+    "suffix_kinds"
+   ],
+   "edits": [
+    {
+     "file": "platform/bus/audio.h",
+     "old": " {\"w64\",0,0,0,1,0},",
+     "new": ""
+    }
+   ]
+  }
+ ]
+}

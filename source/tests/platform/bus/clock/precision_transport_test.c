@@ -231,7 +231,7 @@ int main(void) {
  __atomic_store_n(&shared->release,1,__ATOMIC_RELEASE);usleep(20000);
  checked_step(&client,6,1,&ticks);assert(!client.paused);
  assert(wait_paused(&client,6,1,1500));
- /* Root's wake-before-Off invalidates old request sequences, but unsubscribe
+ /* A wake before Off invalidates old request sequences, but unsubscribe
   * still matches the authenticated endpoint and never queries native MM. */
  ub_pc_client_wake(&client);
  /* Stop queries, drain the single in-flight request, then verify idle remains idle. */

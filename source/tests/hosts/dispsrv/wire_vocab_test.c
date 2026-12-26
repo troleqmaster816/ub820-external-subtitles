@@ -11,8 +11,8 @@
  *   V7 one tick's notice: a SELECT's end is said whatever else settles in the same tick (a
  *      listing's answer, a fallback); a ticket lost before any word of its own says so; a restart's words stay over
  *      a lost ticket's; an APPLIED whose detail is not a SELECT's completion is never "Loaded"; an empty view's
- *      words claim no more than it searched (F8)
- *   V8 D5: an APPLIED SELECT's value (content | lost << 8): the loss line by its order, the overlay kept open for a
+ *      words claim no more than it searched
+ *   V8 an APPLIED SELECT's value (content | lost << 8): the loss line by its order, the overlay kept open for a
  *      loss, a damaged or unreadable empty file; an unreadable value claims nothing; the loss line is the SELECT's own */
 #define main ub_wait_test_main
 #include "tests/hosts/dispsrv/subtitle_ui_wait_test.c"
@@ -25,7 +25,7 @@ static const char preparing[] = "Preparing the subtitle file...";
 
 /* a SELECT admitted ("Preparing" shown), then ended as the caller says; the notice after it */
 static const char *select_end(int terminal, uint8_t a, int32_t result, int32_t detail) {
- struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt"}; uint32_t t;
+ struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt", 0}; uint32_t t;
  up(); sl.list_state = 1; fl_catalogue(UB_OK, 1, &it, "/mnt/usb/sub", 0); read_status(); m.needs_list = 0;
  m.active = 1; m.overlay = 1; m.ov_gen = 0; m.selected = 0; m.notice[0] = 0;
  choose_sub(); t = fl_last.ticket; fl_deferred(t); read_status();
@@ -39,7 +39,7 @@ static const char *select_end(int terminal, uint8_t a, int32_t result, int32_t d
 static int is_unicode(uint32_t e) { return e == UB_ST_ENC_UTF8 || e == UB_ST_ENC_UTF16LE || e == UB_ST_ENC_UTF16BE || e == UB_ST_ENC_UTF32LE || e == UB_ST_ENC_UTF32BE; }
 
 static void v1_encodings(void) {
- /* the Advanced list as the viewer sees it today: by script family, Unicode (UTF-8) first, no UTF-16/32 */
+ /* the Advanced list in display order: by script family, Unicode (UTF-8) first, no UTF-16/32 */
  static const uint32_t advanced[] = {UB_ST_ENC_UTF8, UB_ST_ENC_CP1250, UB_ST_ENC_ISO8859_2, UB_ST_ENC_CP1252, UB_ST_ENC_ISO8859_15,
   UB_ST_ENC_CP1251, UB_ST_ENC_ISO8859_5, UB_ST_ENC_KOI8R, UB_ST_ENC_CP1253, UB_ST_ENC_ISO8859_7, UB_ST_ENC_CP1254,
   UB_ST_ENC_ISO8859_9, UB_ST_ENC_CP1257, UB_ST_ENC_ISO8859_13, UB_ST_ENC_CP1255, UB_ST_ENC_CP1256, UB_ST_ENC_GB2312};
@@ -76,7 +76,7 @@ static void v2_why(void) {
   if (!real) CHECK(!strcmp(n, "Subtitle file could not be read"), "WHY %d (no reason of its own): \"%s\"", (int)d, n);
   else if (d != UB_SUBTITLE_WHY_UNREADABLE) CHECK(strcmp(n, "Subtitle file could not be read"), "WHY %d has only the generic words", (int)d);
  }
- /* D4: the words of each of the 8 real reasons, NONE, the retired 4 and past the end, exactly: the picker's notice is
+ /* the words of each of the 8 real reasons, NONE, the retired 4 and past the end, exactly: the picker's notice is
   * the one table's (subtitle_why.h), the controller's receipt line too (io_test R37) */
  {static const char *const golden[UB_SUBTITLE_WHY_COUNT + 1] = {
    "Subtitle file could not be read", "Subtitle file is too large", "Subtitle file could not be read", "Not a subtitle file",
@@ -104,7 +104,7 @@ static void v3_select_ends(void) {
  n = select_end(0, UB_BUS_M_REFUSED, UB_SUB_E_PLAYBACK, 0); CHECK(strstr(n, "Playback changed") != 0, "REFUSED: \"%s\"", n);
  n = select_end(0, UB_BUS_M_ABANDONED, 0, 0); CHECK(strstr(n, "busy opening") != 0, "ABANDONED: \"%s\"", n);
  /* a notice that is not this request's own is left alone by a silent end (a restart said the same tick) */
- {struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt"}; uint32_t t;
+ {struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt", 0}; uint32_t t;
   up(); sl.list_state = 1; fl_catalogue(UB_OK, 1, &it, "/mnt/usb/sub", 0); read_status(); m.needs_list = 0;
   m.selected = 0; choose_sub(); t = fl_last.ticket; fl_deferred(t); read_status();
   ui_copy(m.notice, "Helper restarted; reading the USB stick again", sizeof m.notice);
@@ -144,7 +144,7 @@ static void v6_params(void) {
 }
 /* the picker with one file listed, a SELECT of it sent (DEFERRED when admitted) */
 static uint32_t v7_chosen(int admitted) {
- struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt"}; uint32_t t;
+ struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt", 0}; uint32_t t;
  up(); sl.list_state = 1; fl_catalogue(UB_OK, 1, &it, "/mnt/usb/sub", 0); read_status(); m.needs_list = 0;
  m.active = 1; m.overlay = 1; m.ov_gen = 0; m.kind = PAGE_SUBS; m.view = VIEW_FOLDERS; m.selected = 0; m.notice[0] = 0;
  choose_sub(); t = fl_last.ticket;
@@ -153,10 +153,10 @@ static uint32_t v7_chosen(int admitted) {
 }
 static void v7_one_tick(void) {
  static const char unsure[] = "The subtitle file may not have loaded; choose it again";
- struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt"};
- struct ub_item dirs[2] = {{UB_KIND_DIR, "x", "/mnt/usb/x"}, {UB_KIND_FILE, "a.srt", "/mnt/usb/a.srt"}};
+ struct ub_item it = {UB_KIND_FILE, "b.srt", "/mnt/usb/sub/b.srt", 0};
+ struct ub_item dirs[2] = {{UB_KIND_DIR, "x", "/mnt/usb/x", 0}, {UB_KIND_FILE, "a.srt", "/mnt/usb/a.srt", 0}};
  uint32_t t;
- /* F3: a SELECT refused and a partial listing answered in the same tick: the refusal is said */
+ /* a SELECT refused and a partial listing answered in the same tick: the refusal is said */
  t = v7_chosen(1); assert(!send_request(UB_SUB_Q_LIST, "/mnt/usb/sub"));
  fl_receipt(t, UB_BUS_O_REFUSED, UB_PARSE_ERROR, UB_SUBTITLE_WHY_NOT_SUBTITLES, 0);
  fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Folder limited to its first 64 entries; use subfolders"); read_status();
@@ -166,18 +166,18 @@ static void v7_one_tick(void) {
  ui_copy(m.notice, "Reading the USB stick; try again in a moment", sizeof m.notice);
  fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Folder limited to its first 64 entries; use subfolders"); read_status();
  CHECK(!m.notice[0], "a partial listing left an older notice: \"%s\"", m.notice);
- /* F3: a SELECT refused and the All view's folder fallback in the same tick: the refusal is said, the view changes */
+ /* a SELECT refused and the All view's folder fallback in the same tick: the refusal is said, the view changes */
  t = v7_chosen(1); m.view = VIEW_ALL; assert(!send_request(UB_SUB_Q_LIST_FLAT, "/mnt/usb"));
  fl_receipt(t, UB_BUS_O_REFUSED, UB_PARSE_ERROR, UB_SUBTITLE_WHY_TOO_LARGE, 0);
  fl_catalogue_kind(UB_LIST_FALLBACK, UB_OK, 2, dirs, "/mnt/usb", "More than 64 subtitle files: showing folders"); read_status();
  CHECK(!strcmp(m.notice, "Subtitle file is too large") && m.view == VIEW_FOLDERS, "refusal and a fallback in one tick: \"%s\" view %u", m.notice, m.view);
- /* F3: SENT, then LOST before any word of its own (never DEFERRED): its outcome cannot be known, and is said */
+ /* SENT, then LOST before any word of its own (never DEFERRED): its outcome cannot be known, and is said */
  t = v7_chosen(0); fl_outcome(t, UB_BUS_M_LOST, 0, 0, 0, 0); read_status();
  CHECK(!strcmp(m.notice, unsure), "SENT then LOST: \"%s\"", m.notice);
  /* a restart in the same tick explains a lost ticket (the bus reports the old incarnation's tickets LOST): its words stay */
  t = v7_chosen(1); fl_new_engine(1); fl_outcome(t, UB_BUS_M_LOST, 0, 0, 0, 0); read_status();
  CHECK(!strcmp(m.notice, "Helper restarted; reading the USB stick again"), "restart and a lost SELECT: \"%s\"", m.notice);
- /* F4: APPLIED with a detail that is not a SELECT's completion (NORMAL, EMPTY): never "Loaded", the overlay stays */
+ /* APPLIED with a detail that is not a SELECT's completion (NORMAL, EMPTY): never "Loaded", the overlay stays */
  {static const int32_t odd[] = {UB_SUBTITLE_PENDING, UB_SUBTITLE_UNAVAILABLE, UB_SUBTITLE_STATE_END, -1};
   for (unsigned i = 0; i < sizeof odd / sizeof *odd; i++) {
    t = v7_chosen(1); fl_receipt(t, UB_BUS_O_APPLIED, UB_OK, odd[i], 0); read_status();
@@ -185,7 +185,7 @@ static void v7_one_tick(void) {
   }}
  t = v7_chosen(1); fl_receipt(t, UB_BUS_O_APPLIED, UB_OK, UB_SUBTITLE_EMPTY, UB_CONTENT_EMPTY); read_status();
  CHECK(strstr(m.notice, "No subtitles found in b.srt") != 0, "APPLIED EMPTY: \"%s\"", m.notice);
- /* F8: an empty view's words claim no more than the view searched */
+ /* an empty view's words claim no more than the view searched */
  up(); m.active = 1; m.kind = PAGE_SUBS; m.view = VIEW_ALL; assert(!send_request(UB_SUB_Q_LIST_FLAT, "/mnt/usb"));
  fl_catalogue_kind(UB_LIST_FLAT, UB_LIMIT, 0, 0, "/mnt/usb", "Some folders not searched"); read_status();
  CHECK(strstr(empty_text(), "where the USB stick could be read") != 0, "empty partial All view: %s", empty_text());

@@ -1,10 +1,10 @@
 /* The overlay manager (hosts/dispsrv/overlay_mgr.c) over the real key channel and the real
  * loop adapter on a level-triggered GDK model. An MGR channel in this process stands in for
  * apl_mgr (sends records, publishes CL1); an RO channel reads what CL0 shows. Fake clocks.
- * The cases: OV1-OV24 (T1-T18), RX1-RX13, AB1-AB3, SY1-SY4 (as slot transitions), RM1's
- * end list, and the execution model of overlay_mgr.c (the phase, key()'s action
- * matrix, atomic opened(), the one close point), one case per defect class proving it cannot
- * happen (CLASS-1 expiry, CLASS-2 callback re-entry, CLASS-5 OV16 seen by a reader). */
+ * The cases: OV1-OV24 (T1-T18), RX1-RX13, AB1-AB3, SY1-SY4 (as slot transitions), modal
+ * endings, and the execution model of overlay_mgr.c (the phase, key()'s action
+ * matrix, atomic opened(), the one close point), with cases for lease expiry,
+ * callback re-entry and the state seen by a concurrent reader (OV16). */
 #include "tests/platform/bus/bus_test.h"
 #include "platform/ui/ui_loop.h"
 #include "tests/hosts/dispsrv/gdk_model.h"
@@ -110,6 +110,67 @@ static void to_none(void) {
  CHECK(ov.state == UB_OV_S_NONE);
 }
 
+#include <assert.h>
+#define UB_CASE_TEST "overlay_mgr_test"
+#include "tests/ub_test_case.h"
+
+static void digit_overlays(void) {
+ const uint32_t op = UB_KEY_F_PRESS | UB_KEY_F_OPENER, alt = UB_KEY_ALT_DIGITS, both = alt | UB_KEY_EXTSUB_ENABLED;
+ const uint32_t pages[] = {UB_OV_KIND_HELPER, UB_OV_KIND_PICKER, UB_OV_KIND_AUDIO};
+ const uint32_t protected[] = {UB_OV_KIND_ROOM, UB_OV_KIND_SYNC, UB_OV_KIND_ENC_ASK, UB_OV_KIND_ENC_ROW, UB_OV_KIND_AUDIO};
+ reset_wins();
+ h_policy = both; ub_ov_refresh(&ov);
+ assert(cl0().button_policy == both);
+ send_rec(op, 0x18, 0); send_rec(op, 0x18, 0); pump();
+ assert(ov.state == UB_OV_S_NONE && W[UB_OV_KIND_HELPER].closed == 1);
+ assert(ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS) && cl0().button_policy == both);
+ send_rec(op, 0x18, 0); pump();
+ assert(ov.kind == UB_OV_KIND_HELPER && W[UB_OV_KIND_AUDIO].closed == 1);
+ W[UB_OV_KIND_HELPER].nest = 5;
+ send_rec(op, 0x19, ov.gen); send_rec(op, 0x19, ov.gen); pump();
+ assert(ov.state == UB_OV_S_NONE && W[UB_OV_KIND_PICKER].closed == 1 && !W[UB_OV_KIND_HELPER].nest_rc);
+ send_rec(op, 0x19, 0); pump();
+ assert(ov.kind == UB_OV_KIND_PICKER && ub_ov_close_to_tail(&ov, ov.gen));
+ assert(ov.kind == UB_OV_KIND_PICKER && cl0().button_policy == both);
+ send_rec(op, 0x19, ov.gen); pump(); assert(ov.state == UB_OV_S_MODAL && ov.kind == UB_OV_KIND_PICKER);
+ send_rec(op, 0x18, ov.gen); pump(); assert(ov.kind == UB_OV_KIND_HELPER);
+ h_engine = 0;
+ send_rec(op, 0x19, ov.gen); pump(); assert(ov.kind == UB_OV_KIND_HELPER);
+ send_rec(op, 0x18, ov.gen); send_rec(op, 0x19, ov.gen); pump(); assert(ov.state == UB_OV_S_NONE);
+ h_engine = 1;
+ send_rec(op, 0x19, 0); pump(); assert(ov.kind == UB_OV_KIND_PICKER);
+ h_engine = 0;
+ send_rec(op, 0x19, ov.gen); pump(); assert(ov.state == UB_OV_S_NONE);
+ h_engine = 1; h_shown = 1;
+ send_rec(op, 0x18, 0); pump(); assert(ov.state == UB_OV_S_NONE);
+ h_shown = 0;
+ /* Queued before the host received a disable, drained before T13 republishes. */
+ send_rec(op, 0x19, 0); h_policy = alt; pump(); assert(ov.state == UB_OV_S_NONE);
+ send_rec(op, 0x18, 0); h_policy = 0; pump(); assert(ov.state == UB_OV_S_NONE);
+ ub_ov_refresh(&ov); h_policy = both;
+ send_rec(op, 0x18, 0); pump(); assert(ov.state == UB_OV_S_NONE);
+ ub_ov_refresh(&ov);
+ for (unsigned j = 0; j < sizeof pages / sizeof *pages; j++) {
+  send_rec(op, 0x18, 0); h_focus = pages[j]; ub_ov_refresh(&ov); pump();
+  assert(ov.state == UB_OV_S_PAGE && ov.kind == h_focus && cl0().button_policy == UB_KEY_EXTSUB_ENABLED);
+  to_none();
+ }
+ h_policy |= UB_KEY_NETFLIX_HELPER | UB_KEY_INTERNET_SUBS; ub_ov_refresh(&ov);
+ for (unsigned j = 0; j < sizeof protected / sizeof *protected; j++) {
+  uint32_t k = protected[j], g, before;
+  send_rec(op, 0x19, 0); send_rec(op, 0x18, 0);
+  g = ub_ov_open(&ov, &M[k], UB_OV_REPLACE);
+  assert(g && cl0().button_policy == (h_policy & ~alt));
+  before = ov.publications; ub_ov_refresh(&ov); pump();
+  assert(ov.publications == before && ov.kind == k && !W[k].keys);
+  send_rec(UB_KEY_F_PRESS, 0x19, g);
+  assert(ub_ov_close(&ov, g, UB_OV_END_USER)); pump();
+  assert(ov.state == UB_OV_S_NONE && cl0().button_policy == h_policy);
+ }
+ assert(!(effective_policy(both, 99, UB_OV_KIND_HELPER) & alt));
+ assert(!(effective_policy(both, UB_OV_S_MODAL, 99) & alt));
+}
+
 int main(void) {
  uint32_t g, p0;
  struct ub_key_cl0 c;
@@ -137,6 +198,7 @@ int main(void) {
  CASE("T14 NONE with the button policy");
  c = cl0(); CHECK(c.state == 0 && c.button_policy == h_policy && c.lease_gen == 0);
 
+ if (!ub_case_begin("standard_overlays", 0)) goto digits;
  CASE("OV1 T1 open: one publication, then opened()");
  p0 = ov.publications;
  g = ub_ov_open(&ov, &M[UB_OV_KIND_HELPER], UB_OV_REPLACE);
@@ -451,7 +513,44 @@ int main(void) {
    close(pfd[1]);
    { int rc = bus_wait(child); CHECK(rc == 0); } close(ack[0]); }
 
+ CASE("NT1 a notice: only from NONE with stock OPTIONS not shown; CL0 shows NONE (no lease, no kind); no close(gen); no key");
+ { to_none(); reset_wins();
+   h_options = 1; CHECK(!ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS) && !W[UB_OV_KIND_AUDIO].opened);
+   h_options = 0; g = ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS); c = cl0();
+   CHECK(g && ov.state == UB_OV_S_NOTICE && W[UB_OV_KIND_AUDIO].opened == 1 && c.state == 0 && !c.lease_gen && !c.modal_kind && !c.overlay_until_ms);
+   CHECK(!ub_ov_current(&ov, g) && !ub_ov_close(&ov, g, UB_OV_END_USER));
+   press(0x82u); CHECK(!W[UB_OV_KIND_AUDIO].keys && ov.state == UB_OV_S_NOTICE); }
+ CASE("NT2 NOTICE -> NONE by its own deadline (SELF)");
+ { tick(3000); CHECK(ov.state == UB_OV_S_NOTICE && !W[UB_OV_KIND_AUDIO].closed);
+   tick(600); CHECK(ov.state == UB_OV_S_NONE && W[UB_OV_KIND_AUDIO].closed == 1 && W[UB_OV_KIND_AUDIO].last_end == UB_OV_END_SELF); }
+ CASE("NT3 NOTICE -> NONE when stock OPTIONS shows, -> PAGE when a Helper page has the focus (LOST)");
+ { CHECK(ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS)); h_options = 1; tick(10);
+   CHECK(ov.state == UB_OV_S_NONE && W[UB_OV_KIND_AUDIO].closed == 2 && W[UB_OV_KIND_AUDIO].last_end == UB_OV_END_LOST); h_options = 0;
+   CHECK(ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS)); h_focus = UB_OV_KIND_HELPER; ub_ov_refresh(&ov);
+   CHECK(ov.state == UB_OV_S_PAGE && W[UB_OV_KIND_AUDIO].closed == 3 && W[UB_OV_KIND_AUDIO].last_end == UB_OV_END_LOST); to_none(); }
+ CASE("NT4 a REPLACE open (the overlay key) ends the notice (REPLACED) and opens");
+ { CHECK(ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS)); press(KEY_NETFLIX); send_rec(UB_KEY_F_PRESS | UB_KEY_F_OPENER, KEY_NETFLIX, 0); pump();
+   CHECK(ov.state == UB_OV_S_MODAL && ov.kind == UB_OV_KIND_HELPER && W[UB_OV_KIND_AUDIO].closed == 4 && W[UB_OV_KIND_AUDIO].last_end == UB_OV_END_REPLACED); to_none(); }
+ CASE("NT5 the encoding question (WAIT) pre-empts a notice: never refused because a notice shows");
+ { CHECK(ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS));
+   CHECK(ub_ov_open(&ov, &M[UB_OV_KIND_ENC_ASK], UB_OV_WAIT) && ov.kind == UB_OV_KIND_ENC_ASK && W[UB_OV_KIND_AUDIO].closed == 5 && W[UB_OV_KIND_AUDIO].last_end == UB_OV_END_REPLACED);
+   to_none(); }
+ CASE("NT6 refused outside NONE: a modal or a page keeps the slot");
+ { CHECK(ub_ov_open(&ov, &M[UB_OV_KIND_HELPER], UB_OV_REPLACE)); CHECK(!ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS) && W[UB_OV_KIND_AUDIO].opened == 5);
+   to_none(); h_focus = UB_OV_KIND_PICKER; ub_ov_refresh(&ov); CHECK(!ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS)); to_none(); }
+ CASE("NT7 a notice whose opened() fails: NONE again, no closed()");
+ { W[UB_OV_KIND_AUDIO].fail_open = 1; CHECK(!ub_ov_notice(&ov, &M[UB_OV_KIND_AUDIO], UB_OV_NOTICE_MS) && ov.state == UB_OV_S_NONE && W[UB_OV_KIND_AUDIO].closed == 5);
+   W[UB_OV_KIND_AUDIO].fail_open = 0; }
+
+ ub_case_end(0, bus_test_failures);
+digits:
+ if (ub_case_begin("digit_overlays", 0)) {
+  int before = bus_test_failures;
+  digit_overlays();
+  ub_case_end(before, bus_test_failures);
+ }
+ if (ub_case_finish()) return 1;
  ub_ov_shutdown(&ov);
  ub_key_channel_close(&mgr); ub_key_channel_close(&ro);
- return bus_test_end("overlay_mgr_test", "OV1-OV24, RX1-RX13, AB1-AB3, SY1-SY4, the phases and actions, CLASS-1/5");
+ return bus_test_end("overlay_mgr_test", "OV1-OV24, RX1-RX13, AB1-AB3, SY1-SY4, NT1-NT7, the phases and actions, CLASS-1/5");
 }

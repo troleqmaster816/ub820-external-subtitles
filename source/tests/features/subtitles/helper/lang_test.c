@@ -10,7 +10,7 @@
 #define UB_LANG_BUILD_ONLY 1
 #include "features/subtitles/helper/english_text.h"
 struct ub_module *const ub_modules[]={0};
-/* core.c's stick calls are answered by tests/platform/store/stick_stub.c: no transfer here. */
+/* The test runner links ENGAGE_STUB for core dependencies. No USB transfer here. */
 
 int main(int argc,char **argv){
  FILE *f;int rc;

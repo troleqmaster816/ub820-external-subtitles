@@ -1,0 +1,11 @@
+{
+ "mutants": [
+  {
+   "name": "listing_budget_200ms",
+   "what": "Limit LIST and LIST_FLAT to 200 ms of busy attempts instead of a full store run",
+   "job": "io_test",
+   "cases": ["io11"],
+   "edits": [{"file": "features/subtitles/host/io.c", "old": "io.charged>=UB_PICK_BUDGET_MS", "new": "io.charged>=200u"}]
+  }
+ ]
+}

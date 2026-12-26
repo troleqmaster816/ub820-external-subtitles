@@ -87,8 +87,8 @@ def arm_so_script(root, out, libc_dir, isolated=True, par=serial, deps=False):
     c2, o2 = objects(root, out, cc, f'-std=c99 {WARN} {base} {include_root(root)}', FT_GLUE, ft=True)
     # FreeType without the auto-vectoriser: gcc 13 -O2 for ARMv7 NEON vectorises a loop in
     # ftbase.c wrongly, and CFF outlines come out unscaled (about 256x: every CFF glyph then
-    # fails with Out_Of_Memory in the renderer). Found by bisection: -O0 or
-    # -fno-tree-vectorize for ftbase alone fixes it; the host build is not affected.
+    # fails with Out_Of_Memory in the renderer). Compiling ftbase.c with -O0 or
+    # -fno-tree-vectorize fixes this. The host build is unaffected.
     c3, o3 = objects(root, out, cc, f'-std=gnu99 {base} -fno-strict-aliasing -fno-tree-vectorize -w', FT_SOURCES, ft=True)
     link = ('-shared -nostdlib -Wl,-z,defs -Wl,--gc-sections -Wl,--hash-style=sysv -Wl,--build-id=none '
             '-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack -Wl,-soname,libubsubtext.so')

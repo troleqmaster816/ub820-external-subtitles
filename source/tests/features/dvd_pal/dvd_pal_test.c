@@ -1,6 +1,6 @@
 /* The PAL DVD module (features/dvd_pal/module.c) with its real code: the decision per apl_medm
- * instance, the row's availability, the row's switching and apl_meda_dvdv's plan. Built twice:
- * dvd_pal_test (public) and dvd_pal_private_test (UB_CTL_MUTATIONS: unit=ntsc).
+ * instance, the row's availability, the row's switching and apl_meda_dvdv's plan, as
+ * dvd_pal_test (the diagnostic build's [diag] dvd_pal_unit=ntsc reaches it through ub_dvd_pal_force_ntsc).
  *   M0 defaults: the module on, the row Off, bound to SYSTEM option DVD_PAL (off, on)
  *   M1 apl_medm's start environment says ENABLE_PAL=N: the gate goes in; the row is offered once
  *      the gate is installed; Off: no unit in the plan; On: the unit with its DVD_PAL request
@@ -96,13 +96,9 @@ int main(void){
  refresh_rc=-1;refreshes=0;set(o,UB_SYS_ON,9);tick();CHECK(refreshes==1&&strstr(note,"not in place yet"));
  tick();CHECK(refreshes==2);refresh_rc=5;tick();CHECK(refreshes==3&&!strcmp(note,"applies from the next DVD on"));tick();CHECK(refreshes==3);
  /* M5 */
-#ifdef UB_CTL_MUTATIONS
- CHECK(option("unit")!=0);
- pal.unit=UNIT_NTSC;instance(g,105);environ_file(105,y_env,sizeof y_env-1);gate_prepare(g,&g->target);CHECK(!g->target.failed&&pal.ntsc_only==1);
- g->target.installed=1;tick();CHECK(avail==1&&plan(&launch)==1&&launch==UB_BD_LAUNCH_DVD_PAL);pal.unit=UNIT_AUTO;
-#else
- CHECK(option("unit")==0);
-#endif
+ CHECK(option("unit")==0);   /* the module itself has no unit option */
+ ub_dvd_pal_force_ntsc=1;instance(g,105);environ_file(105,y_env,sizeof y_env-1);gate_prepare(g,&g->target);CHECK(!g->target.failed&&pal.ntsc_only==1);
+ g->target.installed=1;tick();CHECK(avail==1&&plan(&launch)==1&&launch==UB_BD_LAUNCH_DVD_PAL);ub_dvd_pal_force_ntsc=0;
  /* M6 */
  native_on=0;instance(g,106);environ_file(106,n_env,sizeof n_env-1);gate_prepare(g,&g->target);CHECK(g->target.failed&&pal.ntsc_only==-1);
  tick();CHECK(avail==0&&!plan(&launch));
@@ -114,10 +110,6 @@ int main(void){
   CHECK(ub_pal_env_ntsc_only(h,sizeof h-1)==1);CHECK(ub_pal_env_ntsc_only("",0)==-1);}
  if(failures){printf("dvd_pal_test FAILED: %d\n",failures);return 1;}
  printf("dvd_pal_test passed: the gate only for an NTSC-only apl_medm, once per instance; the row offered only while that gate is installed and not tripped (never on a unit that plays PAL itself); On/Off one plan refresh from the next DVD on; the unit and DVD_PAL request only with the row On%s\n",
-#ifdef UB_CTL_MUTATIONS
-        "; diagnostic build: unit=ntsc");
-#else
-        "; public build: no unit option");
-#endif
+        "; an NTSC-only unit by the diagnostic attach");
  return 0;
 }

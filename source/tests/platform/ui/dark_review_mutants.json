@@ -1,0 +1,12 @@
+{"mutants":[
+ {"name": "cache_partial_sheet", "job": "theme_test", "cases": ["partial"], "what": "cache partial sheet", "edits": [{"file": "platform/ui/theme.c", "old": "n == sizeof rc || got < 0", "new": "n == sizeof rc"}]},
+ {"name": "ignore_interruption", "job": "theme_test", "cases": ["partial"], "what": "ignore interruption", "edits": [{"file": "platform/ui/theme.c", "old": "  if (got < 0 && errno == EINTR) continue;", "new": ""}]},
+ {"name": "apply_during_close", "job": "dark_test", "cases": ["gate"], "what": "apply during close", "edits": [{"file": "hosts/dispsrv/dark.c", "old": "!ub_ov_busy(&ovm) && ", "new": ""}]},
+ {"name": "mask_feedback", "job": "page_scroll_test", "cases": ["feedback"], "what": "mask feedback", "edits": [{"file": "hosts/dispsrv/helper_page.c", "old": "said[0]&&(said_action||(said_option&&said_option!=UB_SYS_O_DARK_MENUS))?said:", "new": ""}]},
+ {"name": "dark_options_mask_not_saved", "job": "page_scroll_test", "cases": ["dark_save"], "what": "dark options mask not saved", "edits": [{"file": "hosts/dispsrv/helper_page.c", "old": "||hm_dark_timing(status)", "new": "||hm_dark_timing(status)||status==HM_T_NOT_SAVED"}]},
+ {"name": "dark_settings_mask_save", "job": "settings_scroll_test", "cases": ["dark_save"], "what": "dark settings mask save", "edits": [{"file": "hosts/setting/settings.c", "old": "&&hm_dark_timing(r.status)", "new": ""}]},
+ {"name": "dark_hide_unknown", "job": "page_scroll_test", "cases": ["dark_save"], "what": "dark hide unknown", "edits": [{"file": "platform/ui/helper_choices.h", "old": "status == HM_T_SAVING || status == HM_T_SAVED;", "new": "status == HM_T_SAVING || status == HM_T_SAVED || status == HM_T_SAVE_UNKNOWN;"}]},
+ {"name": "dark_hide_applied_only", "job": "settings_scroll_test", "cases": ["dark_save"], "what": "dark hide applied only", "edits": [{"file": "platform/ui/helper_choices.h", "old": "status == HM_T_SAVING || status == HM_T_SAVED;", "new": "status == HM_T_SAVING || status == HM_T_SAVED || status == HM_T_APPLIED_ONLY;"}]},
+ {"name": "dark_drop_close_hint", "job": "page_scroll_test", "cases": ["dark_save"], "what": "dark drop close hint", "edits": [{"file": "platform/ui/helper_choices.h", "old": " || status == HM_T_SAVED;", "new": ";"}]},
+ {"name": "dark_drop_open_hint", "job": "settings_scroll_test", "cases": ["dark_save"], "what": "dark drop open hint", "edits": [{"file": "platform/ui/helper_choices.h", "old": " || status == HM_T_SAVING ||", "new": " ||"}]}
+]}

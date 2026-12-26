@@ -2,7 +2,7 @@
 
 The player runs Linux 4.4.8 (arm64) with 32-bit user space. Its AArch32 table
 (compat_sys_call_table) has 390 entries: el0_svc_compat loads sc_nr = 0x186 in the
-1.82 and 1.85 kernels (decoded/MAIN/fma4-kernel-uncompressed.bin). A higher number,
+1.82 and 1.85 kernels. A higher number,
 other than the ARM private calls compat_arm_syscall serves (0xf0001..0xf0005), reaches
 do_ni_syscall: ENOSYS, and "<comm>[pid]: syscall N" with a register dump on the console
 and in dmesg. glibc 2.39 (the static engage) tries statx (397), rseq (398) and the time64
@@ -114,6 +114,10 @@ def target(ops):
 
 def site_kind(name):
     """'do_syscall' / 'syscall' for a call target (a veneer to one too), else None."""
+    # GNU ld emits a four-byte Thumb interworking prefix for a tail
+    # branch. ARM callers branch directly to the PLT body after it.
+    if name == 'syscall@plt+0x4':
+        return 'syscall'
     if not name or '+' in name:
         return None
     return SITE_CALLS.get(re.sub(r'_veneer$', '', name).lstrip('_'))
@@ -256,7 +260,13 @@ def sites(funcs, image):
             if op == 'svc' and ops.strip().lstrip('#') in ('0', '0x0', '0x00000000'):
                 kind = 'svc'
             elif BRANCH.match(mnem):
-                kind = site_kind(target(ops)[1])
+                dest, name = target(ops)
+                # The halfword after bx pc pads the Thumb entry. Its branch
+                # back to the stub neither sets nor consumes a syscall number.
+                if (func == name == 'syscall@plt' and i == 1 and insns[0] == (addr-2, 'bx', 'pc')
+                        and op == 'b' and dest == addr-2):
+                    continue
+                kind = site_kind(name)
             if kind:
                 flow = flow or Flow(insns, image)
                 found.append((func, addr, kind, flow.before(i, REGISTER[kind])))

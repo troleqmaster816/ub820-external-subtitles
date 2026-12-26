@@ -27,23 +27,441 @@
       "original_pointer": "ub_original_api_close",
       "prototype": "uint32_t fn(uint32_t mm_id)",
       "note": "Stock API_Close: checks mm_id, takes the MM API mutex, sets mm_id 0xffffffff, queues command 3 (0x63d40), then BDROM_MM_thr_destroy (0x76268) sets worker state Exit (3) and pthread_joins the MM worker without a timeout. The API queue 0x75cd4 stores state 2 for a new request without an Exit check, so a payload request reaching it after Exit revives the worker and the join never returns. Only caller: API_EXT_Close 0x67b7c (computed calls from the APL state machine 0x506f8 on the control thread), never the MM worker. The hook refuses new payload requests, waits for in-flight ones (bounded), then calls the original with unchanged argument, result and errno. Prefix movw r3,#<mm_id low> (4 bytes, no PC use): 1.82 #0xe104, 1.85 #0xe1f4; push {r4,r5,lr} follows."
+    },
+    {
+      "target": "0xef268",
+      "replacement": "ub_hook_aud_ifo_open",
+      "original_pointer": "ub_original_aud_ifo_open",
+      "prototype": "int fn(void *reader,void *path,uint32_t mode)",
+      "note": "BDROMC IFO open (reader, path[0x400], mode), the one open of every IFO file (only caller 0xef2e4). External audio: a playlist it composes gets a memfd of the composition in place of the VFS descriptor at reader+0x10410; a clip-info name of this disc's loads is served from a memfd through the original's success path (+0x10000 path, +0x10400/+0x10404 reader, +0x10408 0, +0x1040c mode). Everything else: the original. Prologue push.w/mov/mov.w, no PC use; equal in both builds."
+    },
+    {
+      "target": "0xd13b8",
+      "replacement": "ub_hook_aud_ifo_size",
+      "original_pointer": "ub_original_aud_ifo_size",
+      "prototype": "int64_t fn(const char *path)",
+      "note": "IFO size by path: a VFS stat (0x1931cc), st_size as int64 or -1. Each of the 11 IFO readers (0xdad30 playlist, 0xd7010 clip information, ...) calls it on its own thread right after the IFO open 0xef2e4 -> 0xef268, with the reader's path (+0x10000) copied back, and reads exactly that many bytes. External audio: for the thread and path the IFO open hook just served, the size of the served memfd, once; everything else (and nothing recorded): the original. Prologue push {lr}; sub sp,#0x5c, no PC use; equal in both builds."
+    },
+    {
+      "target": "0xff6a4",
+      "replacement": "ub_hook_aud_open_path_info",
+      "original_pointer": "ub_original_aud_open_path_info",
+      "prototype": "uint32_t fn(uint32_t clip,uint32_t zero,uint8_t *is_local,char *path)",
+      "note": "OpenPathInfo (PCE resolver callback) from SubPitemOpenInner 0x144ad0. A clip name of this disc's audio loads: token path, is_local 1, rc 0. Prologue push/movw/movt: the movw/movt immediates differ by build (data +0xf0), the code is equal."
+    },
+    {
+      "target": "0x103c34",
+      "replacement": "ub_hook_aud_fs_alloc_avbuf",
+      "original_pointer": "ub_original_aud_fs_alloc_avbuf",
+      "prototype": "uint32_t fn(int loader,int is_local,uint32_t *out)",
+      "note": "FsAllocAVBuf: marks the call made for our clip on Loader 1 (after OpenPathInfo on the same thread) so the nested SDL allocation connects no IN path."
+    },
+    {
+      "target": "0x142a78",
+      "replacement": "ub_hook_aud_sdl_alloc_avbuf",
+      "original_pointer": "ub_original_aud_sdl_alloc_avbuf",
+      "prototype": "int fn(uint32_t *attr,uint32_t *out)",
+      "note": "BDROM_AVL_SDL_AllocAVBuf: inside a marked FsAllocAVBuf call, attr[4] (IN path) is passed as an empty string, so the AVBuf has no IN path (connected only when attr[4] names one)."
+    },
+    {
+      "target": "0x104180",
+      "replacement": "ub_hook_aud_get_spn_size",
+      "original_pointer": "ub_original_aud_get_spn_size",
+      "prototype": "uint32_t fn(const char *path,uint32_t *spn)",
+      "note": "GetSpnSize: our token path answers the clip's source packets (32 per unit). The bl at +8 lies after the 8 relocated bytes."
+    },
+    {
+      "target": "0x1040a4",
+      "replacement": "ub_hook_aud_fs_av_open",
+      "original_pointer": "ub_original_aud_fs_av_open",
+      "prototype": "uint32_t fn(int loader,const char *path,uint32_t *fd)",
+      "note": "FsAvOpen: our token path opens a segment reader (pool of 5). A PC-relative ldr in the prologue (relocated)."
+    },
+    {
+      "target": "0x104210",
+      "replacement": "ub_hook_aud_fs_av_read",
+      "original_pointer": "ub_original_aud_fs_av_read",
+      "prototype": "int fn(int loader,uint32_t fd,uint32_t size,uint32_t size_hi,uint32_t seq,uint32_t unit,uint64_t *ret,int held_loader)",
+      "note": "FsAvRead (8 arguments: 4 in registers, 4 on the stack). For a Helper handle, follow the stock lock order and commit each chunk through SDL2_CopyFromUser under the loader and reader mutexes."
+    },
+    {
+      "target": "0x1049ac",
+      "replacement": "ub_hook_aud_fs_av_cancel",
+      "original_pointer": "ub_original_aud_fs_av_cancel",
+      "prototype": "uint32_t fn(int loader)",
+      "note": "FsAvCancelRead: latches a cancel of our read in flight under the reader mutex."
+    },
+    {
+      "target": "0x104120",
+      "replacement": "ub_hook_aud_fs_av_close",
+      "original_pointer": "ub_original_aud_fs_av_close",
+      "prototype": "uint32_t fn(uint32_t loader,uint32_t fd)",
+      "note": "FsAvClose: closes our reader."
+    },
+    {
+      "target": "0x104fd0",
+      "replacement": "ub_hook_aud_set_decrypt",
+      "original_pointer": "ub_original_aud_set_decrypt",
+      "prototype": "uint32_t fn(int loader,int kind,uint32_t c,uint32_t d,uint32_t e,uint32_t clip)",
+      "note": "FsAvSetDecryptInfo: 0 on Loader 1 when the clip number (last argument, element +0x50 from 0x12f50c) is one of this disc's audio names. The call returning to 0x130178 (ProcessStartRequest 0x12ff98, the element a start made current, before that start's reads) is the START: settlement evidence. A PC-relative ldr in the prologue."
+    },
+    {
+      "target": "0x104d7c",
+      "replacement": "ub_hook_aud_set_play_mode",
+      "original_pointer": "ub_original_aud_set_play_mode",
+      "prototype": "uint32_t fn(int loader,uint32_t fd,uint32_t *mode)",
+      "note": "FsAvSetPlayMode (CUFS_SetAVMode): 0 for our handle."
+    },
+    {
+      "target": "0x1058e8",
+      "replacement": "ub_hook_aud_set_segment_type",
+      "original_pointer": "ub_original_aud_set_segment_type",
+      "prototype": "uint32_t fn(int loader,uint32_t b,uint32_t c,uint32_t d,uint32_t e)",
+      "note": "FsAvSetSegmentType (AACS, needs the IN path): 0 on Loader 1 while its AVBuf was allocated for our clip. A PC-relative ldr in the prologue."
+    },
+    {
+      "target": "0x10c460",
+      "replacement": "ub_hook_avl_avd_open",
+      "original_pointer": "ub_original_avl_avd_open",
+      "prototype": "uint32_t fn(int channel)",
+      "note": "Stock 1.82 and 1.85, confirmed. Bracket every AVL decoder open including cleanup. Only primary success (zero at 0x10c698) can witness ids[0]."
+    },
+    {
+      "target": "0x10a94c",
+      "replacement": "ub_hook_avl_avd_close",
+      "original_pointer": "ub_original_avl_avd_close",
+      "prototype": "uint32_t fn(int channel)",
+      "note": "Stock 1.82 and 1.85, confirmed. Exclude APTS readers before all AVL decoder closes, including the primary at 0x10ac14."
+    },
+    {
+      "target": "0x101170",
+      "replacement": "ub_hook_aud_getter",
+      "original_pointer": "ub_original_aud_getter",
+      "prototype": "uint32_t fn(uint32_t idx,uint32_t *out)",
+      "note": "AVL stream-attribute getter (leaf; index 0-based < 32; out[2..4] coding, presentation, sampling). A reserve index of the current load: the original, then the bound file's format; a call returning to 0x10959a is the audio start's (0x109578). The prefix cmp r0,#31; bls is relocated (hook_codegen conditional branch)."
+    },
+    {
+      "target": "0x1348f8",
+      "replacement": "ub_hook_aud_wtr_dummy",
+      "original_pointer": "ub_original_aud_wtr_dummy",
+      "prototype": "uint32_t fn(void *wtr)",
+      "note": "WriterSendDummyPacket. Stock 1.82 and 1.85, confirmed. Seamless call 0x1378f0 after CNT or SML, flush 0x13790a with kind 4. Only a Helper Loader 1 transition with a stale tag needs the SML reset."
+    },
+    {
+      "target": "0x640b4",
+      "replacement": "ub_hook_aud_user_event",
+      "original_pointer": "ub_original_aud_user_event",
+      "prototype": "uint32_t fn(uint32_t mm_id,uint32_t event,uint32_t keytype,uint32_t *data)",
+      "note": "API_ProcessUserEvent (mm_id, event, keytype, {stream, 0}): checks mm_id against the open session (0x89e104, 1.85 0x89e1f4), then call_request 0x63d40. Stock 1.82 and 1.85, confirmed: the slot 0x89e164 (1.85 0x89e254) holds MMEX's wrapper 0x877a4 from every open (0x87a14), so every user operation of apl_bdv (55 functions, events 1-0x30) reaches this entry inside the MMEX mutex; event 0x10 comes only from the AUDIO handler 0x56cf0 (0x56d84, 0x56dfa), which steps to the next candidate on 0x91000003. HDMV SetStream and BD-J change audio through BDROM_PCE_ChangeAudio 0x8b18c, never here. The hook answers from its atomic key word only; Helper's own select (st_select) calls the original pointer. Prologue push.w {r4-r9,lr}, identical in both builds."
+    },
+    {
+      "target": "0x8b18c",
+      "replacement": "ub_hook_aud_pce_change",
+      "original_pointer": "ub_original_aud_pce_change",
+      "prototype": "uint32_t fn(uint32_t pce_id,uint32_t stream)",
+      "note": "BDROM_PCE_ChangeAudio (pce_id, stream): the one entry of every live audio change, before PCE's api_lock (0x8af0c8, 1.85 0x8af1b8) and 0x93c6c. Stock 1.82 and 1.85, confirmed: four BL callers, no pointer to it: 0x7ad4e MM (pce_id 3: the AUDIO key, Soundtrack, HTTP and CEC, Helper's own select), 0xcb0d2 MVM (pce_id 1: HDMV SetStream and SetStreamSS), 0x177804 and 0x177832 BD-J JMF (pce_id 2); the ids are constants of BDROM_PCE_LB_OpenHDMV 0xa3918, OpenBDJ 0xa39fc, OpenOther 0xa3ae0. While the key word's lock bit is set the hook answers a pce_id 1 or 2 call 0, stock's own answer when PSR1 already names the stream (no [bC]SND cb; BD-J 0x1777d8 returns at once, HDMV err_pce2mvm(0) = 0 and the other streams of SetStream still run). Prologue push {r4-r7,lr}; mov r5,r0; movw r0,#imm (8 bytes, no PC-relative operand), identical in both builds but the immediate."
+    },
+    {
+      "target": "0x55014",
+      "replacement": "ub_hook_hdmi_event",
+      "original_pointer": "ub_original_hdmi_event",
+      "prototype": "uint32_t fn(void *app)",
+      "note": "Stock 1.82 and 1.85, confirmed: reads the HDMI transmitter's next event (HDMI_TxGetEvent on the handle at app+0xcf0), acts on kinds 2 and 3 (0x5c910) and returns 0; a failed read returns its error. The hook runs the original first, then counts the event and wakes the audio worker, which asks what the outputs take. No lock, no RPC on stock's thread. Prologue push {r4,r5,lr}; sub sp,#0xc; movw r3,#0x901: no PC use; equal in both builds."
+    },
+    {
+      "target": "0x10bdf8",
+      "replacement": "ub_hook_aud_change",
+      "original_pointer": "ub_original_aud_change",
+      "prototype": "uint32_t fn(int decoder)",
+      "note": "Stock 1.82 and 1.85, confirmed: BDROM_AVL_avd_change_audioes_handler: the start call 0x109578, then the change 0x10b8c4; 0 done, 4 libavd is busy, anything else failed. The change loop 0x116076 in 0x115ebc repeats 4 without a bound under the AVL mutex and drops the change on any other failure (0x1162ee: event 5,4,1). Prologue movw r1; push {r4,r5,lr}; movt r1: no PC use; the first 26 bytes are equal in both builds."
+    },
+    {
+      "target": "0x11e140",
+      "replacement": "ub_hook_aud_unmixed",
+      "original_pointer": "ub_original_aud_unmixed",
+      "prototype": "int fn(void)",
+      "note": "Stock 1.82 and 1.85, confirmed: 0 while stock mixes secondary audio (its state word 0xb3b708, 1.85 0xb3b7f8, is 1), else 1. A load and a compare, no lock, no side effect. Nine callers; 0 for our track at the two that start the second audio decoder (0x10bda4, 0x10d02c), else the original. Helper asks the original (st_mixes)."
+    },
+    {
+      "target": "0x10fec8",
+      "replacement": "ub_hook_aud_kinds",
+      "original_pointer": "ub_original_aud_kinds",
+      "prototype": "uint32_t fn(void)",
+      "note": "Stock 1.82 and 1.85, confirmed: notes what kinds of main and secondary stream the record 0xb3b674 (1.85 0xb3b764) names; its answer is not used. Eight callers, seven at a START. After the change's call (0x115f9c) Loader 1 and its writer count as not in use when our track leaves its SubPath and none takes its place."
     }
   ],
   "bindings": [
-    {"symbol":"ub_native_get_media_time", "value":"0x655a5", "note":"Thumb API_GetMediaTime(mm_id, uint64 output). It validates id, posts synchronous native command 0x18, and returns fresh mapped PCE title-media time. Called only on the payload's own server thread."},
-    {"symbol":"ub_precision_mm_id", "value":"0x89e104", "note":"The exact MM id validated by API_GetMediaTime; read before and after a request."},
-    {"symbol":"ub_precision_mm_state", "value":"0x8abbf8", "note":"Native MM state: callback dispatcher 0x72b98 admits 2..11; the queued media-time handler 0x6cb66 additionally rejects 9 and 11. The adapter checks both conditions before and after each request."},
-    {"symbol":"ub_gll_layer1_surface", "value":"0x926a80", "note":"GLL Layer 1 (IOSDC, AVIO plane 0x10) surface pointer: +0x450 of the GLL state block that BDROM_AVL_DFBInit (0x1405b8) loads with movw/movt 0x926630 and passes as the out-parameter of its [base+0x4c] vtable +0x74 call at 0x1407da. Nonzero once the layer is open. Read only (PGS stage 2: nothing touches the plane before it). 1.85: block 0x926720, field 0x926b70."},
-    {"symbol":"ub_precision_pce_state", "value":"0x89e594", "note":"Authoritative uint32 PCE state. Native getters 0xb50f8,0xb5270,0xb5258 distinguish state6=activeplay,7=pause,8=discSTILL. Only state7 authorizes paused waiting; other states retain active queries. Never substitute the MM readiness enum or unchanged time."}
+    {
+      "symbol": "ub_native_get_media_time",
+      "value": "0x655a5",
+      "note": "Thumb API_GetMediaTime(mm_id, uint64 output). It validates id, posts synchronous native command 0x18, and returns fresh mapped PCE title-media time. Called only on the payload's own server thread."
+    },
+    {
+      "symbol": "ub_precision_mm_id",
+      "value": "0x89e104",
+      "note": "The exact MM id validated by API_GetMediaTime; read before and after a request."
+    },
+    {
+      "symbol": "ub_precision_mm_state",
+      "value": "0x8abbf8",
+      "note": "Native MM state: callback dispatcher 0x72b98 admits 2..11; the queued media-time handler 0x6cb66 additionally rejects 9 and 11. The adapter checks both conditions before and after each request."
+    },
+    {
+      "symbol": "ub_gll_layer1_surface",
+      "value": "0x926a80",
+      "note": "GLL Layer 1 (IOSDC, AVIO plane 0x10) surface pointer: +0x450 of the GLL state block that BDROM_AVL_DFBInit (0x1405b8) loads with movw/movt 0x926630 and passes as the out-parameter of its [base+0x4c] vtable +0x74 call at 0x1407da. Nonzero once the layer is open. This binding is read only. 1.85: block 0x926720, field 0x926b70."
+    },
+    {
+      "symbol": "ub_precision_pce_state",
+      "value": "0x89e594",
+      "note": "Authoritative uint32 PCE state. Native getters 0xb50f8,0xb5270,0xb5258 distinguish state6=activeplay,7=pause,8=discSTILL. Only state7 authorizes paused waiting; other states retain active queries. Never substitute the MM readiness enum or unchanged time."
+    },
+    {
+      "symbol": "ub_aud_bind_fast13",
+      "value": "0xb3b714",
+      "note": "Stock 1.82 and 1.85 (0xb3b804), confirmed: nonzero in 1.3x play. Stock then turns mixing off for the time it lasts. Read only."
+    },
+    {
+      "symbol": "ub_aud_bind_trick",
+      "value": "0xb3b718",
+      "note": "Stock 1.82 and 1.85 (0xb3b808), confirmed: nonzero in fast forward and rewind; as ub_aud_bind_fast13. Read only."
+    },
+    {
+      "symbol": "ub_bdv_mmex_mutex",
+      "value": "0x8aef70",
+      "note": "MMEX (mm_gate.c): the MM key mutex, zero-initialised .bss, normal type; stock only locks and unlocks it (19 references, all pthread_mutex_lock/unlock arguments, no pthread_mutex_init). Helper takes it only by pthread_mutex_trylock on its own threads and unlocks it after one request. 1.85: 0x8af060."
+    },
+    {
+      "symbol": "ub_bdv_avl_mutex",
+      "value": "0xb3b638",
+      "note": "The AVL mutex (mm_gate.c, SELECT only): the dispatcher 0x119dbc holds it per pass; Helper takes it only by trylock for a four-load snapshot. 1.85: 0xb3b728."
+    },
+    {
+      "symbol": "ub_bdv_mm_slot",
+      "value": "0x8abc6c",
+      "note": "The MM API request slot (+0x54 of the MM thread block 0x8abc18): mm_thr_set_queue 0x75cd4 waits while it is non-zero, get_req_res 0x76878 clears it. Read only. 1.85: 0x8abd5c."
+    },
+    {
+      "symbol": "ub_bdv_avl_req",
+      "value": "0xb3a590",
+      "note": "AVL request and sequence word: bits 25-29 are a stream change deferred, in-mux, other, running, ending (0x1190e0, 0x113638, 0x115ebc, 0x113a68). Read only. 1.85: 0xb3a680."
+    },
+    {
+      "symbol": "ub_bdv_avl_apireq",
+      "value": "0xb3a45c",
+      "note": "AVL API request word: AVL_ChangeStreamId 0xf8150 stores request bit 0x8000; 0x1190e0 clears the word when it takes it. Read only. 1.85: 0xb3a54c."
+    },
+    {
+      "symbol": "ub_bdv_pce_change",
+      "value": "0x8ba158",
+      "note": "PCE stream change pending: ChangeStreamIdSS 0xc471c sets 1 under 0x8ba130; cleared by 0xc3d30(5), 0xc3cdc and the reset 0xc135c. Read only. 1.85: 0x8ba248."
+    },
+    {
+      "symbol": "ub_bdv_pce_startplay",
+      "value": "0x8ba148",
+      "note": "PCE StartPlay pending (written by 0xc34f8, 0xc3fdc, 0xc3cdc, 0xc135c; polled by 0xc1470). Read only. 1.85: 0x8ba238."
+    },
+    {
+      "symbol": "ub_bdv_mm_guard_site",
+      "value": "0x75ff8",
+      "note": "apl_bdv's own code at the guard site of mm_guard_patches.json: 22 e0 once the guard unit is in, 63 6d stock. Read as a halfword; without the guard no MM request is issued. Equal in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_lock",
+      "value": "0x143cb5",
+      "note": "Thumb stock mutex lock wrapper used by FsAvRead/FsAvCancelRead (equal bytes in both builds)."
+    },
+    {
+      "symbol": "ub_aud_bind_unlock",
+      "value": "0x143cd1",
+      "note": "Thumb stock mutex unlock wrapper."
+    },
+    {
+      "symbol": "ub_aud_bind_vfs_open",
+      "value": "0x192c69",
+      "note": "Thumb BD VFS open(path, mode) used by the IFO open 0xef268."
+    },
+    {
+      "symbol": "ub_aud_bind_vfs_read",
+      "value": "0x191c7d",
+      "note": "Thumb BD VFS read(fd, buf, n); code equal, one movw data immediate differs by build."
+    },
+    {
+      "symbol": "ub_aud_bind_vfs_close",
+      "value": "0x191bc9",
+      "note": "Thumb BD VFS close(fd)."
+    },
+    {
+      "symbol": "ub_aud_bind_loader_mutex",
+      "value": "0xb45670",
+      "note": "Loader mutex base, + loader * 0x1b0 (FsAvRead 0x104210 releases and retakes it)."
+    },
+    {
+      "symbol": "ub_aud_bind_reader_mutex",
+      "value": "0xb3a100",
+      "note": "Loader reader mutex base, + loader * 0x50 (FsAvRead, FsAvCancelRead)."
+    },
+    {
+      "symbol": "ub_aud_bind_avbuf_id",
+      "value": "0xb3a120",
+      "note": "Loader AVBuf id word, + loader * 0x50; -1 once freed (0x103694)."
+    },
+    {
+      "symbol": "ub_aud_bind_subpath_type",
+      "value": "0xb3b686",
+      "note": "Type byte of the current SubPath record 0xb3b674 (0xb3b764): 8 = SS/3D dependent view, when loader 0's FsAllocAVBuf frees Loader 1's AVBuf (0x103c34)."
+    },
+    {
+      "symbol": "ub_aud_bind_getter_start_ra",
+      "value": "0x10959a",
+      "note": "Return address of the audio start's getter call (bl at 0x109596 in 0x109578); equal in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_audio_current",
+      "value": "0xaf13bc",
+      "note": "Stock 1.82 and 1.85 (0xaf14ac), confirmed: the AUDIO current-track word 0x56cf0 walks from, PCE's PSR1 mirror, written only by APL_MEDA_BDV_cb_NotifyInfo 0x626ac at 0x629fa. Read once per AUDIO candidate by ub_hook_aud_user_event, never written."
+    },
+    {
+      "symbol": "ub_aud_bind_audio_count",
+      "value": "0xaf1708",
+      "note": "Stock 1.82 and 1.85 (0xaf17f8), confirmed: the AUDIO track count 0x56cf0 wraps at (readers 0x56d1e, 0x56dbc), the playing PlayItem's STN number_of_primary_audio_stream_entries, written only by the PlayItem callback 0x62bfc at 0x62c20 (a composed playlist's discs + 2; the previous playlist's until its first PlayItem record). Read once per AUDIO candidate, never written."
+    },
+    {
+      "symbol": "ub_aud_bind_avd_ids",
+      "value": "0x89e5f0",
+      "note": "Stock 1.82 and 1.85, confirmed. Primary destination at 0x10c4b2/0x10c4ba, passed to AVD_Open at 0x10c4cc. Read ids[0] only."
+    },
+    {
+      "symbol": "ub_aud_bind_change_ra",
+      "value": "0x11607c",
+      "note": "Return address of the change loop's call bl 0x10bdf8 at 0x116078 in 0x115ebc (decoder 0); equal bytes in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_start_ra",
+      "value": "0x130178",
+      "note": "Return address of ProcessStartRequest 0x12ff98's FsAvSetDecryptInfo call (bl 0x104fd0 at 0x130174) for the element a Loader 1 start made current, before that start's first read (START); equal bytes in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_pts_entry1",
+      "value": "0xb3a298",
+      "note": "Stock 1.82 / 1.85 PTS_TABLE[1] at 0xb3a298 / 0xb3a388. Mutex, tag +0x18 and last PTS +0x1c shared by SML 0x136ee8 and callback 0x105ecc."
+    },
+    {
+      "symbol": "ub_aud_bind_set_pts_mode",
+      "value": "0x105225",
+      "note": "Stock 1.82 and 1.85 SDL_SetPTSMode 0x105224 (Thumb), loader and PTS in 45 kHz ticks. SML 0x136f0a publishes only on success."
+    },
+    {
+      "symbol": "ub_aud_bind_core_change_ra",
+      "value": "0x10bda8",
+      "note": "Return address of bl 0x11e140 at 0x10bda4 in 0x10b8c4 (a change of audio); equal in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_core_start_ra",
+      "value": "0x10d030",
+      "note": "Return address of bl 0x11e140 at 0x10d02c in 0x10ca08 (a START); equal in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_record_audio",
+      "value": "0xb3b696",
+      "note": "Stock 1.82 and 1.85, confirmed: the 16-bit audio number in the record 0xb3b674 (+0x22), read by the start call 0x109578 before its getter call; 0xffff none. Read only."
+    },
+    {
+      "symbol": "ub_aud_bind_left_ra",
+      "value": "0x115fa0",
+      "note": "Return address of bl 0x10fec8 at 0x115f9c in 0x115ebc (a change); equal in both builds."
+    },
+    {
+      "symbol": "ub_aud_bind_sub_path",
+      "value": "0xb3b66c",
+      "note": "Stock 1.82 and 1.85, confirmed: the 16-bit SubPath id of the main audio, written at 0x115f96 before 0x10fec8; 0xffff none. Read only."
+    },
+    {
+      "symbol": "ub_aud_bind_loader1_use",
+      "value": "0xb3a780",
+      "note": "Stock 1.82 and 1.85, confirmed: Loader 1 in use (1) or not (2). 0x11235c writes 2 to it and to its writer's word whenever the main audio has no SubPath. AVL thread only."
+    },
+    {
+      "symbol": "ub_aud_bind_writer1_use",
+      "value": "0xb3a554",
+      "note": "Stock 1.82 and 1.85, confirmed: Loader 1's writer, as ub_aud_bind_loader1_use."
+    }
   ],
   "variants": [
     {
-      "firmware":"1.85",
-      "sha256":"07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",
-      "hooks":{"ub_hook_clock_callback":"0x62b48", "ub_hook_notify_callback":"0x626ac", "ub_hook_api_close":"0x66e9c"},
-      "bindings":{"ub_native_get_media_time":"0x655a5", "ub_precision_mm_id":"0x89e1f4", "ub_precision_mm_state":"0x8abce8", "ub_precision_pce_state":"0x89e684", "ub_gll_layer1_surface":"0x926b70"},
-      "note":"Compared fresh stock ELFs: callback/getter/queue-wrapper control flow and ABI retain their addresses, with only absolute data immediates shifted +0xf0. The first four hook bytes are identical (2d e9 f8 4f). The getter's exact MM-id literal and native dispatcher state literal were independently disassembled for both firmware. Not tested on physical 1.85 hardware."
+      "firmware": "1.85",
+      "sha256": "07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f",
+      "hooks": {
+        "ub_hook_clock_callback": "0x62b48",
+        "ub_hook_notify_callback": "0x626ac",
+        "ub_hook_api_close": "0x66e9c",
+        "ub_hook_aud_ifo_open": "0xef268",
+        "ub_hook_aud_ifo_size": "0xd13b8",
+        "ub_hook_aud_open_path_info": "0xff6a4",
+        "ub_hook_aud_fs_alloc_avbuf": "0x103c34",
+        "ub_hook_aud_sdl_alloc_avbuf": "0x142a78",
+        "ub_hook_aud_get_spn_size": "0x104180",
+        "ub_hook_aud_fs_av_open": "0x1040a4",
+        "ub_hook_aud_fs_av_read": "0x104210",
+        "ub_hook_aud_fs_av_cancel": "0x1049ac",
+        "ub_hook_aud_fs_av_close": "0x104120",
+        "ub_hook_aud_set_decrypt": "0x104fd0",
+        "ub_hook_aud_set_play_mode": "0x104d7c",
+        "ub_hook_aud_set_segment_type": "0x1058e8",
+        "ub_hook_avl_avd_open": "0x10c460",
+        "ub_hook_avl_avd_close": "0x10a94c",
+        "ub_hook_aud_getter": "0x101170",
+        "ub_hook_aud_wtr_dummy": "0x1348f8",
+        "ub_hook_aud_user_event": "0x640b4",
+        "ub_hook_aud_pce_change": "0x8b18c",
+        "ub_hook_hdmi_event": "0x55014",
+        "ub_hook_aud_change": "0x10bdf8",
+        "ub_hook_aud_unmixed": "0x11e140",
+        "ub_hook_aud_kinds": "0x10fec8"
+      },
+      "bindings": {
+        "ub_native_get_media_time": "0x655a5",
+        "ub_precision_mm_id": "0x89e1f4",
+        "ub_precision_mm_state": "0x8abce8",
+        "ub_precision_pce_state": "0x89e684",
+        "ub_gll_layer1_surface": "0x926b70",
+        "ub_aud_bind_fast13": "0xb3b804",
+        "ub_aud_bind_trick": "0xb3b808",
+        "ub_bdv_mmex_mutex": "0x8af060",
+        "ub_bdv_avl_mutex": "0xb3b728",
+        "ub_bdv_mm_slot": "0x8abd5c",
+        "ub_bdv_avl_req": "0xb3a680",
+        "ub_bdv_avl_apireq": "0xb3a54c",
+        "ub_bdv_pce_change": "0x8ba248",
+        "ub_bdv_pce_startplay": "0x8ba238",
+        "ub_bdv_mm_guard_site": "0x75ff8",
+        "ub_aud_bind_lock": "0x143cb5",
+        "ub_aud_bind_unlock": "0x143cd1",
+        "ub_aud_bind_vfs_open": "0x192c69",
+        "ub_aud_bind_vfs_read": "0x191c7d",
+        "ub_aud_bind_vfs_close": "0x191bc9",
+        "ub_aud_bind_loader_mutex": "0xb45760",
+        "ub_aud_bind_reader_mutex": "0xb3a1f0",
+        "ub_aud_bind_avbuf_id": "0xb3a210",
+        "ub_aud_bind_subpath_type": "0xb3b776",
+        "ub_aud_bind_getter_start_ra": "0x10959a",
+        "ub_aud_bind_audio_current": "0xaf14ac",
+        "ub_aud_bind_audio_count": "0xaf17f8",
+        "ub_aud_bind_avd_ids": "0x89e6e0",
+        "ub_aud_bind_start_ra": "0x130178",
+        "ub_aud_bind_pts_entry1": "0xb3a388",
+        "ub_aud_bind_set_pts_mode": "0x105225",
+        "ub_aud_bind_change_ra": "0x11607c",
+        "ub_aud_bind_core_change_ra": "0x10bda8",
+        "ub_aud_bind_core_start_ra": "0x10d030",
+        "ub_aud_bind_record_audio": "0xb3b786",
+        "ub_aud_bind_left_ra": "0x115fa0",
+        "ub_aud_bind_sub_path": "0xb3b75c",
+        "ub_aud_bind_loader1_use": "0xb3a870",
+        "ub_aud_bind_writer1_use": "0xb3a644"
+      },
+      "note": "Stock 1.85 compared with 1.82. The callback, getter and queue wrapper retain their code addresses, control flow and ABI. Absolute data immediates shift by +0xf0. The first four hook bytes are identical (2d e9 f8 4f). The getter's MM id and dispatcher state literals are verified statically for both versions. Physical 1.85 hardware remains untested. The IFO, clip path, allocation, packet count, reader, playback mode and attribute hooks have the same code addresses in both builds (first 16 bytes checked). Data bindings shift by +0xf0 in apl_bdv (FsAvRead 0x104210 and FsAllocAVBuf 0x103c34). BDROM_PCE_ChangeAudio 0x8b18c: the same address and prologue, its movw immediate 0xf0c8 becomes 0xf1b8 (data +0xf0)."
     }
   ],
-  "lifecycle":"One resident server thread per apl_bdv process, started on a natural stock callback after injection. Native API calls are serialized by its existing MM worker; errors/teardown discard samples. API_Close waits for the server's in-flight request and refuses new ones, so no request can reach the MM queue during worker teardown. The payload must remain resident while a native request can still be pending."
+  "lifecycle": "One resident server thread per apl_bdv process, started after injection by the stock clock callback or by a playlist open with audio selection enabled. Native API calls are serialized by its existing MM worker; errors/teardown discard samples. Every MM request passes the MM gate (mm_gate.c): MMEX by trylock, the slot free, no stream change or StartPlay pending, the guard patch in place; a refusal is a failed sample. API_Close waits for the server's in-flight request and refuses new ones, so no request can reach the MM queue during worker teardown. The payload must remain resident while a native request can still be pending. External audio: every reserve hook is the original until the controller starts the feature (arena, descriptors) and enables injection; no load exists before that."
 }

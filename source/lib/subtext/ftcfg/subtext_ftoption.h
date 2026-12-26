@@ -7,8 +7,8 @@
  * left out, because fonts from the user's stick are untrusted input.
  *
  * Deliberately off:
- * - TrueType bytecode interpreter (decision of the design round: the largest attack
- *   surface in FreeType; hinting comes from the autofitter, or none). Classic does not
+ * - TrueType bytecode interpreter (avoid executing font programs from the stick).
+ *   Hinting comes from the autofitter or is disabled. Classic does not
  *   depend on it: it renders through the player's own FreeType 2.3.11 (fw2311);
  * - zlib, LZW, bzip2, Brotli (compressed fonts, WOFF/WOFF2), PNG, SVG, COLR, embedded
  *   bitmaps: subtitles use outlines only (FT_LOAD_NO_BITMAP);

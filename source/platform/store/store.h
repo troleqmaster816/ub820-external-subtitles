@@ -25,9 +25,9 @@
  * attachment generation then current, or to none, and runs, retries and continues only on it; queued
  * work whose generation is gone, a write on a stick that cannot be verified, or work not started
  * within UB_STORE_ADMIT_MS ends at once with its receipt. A dependent write (one whose content or
- * decision comes from a stick read) is run 2 of the job whose run 1 made that read. Domains (CONFIG, SUBMEM, ENCODINGS, STYLE_LOOK,
- * STYLE_YOURS) register their merge rule; the store builds their read and flush jobs and reports
- * their views and settlements as events.
+ * decision comes from a stick read) is run 2 of the job whose run 1 made that read. Each domain in
+ * store_wire.h registers its merge rule. The store builds read and flush jobs for each domain
+ * and reports views and settlements as events.
  */
 #ifndef UB_STORE_H
 #define UB_STORE_H
@@ -54,12 +54,13 @@ enum ub_store_class {
                            * per-op classes */
  UB_STORE_C_NOT_RUN = 3,  /* never started, or run 2 refused at BETWEEN (media state, write gate, lock
                            * held elsewhere, tie unverifiable): reason says */
- UB_STORE_C_RESTORED = 4  /* a replacement began (its first rename) and was rolled back and verified: target unchanged;
+ UB_STORE_C_RESTORED = 4  /* the old value remains available, at the target or in the verified interrupted pair;
                            * a fresh flush may run (scheduled like FAILED, reported apart) */
 };
 /* Where the bytes a flush composes from came from (a saved-destination shortcut needs TARGET). */
 enum ub_store_source { UB_STORE_SRC_ABSENT = 0, UB_STORE_SRC_TARGET = 1, UB_STORE_SRC_OLD = 2, UB_STORE_SRC_LEGACY = 3 };
-enum ub_store_job_kind { UB_STORE_J_READ = 1, UB_STORE_J_FLUSH = 2, UB_STORE_J_COMPOSED = 3 };
+enum ub_store_job_kind { UB_STORE_J_READ = 1, UB_STORE_J_FLUSH = 2, UB_STORE_J_COMPOSED = 3,
+                         UB_STORE_J_LOG = 4 };   /* the log's own save: a line about it would be the reason for the next one */
 enum ub_store_domain_kind {
  UB_STORE_K_OVERLAY  = 1,  /* this run's absolute changes laid on a fresh read of the stick file */
  UB_STORE_K_DOCUMENT = 2   /* whole document; a differing stick copy is kept as "before" first */
@@ -146,7 +147,8 @@ struct ub_store_domain {
 /* ---- the store object ---------------------------------------------------- */
 #define UB_STORE_STORAGE   32768u
 #define UB_STORE_QUEUE     8u          /* explicit jobs waiting (the pool holds one more: the active one) */
-#define UB_STORE_RUN_MS    10000u      /* deadline per run (<= 1 MiB through the tool) */
+#define UB_STORE_RUN_MS    10000u      /* deadline per run (reads <= 16 MiB per run by their owners' packing; a
+                                        * slower stick goes OVERDUE, never killed) */
 #define UB_STORE_DOMAIN_MAX (96u * 1024u)   /* the largest domain file: SUBMEM 96 KiB, the others 64 KiB */
 #define UB_STORE_ADMIT_MS  10000u      /* latency policy: an explicit job not started within it ends, W_LATE with late 0 */
 struct ub_store { uint64_t opaque[UB_STORE_STORAGE / 8u]; };
@@ -154,8 +156,8 @@ _Static_assert(sizeof(struct ub_store) == UB_STORE_STORAGE, "store storage");
 
 struct ub_store_cfg {
  uint32_t firmware;                     /* the player's storage set (storage_set.h), 0 none; the
-                                         * field keeps its frozen name, the gates are not per firmware */
- const uint32_t *write_firmwares;       /* the write gate: storage sets whose scenario passed (write_gate.h) */
+                                         * gates apply to sets of compatible firmware versions */
+ const uint32_t *write_firmwares;       /* the write gate: storage sets approved for writes (write_gate.h) */
  unsigned write_firmware_count;         /* 0 = reads and RAM only everywhere */
  const uint32_t *raw_firmwares;         /* the raw gate (write_gate.h): raw /dev/sdX reads allowed; empty = none.
                                          * Without it: no probe, mode-r reads only, no write (write => raw) */
@@ -200,7 +202,8 @@ enum ub_store_ev_kind {
 struct ub_store_event {
  uint8_t kind, domain, source, verified;
  union {
-  struct { uint32_t job_id; void *user; struct ub_store_result res; } job;
+  struct { uint32_t job_id; void *user; struct ub_store_result res;
+           const uint8_t *bytes; uint32_t n; } job;
   struct { uint32_t media_gen, n; const uint8_t *bytes; } view;
   struct { uint32_t mark, media_gen; int32_t saved, reason; } settled;
  } u;
@@ -220,6 +223,14 @@ int ub_store_next(struct ub_store *s, struct ub_store_event *ev);
  * The gate is derived from the opcodes (ub_ufs_op_writes) and enforced again for run 2 (a gated
  * run 2 ends the job NOT_RUN, W_GATE, after run 1's results are kept) and before every fork. */
 int  ub_store_submit(struct ub_store *s, const struct ub_store_job_spec *spec, uint32_t *job_id);
+/* One supervised READ bound to the current verified attachment. Pass the
+ * original relative key for both variants. HEAD checks the nonzero catalogue
+ * size and returns min(size,65536) bytes. SYNC takes size 0 and returns the
+ * complete companion up to 4096 bytes. On JOB_DONE only a verified DONE
+ * lends bytes until the next store call. Only verified ABSENT means absent. */
+int ub_store_read_exact(struct ub_store *s, const struct ub_bus_media_ref *media,
+                        const uint8_t *key, size_t n, unsigned kind, uint64_t size,
+                        void *user, uint32_t *job_id);
 enum ub_store_cont { UB_STORE_CONT_RUN = 0, UB_STORE_CONT_DONE = 1, UB_STORE_CONT_ABORT = 2 };
 /* The answer to JOB_BETWEEN: RUN with ops2 (copied; the same path rules; run 2 forks only on run 1's
  * generation), DONE (nothing more to do), ABORT (W_COMPOSE). The class comes from the one reducer:
@@ -239,6 +250,9 @@ uint16_t ub_store_render_state(void *store, uint16_t topic, uint32_t *rev, uint8
 /* Reads for engage's own owners (pure). */
 void ub_store_status(const struct ub_store *s, struct ub_store_state_hdr *out);
 void ub_store_media_ref(const struct ub_store *s, struct ub_bus_media_ref *out);   /* none unless READABLE or VERIFIED */
+/* The pinned volume for a raw reader in a payload: 1 only in VERIFIED, with the identity pinned at T2 and
+ * its epoch (*media_gen); else 0, *out zeroed and *media_gen 0. */
+int  ub_store_volume(const struct ub_store *s, struct ub_ufs_media *out, uint32_t *media_gen);
 int  ub_store_write_enabled(const struct ub_store *s);   /* this storage set is in the write gate (and the raw gate) */
 void ub_store_dump(const struct ub_store *s, struct ub_bus_json *j);
 #endif

@@ -11,6 +11,7 @@ struct ufs3_stat { uint64_t dev, ino; int64_t size; uint32_t mode; };
 int ufs3_fstat(int fd, struct ufs3_stat *s);         /* 0 / -1 */
 int ufs3_access_mode(int fd);                         /* F_GETFL & O_ACCMODE (0 r, 1 w, 2 rw), or -1 */
 int ufs3_open_nofollow_rw(const char *path);          /* open(O_RDWR | O_NOFOLLOW | O_CLOEXEC) */
+int ufs3_open_ram_temp(const char *path);             /* open(O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) */
 int ufs3_errno(void);
 #define UFS3_EWOULDBLOCK 11
 #endif

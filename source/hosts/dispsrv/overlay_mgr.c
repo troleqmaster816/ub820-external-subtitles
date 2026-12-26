@@ -18,8 +18,8 @@
  * and are served against the then-current state), and ub_ov_busy() is 1 for the process's native
  * hooks. No callback calls the manager: key() returns its action (KEEP, CLOSE, TAIL, REPLACE);
  * opened() cleans up after itself when it fails (no closed()); closed() runs exactly once for
- * every modal whose opened() returned 0. (The room reaches TEXT by its own ROOM_PREVIEW and ROOM_STOP on
- * bdplay.sock, never from inside a callback.)
+ * every modal whose opened() returned 0. The room sends ROOM_PREVIEW and ROOM_STOP through
+ * its bdplay.sock link, including a stop during teardown.
  *
  *   caller / may call     open  close  close_to_tail  refresh/tick  current/busy
  *   opened(gen)            no    no     no             no            yes
@@ -83,14 +83,22 @@ static int refuse(struct ub_ov *ov) { ov->refused++; return 0; }
 int ub_ov_busy(const struct ub_ov *ov) { return ov->phase != UB_OV_P_IDLE; }
 
 /* ---- CL0 ---- */
+/* Mask only the published permission. Keep the base policy across slot changes.
+ * A queued opener must pass the same check again before it can replace a window. */
+static uint32_t effective_policy(uint32_t base, uint32_t state, uint32_t kind) {
+ if (state == UB_OV_S_NONE || state == UB_OV_S_NOTICE || state == UB_OV_S_TAIL) return base;
+ if (state == UB_OV_S_MODAL && (kind == UB_OV_KIND_HELPER || kind == UB_OV_KIND_PICKER)) return base;
+ return base & ~(uint32_t)UB_KEY_ALT_DIGITS;
+}
 /* extend: a new lease from now (admission, a PAGE entered, the tick's renewal); else the lease stays */
 static void publish_at(struct ub_ov *ov, int extend, uint32_t now) {
  struct ub_key_cl0 s;
+ int none = ov->state == UB_OV_S_NONE || ov->state == UB_OV_S_NOTICE;   /* a notice holds nothing: CL0 as NONE */
  memset(&s, 0, sizeof s);
  s.state = ub_ov_cl0_state(ov->state);
- s.lease_gen = ov->state == UB_OV_S_NONE ? 0 : ov->gen;
- s.modal_kind = ov->state == UB_OV_S_NONE ? 0 : ov->kind;
- s.button_policy = ov->policy;
+ s.lease_gen = none ? 0 : ov->gen;
+ s.modal_kind = none ? 0 : ov->kind;
+ s.button_policy = effective_policy(ov->policy, ov->state, ov->kind);
  if (ov->state == UB_OV_S_MODAL || ov->state == UB_OV_S_PAGE) {
   if (extend) ov->lease_until = now + UB_OV_LEASE_MS;
   if (ov->state == UB_OV_S_MODAL) s.overlay_until_ms = ov->lease_until; else s.page_until_ms = ov->lease_until;
@@ -139,6 +147,19 @@ static void close_modal(struct ub_ov *ov, uint32_t end, int to_tail) {
  leave(ov, pr);
 }
 
+/* A notice's end (overlay.h): the state under it, published before its closed(); the caller holds a phase. */
+static void close_notice(struct ub_ov *ov, uint32_t end) {
+ struct ub_ov_modal old = ov->modal;
+ uint32_t g = ov->gen, pr;
+ int page = set_base(ov);
+ memset(&ov->modal, 0, sizeof ov->modal);
+ publish(ov, page);
+ pr = enter(ov, UB_OV_P_CLOSING);
+ ov->last_end = end;
+ if (old.closed) old.closed(old.self, g, end);
+ leave(ov, pr);
+}
+
 /* T1-T4 and T2's replacement: the caller holds a phase. need: the gen a replacement is bound to
  * (a modal key's REPLACE, a gen-bound slot key; 0 for a fresh opener): when that gen is no longer
  * the live MODAL the press is dropped, never turned into an open. */
@@ -148,6 +169,7 @@ static uint32_t open_modal(struct ub_ov *ov, const struct ub_ov_modal *m, uint32
  int had, fail;
  if (ov->state == UB_OV_S_MODAL && !live(ov->lease_until)) close_modal(ov, UB_OV_END_EXPIRED, 0);   /* never REPLACED */
  if (need && !ub_ov_current(ov, need)) return 0;
+ if (ov->state == UB_OV_S_NOTICE) close_notice(ov, UB_OV_END_REPLACED);   /* any open, the encoding question too */
  if (how == UB_OV_WAIT) {
   if (ov->state != UB_OV_S_NONE) return 0;
   if (ov->host && ov->host->options_shown) { pr = enter(ov, UB_OV_P_HOST); opts = (uint32_t)ov->host->options_shown(ov->host->ctx); leave(ov, pr); }
@@ -191,6 +213,24 @@ uint32_t ub_ov_open(struct ub_ov *ov, const struct ub_ov_modal *m, uint32_t how)
  leave(ov, pr);
  return g;
 }
+uint32_t ub_ov_notice(struct ub_ov *ov, const struct ub_ov_modal *m, uint32_t ms) {
+ uint32_t pr, opts = 0, gen = 0;
+ if (ov->phase || !m || m->kind == UB_OV_KIND_NONE || m->kind >= UB_OV_KINDS) return refuse(ov);
+ if (!ov->open || ov->state != UB_OV_S_NONE) return 0;
+ pr = enter(ov, UB_OV_P_OPENING);
+ if (ov->host && ov->host->options_shown) opts = (uint32_t)ov->host->options_shown(ov->host->ctx);
+ if (!opts) {
+  ov->state = UB_OV_S_NOTICE; ov->kind = m->kind; gen = ++ov->gen; ov->modal = *m; ov->notice_until = ov_now() + ms;
+  publish(ov, 0);
+  if (m->opened && m->opened(m->self, gen)) {   /* atomic: it cleaned up itself; no closed() */
+   memset(&ov->modal, 0, sizeof ov->modal);
+   publish(ov, set_base(ov));
+   gen = 0;
+  }
+ }
+ leave(ov, pr);
+ return gen;
+}
 int ub_ov_close(struct ub_ov *ov, uint32_t gen, uint32_t end) {
  uint32_t pr;
  if (ov->phase) return refuse(ov);
@@ -221,6 +261,11 @@ uint32_t ub_ov_state(const struct ub_ov *ov, uint32_t *kind, uint32_t *gen) {
 /* ---- page focus and policy (T9, T10, T13); the caller holds a phase ---- */
 static void refresh(struct ub_ov *ov) {
  uint32_t f = host_focus(ov), p = host_policy(ov);
+ if (ov->state == UB_OV_S_NOTICE) {   /* stock OPTIONS or a Helper page: the page says it there */
+  int opts = 0;
+  if (ov->host && ov->host->options_shown) { uint32_t pr = enter(ov, UB_OV_P_HOST); opts = ov->host->options_shown(ov->host->ctx); leave(ov, pr); }
+  if (f || opts) close_notice(ov, UB_OV_END_LOST);
+ }
  /* the callbacks may have outlived the lease: an expired modal is closed, never republished */
  if (ov->state == UB_OV_S_MODAL && !live(ov->lease_until)) { close_modal(ov, UB_OV_END_EXPIRED, 0); return; }
  if (ov->state != UB_OV_S_MODAL) {
@@ -240,7 +285,7 @@ void ub_ov_refresh(struct ub_ov *ov) {
  leave(ov, pr);
 }
 
-/* ---- the channel (rule 8: first tick, then at most once a second while it fails) ---- */
+/* ---- the channel (first tick, then at most once a second while it fails) ---- */
 static const struct ub_ui_source *key_source(struct ub_ov *ov);
 static void channel(struct ub_ov *ov) {
  uint32_t now = ov_now();
@@ -335,8 +380,18 @@ static void on_record(struct ub_ov *ov, const struct ub_key_event *e) {
   return;
  }
  if (!(f & UB_KEY_F_PRESS)) return;                                                     /* row 2: probe */
- if (f == (UB_KEY_F_PRESS | UB_KEY_F_OPENER) && (k == KEY_NETFLIX || k == KEY_INTERNET)) {   /* row 3 */
-  pr = enter(ov, UB_OV_P_HOST); slot_command(ov, k, 0); leave(ov, pr);
+ if (f == (UB_KEY_F_PRESS | UB_KEY_F_OPENER)) {   /* row 3: slot commands, never editor input */
+  pr = enter(ov, UB_OV_P_HOST);
+  if (k == KEY_NETFLIX || k == KEY_INTERNET) slot_command(ov, k, 0);
+  else if (k == UB_KEY_DIGIT_9 || k == UB_KEY_DIGIT_0) {
+   /* A new SYSTEM snapshot can withdraw permission before the next publication. */
+   uint32_t policy = effective_policy(ov->policy & host_policy(ov), ov->state, ov->kind);
+   if (policy & UB_KEY_ALT_DIGITS) {
+    if (k == UB_KEY_DIGIT_9) slot_command(ov, KEY_NETFLIX, 0);
+    else if (policy & UB_KEY_EXTSUB_ENABLED) slot_command(ov, KEY_INTERNET, 0);
+   }
+  }
+  leave(ov, pr);
   return;
  }
  if (f == (UB_KEY_F_PRESS | UB_KEY_F_TAIL)) {                                           /* row 5 */
@@ -404,6 +459,8 @@ void ub_ov_tick(struct ub_ov *ov) {
   if (ov->state == UB_OV_S_MODAL && !live(ov->lease_until)) close_modal(ov, UB_OV_END_EXPIRED, 0);   /* T11 */
   abort_check(ov);
   if (ov->state == UB_OV_S_TAIL && !live(ov->tail_until)) { int page = set_base(ov); publish(ov, page); }   /* T8 */
+  /* its own deadline, not a lease (a lease is never more than UB_KEY_AHEAD_MAX_MS ahead); wrap-safe */
+  if (ov->state == UB_OV_S_NOTICE && (int32_t)(ov_now() - ov->notice_until) >= 0) close_notice(ov, UB_OV_END_SELF);
   refresh(ov);
   {uint32_t now = ov_now();   /* one sample decides the renewal and the new deadline */
    if ((ov->state == UB_OV_S_MODAL || ov->state == UB_OV_S_PAGE) && live_at(ov->lease_until, now) &&

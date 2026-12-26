@@ -1,7 +1,7 @@
-/* The key channel (platform/bus/keys.c, key_check.h): tests K1-K16 and K18-K21 of the bus
- * test plan, on the host (ASan, UBSan, alignment) and static for ARM under qemu-arm (job
- * bus_keys_arm). K17 (the barriers in the linked payload code) is the job bus_payload_arm's;
- * K-T (two threads) is bus_keys_tsan_test.c. Real processes where the subject is a process:
+/* The key channel (platform/bus/keys.c, key_check.h): tests K1-K16 and K18-K21 run
+ * on the host (ASan, UBSan, alignment) and static for ARM under qemu-arm (job
+ * bus_keys_arm). The bus_payload_arm job checks barriers in the linked payload.
+ * See bus_keys_tsan_test.c for the two-thread case. Real processes where the subject is a process:
  * K13 (a sender that is not apl_mgr), K18 (writer exclusivity), K21 (dispsrv restart under a
  * live apl_mgr mapping). */
 #include "tests/platform/bus/bus_test.h"

@@ -2,14 +2,14 @@
 
 The optional SSH module provides an ordinary root SSH session in RAM. It bundles
 static ARM tools: Dropbear server/key generator/client, BusyBox ash and utilities,
-legacy SCP, and a standalone OpenSSH SFTP server. The helper remains the single
-file installed on the stick: these components are embedded by `source/build.py`.
+legacy SCP, and a standalone OpenSSH SFTP server. `source/build.py` embeds these tools
+in engage. The separate `[sftp]` module uses its own session server.
 
 For diagnostic startup access, set `enabled=1` and `autostart=1` in `[ssh]` in
-`sub/modules.cfg`, with the usual key or password configured. SSH starts once
-after the helper reads its configuration, before other module initialization
-and process patching. Both switches default to 0. A failed automatic start is
-logged and can be retried from the menu; a manual Stop is not undone.
+`sub/modules.cfg`, with the usual key or password configured. Helper requests one start
+when it initializes the module. Preparation continues asynchronously as
+other modules start. Both switches default to 0. A failed automatic start
+is logged and can be retried from the menu. A manual Stop stays in effect.
 This is not a firmware boot service: it cannot cover a failure before `engage`
 starts, and configuration/credential reads still need the vendor file service.
 
@@ -58,21 +58,21 @@ halves disagree loads in Dropbear, but every client rejects its signatures).
 RAM files are opened without following links and without blocking on special
 files; the RAM key is always replaced by rename.
 
-- No key on the stick: this power cycle's RAM key, or a new one from
-  dropbearkey, is used and saved.
+- With no key on the stick, Helper uses this power cycle's RAM key or
+  generates one with dropbearkey. Saving requires USB writes to be enabled.
 - A damaged key: it is first written to `sub/ssh_hostkey.bad`, then replaced.
   If that copy cannot be made, the stick is not changed.
 - Any other read result (no stick, tool timeout, file over the tool's 1 MB
   limit): the stick is never written, because its state is unknown.
 
-In every case SSH still starts; the fallback is a RAM-only key until the power
-cycle. One log line gives the key's SHA256 fingerprint (the same form `ssh`
-and `dropbearkey -y` print) and where it came from.
+A RAM-only host key lasts until the next power cycle. SSH still requires a
+usable login key or password. The log gives the SHA256 fingerprint (as `ssh`
+and `dropbearkey -y` print it) and the source of the host key.
 
 **The file is the private key.** Whoever has the stick, or a copy of the file,
 can impersonate the player's SSH server to clients that trust that key. Use
-`hostkey=ram` to keep the 0.3 behavior instead: the stick is not consulted, the
-RAM key is reused across Stop/Start, and each power cycle makes a new identity
+`hostkey=ram` to skip reading and writing the stick's host key. The RAM key
+is reused across Stop/Start, and each power cycle makes a new identity
 the client must verify again. Authentication is not weakened to hide that
 change. To rotate a persisted key, delete `sub/ssh_hostkey` and fully restart
 the player (a Stop/Start within the same power cycle saves the current RAM key

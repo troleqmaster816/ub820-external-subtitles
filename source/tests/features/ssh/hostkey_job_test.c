@@ -81,7 +81,7 @@ static size_t read_bytes(const char *path,unsigned char *data,size_t cap){
 static int holds(const char *path,const unsigned char *data,size_t n){
  unsigned char b[256];return read_bytes(path,b,sizeof b)==n&&!memcmp(b,data,n);
 }
-static void make_key(unsigned char k[HOSTKEY_BYTES],unsigned seed){
+static void make_key(unsigned char k[UB_HOSTKEY_BYTES],unsigned seed){
  static const unsigned char head[19]={0,0,0,11,'s','s','h','-','e','d','2','5','5','1','9',0,0,0,64};
  memcpy(k,head,sizeof head);
  for(unsigned i=0;i<32;i++)k[19+i]=(unsigned char)(seed*37+i*11+1);
@@ -130,7 +130,7 @@ static void fresh_fixture(void){
  auth=AUTH_KEY;hostkey_store=HOSTKEY_STICK;guard=0;autostart=0;port=2222;
 }
 
-static unsigned char k1[HOSTKEY_BYTES],k2[HOSTKEY_BYTES],k3[HOSTKEY_BYTES];
+static unsigned char k1[UB_HOSTKEY_BYTES],k2[UB_HOSTKEY_BYTES],k3[UB_HOSTKEY_BYTES];
 
 /* A2: a valid stick key, with saving not enabled: dropbear starts with it, nothing else submitted. */
 static void test_valid_key(void){
@@ -200,7 +200,7 @@ static struct fx_job *persist_round(const unsigned char *job1_key,size_t job1_n)
  return p;
 }
 static void test_persistence(void){
- unsigned char damaged_a[HOSTKEY_BYTES],damaged_b[40];struct fx_job *p;unsigned calls=keygen_calls();
+ unsigned char damaged_a[UB_HOSTKEY_BYTES],damaged_b[40];struct fx_job *p;unsigned calls=keygen_calls();
  memcpy(damaged_a,k1,sizeof damaged_a);damaged_a[60]^=1;memset(damaged_b,0x5a,sizeof damaged_b);
  /* A2b: job 1 on stick A found none; run 1 reads stick B's valid key: nothing written */
  p=persist_round(0,0);
@@ -367,7 +367,7 @@ static void test_prepare(void){
 }
 
 /* job 1's outputs are used only on the stick they were read from;
- * M7: one record per action at a time, and a STOP settles the START it interrupts while that record is
+ * one record per action at a time, and a STOP settles the START it interrupts while that record is
  * current. */
 static void test_records_and_generation(void){
  struct fx_job *j;uint32_t retry=0,first;

@@ -1,4 +1,4 @@
-/* The subtitle link and the disc memory, end to end (10 E2E): apl_dispsrv's real subtitle link and picker
+/* The subtitle link and the disc memory, end to end: apl_dispsrv's real subtitle link and picker
  * (the menu payload's own sources: features/subtitles/ui/sub_link.c, picker.c; the bdplay.sock client's real code)
  * against bdplay's real controller serving bdplay.sock in another process (dispsrv_bdplay_e2e_bdplay.c: the real loop,
  * the io thread, the test engine, its real engage.sock client; engage faked on a real bus server there, the store's
@@ -9,7 +9,7 @@
  *   E3 a live edit of D with CANCEL: the preview applied, then D back, the edit gone
  *   E3b a line question of the edit pending: a PREVIEW of another playback refused, the question still pending; then a
  *      valid PREVIEW: the LINE's receipt STALE before the PREVIEW's answer, DONE at once
- *   E4 a sync COMMIT, two hops (6f): bdplay's STORE_COMMIT_SUBMEM deferred at engage, dispsrv's receipt waits for the
+ *   E4 a sync COMMIT, two hops: bdplay's STORE_COMMIT_SUBMEM deferred at engage, dispsrv's receipt waits for the
  *      store's (still pending without it), then APPLIED / SAVED with the media_gen, STATUS sync_saved; the same with the
  *      store's NOT_SAVED (a USB error) and SUPERSEDED (replaced before its freeze): not saved, the reason in STATUS
  *   E4d no store answer: the controller's own UNKNOWN (P3, through a seam) read in STATUS; the next edit owned and its
@@ -25,7 +25,7 @@
  *   E6 bdplay restarted with a SELECT deferred and a catalogue page asked (held by a send seam): its ticket LOST, a
  *      new engine incarnation, its own STATUS; the held request stays the client's (a listing waits for it, its answer
  *      not taken), the relist waits for the new engine's folder, then reads it
- *   E9 the room's preview (6g): ROOM_ENGINE to the room, ROOM_PREVIEW's blob read before its answer and handed to
+ *   E9 the room's preview: ROOM_ENGINE to the room, ROOM_PREVIEW's blob read before its answer and handed to
  *      TEXT, ROOM_SHOWN of this session's seq, an older ROOM_STOP ignored, the stop, a gone blob REFUSED, EOF = stop
  * The waits are real time, each bounded (the controller's own deadlines are seconds). */
 #define _GNU_SOURCE
@@ -73,11 +73,13 @@ Widget CTK_text_button_new(const char *text){return 0;}
 Widget CTK_pixmap_new(int kind,const char *path){return 0;} TYPE(CTK_pixmap_get_type) VOID(CTK_pixmap_set,(Widget w,const char *path))
 Widget CTK_vscrollbar_new(void *adjustment){return 0;} void *gtk_adjustment_new(float v,float lo,float hi,float step,float page,float size){return 0;}
 void gtk_adjustment_set_value(void *adjustment,float v){(void)adjustment;(void)v;}
-TYPE(gtk_range_get_type) VOID(gtk_range_set_adjustment,(Widget w,void *adjustment)) VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
+VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
 TYPE(gtk_misc_get_type) VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
 unsigned int g_timeout_add(unsigned int interval,int (*fn)(void *),void *arg){return 1;}
 unsigned int gtk_signal_connect(Widget w,const char *name,void (*fn)(Widget,void *),void *arg){return 1;}
 #pragma GCC diagnostic pop
+#include "tests/platform/ui/vscroll_fake.h"   /* the indicator's range and signal calls (no bar is made here) */
+#include "tests/hosts/dispsrv/dark_fake.h"   /* the dark apply's GTK calls (no option set here) */
 
 int e2e_bdplay_main(int cmd_fd,int ack_fd);
 /* bdplay's half runs engage's fake too (its own server): this child is the engage the bus authenticates */
@@ -119,6 +121,8 @@ static void spin(unsigned ms){uint64_t end=now_ms()+ms;while(now_ms()<end)pump()
 static int link_is_up(void){return sub_link_up();}
 static int playing_a(void){return subs_view.active&&!strcmp(subs_view.current,"/mnt/usb/sub/a.srt");}
 static int listed(void){return !m.pending&&subs_view.count==3;}   /* the parent row, a.srt, b.srt */
+static int audio_end;
+static int audio_listed(void){int r=sub_link_audio_end();if(r)audio_end=r;return audio_end!=0;}
 static int settled(void){return !m.sel_id&&!m.display_sent&&!m.display_queued;}
 static int on_b(void){return settled()&&!strcmp(subs_view.current,"/mnt/usb/sub/b.srt");}
 static int intent_on(void){return settled()&&subs_view.display_intent==1;}
@@ -204,6 +208,15 @@ int main(void){
  m.kind=PAGE_SUBS;m.active=1;m.window=0;m.needs_list=0;
  CHECK(send_request(UB_SUB_Q_LIST,"/mnt/usb/sub")==0&&m.pending);
  CHECK(until(listed,5000)&&!strcmp(subs_view.dir,"/mnt/usb/sub")&&!strcmp(subs_view.items[0].name,"..")&&subs_view.items[2].kind==UB_KIND_FILE&&!strcmp(subs_view.items[2].name,"b.srt"));cases++;
+ /* E13: External Audio's half of the catalogue wire: LIST_FLAT_AUDIO, its pages walked with the audio op against the real
+  * controller (its domain guard), the row of the audio kind with its u64 size; then the subtitle listing its own again */
+ CHECK(!sub_link_audio_list(1,"/mnt/usb")&&sub_link_listing());
+ CHECK(until(audio_listed,5000)&&audio_end==1);
+ {const struct ub_item *rows=0;const struct ub_sub_cat *c=sub_link_audio(&rows);
+  CHECK(c&&c->kind==UB_LIST_AUDIO_FLAT&&c->count==1&&rows&&rows[0].kind==UB_KIND_AUDIO&&rows[0].size==UINT64_C(0x100000005)&&
+        !strcmp(rows[0].path,"/mnt/usb/c.mka"));}
+ CHECK(send_request(UB_SUB_Q_LIST,"/mnt/usb/sub")==0&&m.pending);
+ CHECK(until(listed,5000)&&subs_view.items[2].kind==UB_KIND_FILE&&!strcmp(subs_view.items[2].name,"b.srt"));cases++;
  /* E2: a fast SELECT, RED before its admission (predicted On: Off goes), both answered in the bus's order */
  CHECK(send_request(UB_SUB_SELECT,"/mnt/usb/sub/b.srt")>0);
  toggle_subs();CHECK(m.display_sent&&m.display_sent_op==UB_SUB_OFF);
@@ -228,7 +241,7 @@ int main(void){
   t0=now_ms();while(now_ms()-t0<3000&&(!sub_link_ticket(t,&tk)||tk.state==UB_BUS_M_QUEUED||tk.state==UB_BUS_M_SENT))pump_link();
   CHECK(sub_link_ticket(t,&tk)&&tk.state==UB_BUS_M_REFUSED&&tk.result==UB_SUB_E_PLAYBACK);sub_link_release(t);
   CHECK(sub_link_ticket(line,&lt)&&lt.state==UB_BUS_M_DEFERRED);
-  /* the valid one: the question's receipt STALE comes first (bus 7.4: receipts before the answer), then DONE at once */
+  /* the valid one: the question's receipt STALE comes first (receipts before the answer), then DONE at once */
   e.play_gen=m.epoch;ub_sub_edit_put(b,&e);
   t0=now_ms();CHECK(!sub_link_send(UB_SUB_EDIT_PREVIEW,b,sizeof b,0,5000,&t));
   while(now_ms()-t0<3000&&(!sub_link_ticket(t,&tk)||tk.state==UB_BUS_M_QUEUED||tk.state==UB_BUS_M_SENT))pump_link();
@@ -354,7 +367,7 @@ int main(void){
  /* the page saw the link down (no engine for a moment): it lists again before E6 chooses a file */
  CHECK(send_request(UB_SUB_Q_LIST,"/mnt/usb/sub")==0&&m.pending);CHECK(until(listed,5000)&&!m.needs_list);
  cases++;
- /* E9 the room's preview (6g): ROOM_ENGINE published to the room; a ROOM_PREVIEW's blob read by bdplay before its
+ /* E9 the room's preview: ROOM_ENGINE published to the room; a ROOM_PREVIEW's blob read by bdplay before its
   * answer and handed to TEXT (facts and look); TEXT's picture drawn: ROOM_SHOWN names this session's seq; a ROOM_STOP
   * of an older seq changes nothing, the room's own stop ends it; a preview whose blob is gone REFUSED, nothing
   * applied; then the room's connection ends (EOF): the room ends at bdplay */
@@ -399,7 +412,7 @@ int main(void){
    * revision whose pages are not read (no folder of rev 0) */
   {uint64_t end=now_ms()+8000;while(now_ms()<end&&ask('L')!='y')usleep(2000);}CHECK(ask('L')=='y');
   {uint64_t end=now_ms()+8000;while(now_ms()<end&&!new_engine())pump_link();}CHECK(new_engine());
-  CHECK(sub_link_incarnation()==old_server+1u&&sub_link_ready());   /* C.16: the incarnation moves only at a new engine */
+  CHECK(sub_link_incarnation()==old_server+1u&&sub_link_ready());   /* the incarnation moves only at a new engine */
   /* the link's events only, so the picker does not take the ticket's end before it is seen */
   {uint64_t end=now_ms()+3000;while(now_ms()<end&&sub_link_ticket(sel,&tk)&&tk.state==UB_BUS_M_DEFERRED)pump_link();}
   CHECK(m.sel_id==sel&&sub_link_ticket(sel,&tk)&&tk.state==UB_BUS_M_LOST);

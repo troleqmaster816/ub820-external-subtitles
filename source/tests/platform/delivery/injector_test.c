@@ -197,6 +197,9 @@ static int fake_lib(const char *path,const char *const *names,const uint32_t *va
 }
 static void *map_file(const char *path,uintptr_t at){int fd=open(path,O_RDONLY);void *m=mmap((void *)at,4096,PROT_READ,MAP_PRIVATE,fd,0);close(fd);return m;}
 static int fd_count(void){int n=0;DIR *d=opendir("/proc/self/fd");struct dirent *e;while(d&&(e=readdir(d)))n++;if(d)closedir(d);return n;}
+/* FW1b: the link moves to the other file between the identity and the hash */
+static const char fw1b_link[]="/tmp/ub820-fw1b.link";
+static void fw1b_switch(void){unlink(fw1b_link);if(symlink("/tmp/ub820-fw1b.b",fw1b_link))fprintf(stderr,"symlink failed\n");}
 int main(void){
  shared=mmap(0,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(shared!=MAP_FAILED);
  /* All callers share this precondition; refusing an unprotected BD process
@@ -207,7 +210,7 @@ int main(void){
   CHECK(ub_while_stopped(unprotected,failed_callback,0)==-1&&seizes==before);
   CHECK(child_state(unprotected)!='T');end_child(unprotected);}}
  /* A pre-main child is refused before SEIZE by every caller (the pre-main
-  * invariant), whatever name list or receipt the EVW2 gate would accept. */
+  * invariant), regardless of the process name or any wait receipt. */
  {int refused=unprotected_bd_child("premain_kid"),before=seizes;struct stopped rejected;premain_only_name="premain_kid";
   CHECK(stop_threads(refused,&rejected)==-1&&errno==EPERM&&seizes==before);
   CHECK(ub_while_stopped(refused,failed_callback,0)==-1&&seizes==before);
@@ -373,7 +376,7 @@ int main(void){
 
  /* thread-busy: a thread that exited while being stopped (tid 0) is skipped,
   * not a failed register read that costs an install attempt. */
- {static const unsigned char x[4]={1,2,3,4};struct ub_hook_spec h={0x10000,4,"r","o",x,x,0};struct ub_payload_variant v={"1.82","",&h,1,0,0,0,0,0};
+ {static const unsigned char x[4]={1,2,3,4};struct ub_hook_spec h={0x10000,4,"r","o",x,x,0,0};struct ub_payload_variant v={"1.82","",&h,1,0,0,0,0,0};
   pid=child();CHECK(stop_threads(pid,&s)==0);s.tids[s.n]=0;s.n++;CHECK(prefix_busy(&s,&v)==0);s.n--;
   if(s.mem>=0){close(s.mem);}detach_all(&s);end_child(pid);}
 
@@ -382,7 +385,7 @@ int main(void){
   unsigned char *site=mmap((void *)0x15000000,4096,PROT_READ|PROT_WRITE|PROT_EXEC,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(site==(void *)0x15000000);
   memcpy(site,"\x2d\xe9\xf0\x41",4);
   static const unsigned char stock[4]={0x2d,0xe9,0xf0,0x41},other[4]={0xdf,0xf8,0x00,0xf0};
-  struct ub_hook_spec h={0x15000000,4,"r","o",other,other,0},hu={0x16000000,4,"r","o",stock,stock,0};
+  struct ub_hook_spec h={0x15000000,4,"r","o",other,other,0,0},hu={0x16000000,4,"r","o",stock,stock,0,0};
   struct ub_payload_variant v={"1.82",sha,&h,1,0,0,0,0,0},vu={"1.82",sha,&hu,1,0,0,0,0,0};
   struct ub_payload p={"test",sha,0,0,&v,1,0,0},pu={"test",sha,0,0,&vu,1,0,0};
   pid=child();seizes=0;
@@ -392,5 +395,58 @@ int main(void){
   CHECK(ub_install_payload(pid,&pu)==-1);CHECK(!seizes);
   h.expected=stock;CHECK(ub_hook_sites(pid,&p,sha)==0);
   end_child(pid);munmap(site,4096);}
+
+ /* FW1 the file identity: hashed once per (dev, ino, size): new bytes of the same size in the same
+  * file are the cached hash (romfs never changes); another size is hashed again; a missing,
+  * empty or non-regular path is -1 and caches nothing. */
+ {const char *f="/tmp/ub820-fw1.bin";struct ub_file_sha a,b;char direct[65];FILE *o;
+  o=fopen(f,"w");fputs("first",o);fclose(o);
+  CHECK(!ub_file_identity(f,&a)&&!ub_hash_file(f,direct)&&!strcmp(a.sha,direct)&&a.size==5);
+  o=fopen(f,"r+");fputs("FIRST",o);fclose(o);
+  CHECK(!ub_file_identity(f,&b)&&!strcmp(b.sha,a.sha)&&b.ino==a.ino);
+  o=fopen(f,"w");fputs("second",o);fclose(o);
+  CHECK(!ub_file_identity(f,&b)&&!ub_hash_file(f,direct)&&!strcmp(b.sha,direct)&&strcmp(b.sha,a.sha)&&b.size==6);
+  o=fopen(f,"w");fclose(o);CHECK(ub_file_identity(f,&b)==-1);
+  CHECK(ub_file_identity("/tmp",&b)==-1&&ub_file_identity("/tmp/ub820-fw1.absent",&b)==-1);
+  unlink(f);}
+ /* FW1b the identity and the hash are of one file: a path that names another file between the
+  * two (a /proc/<pid>/exe of a process that execs, a replaced link) still gives the first file's
+  * hash under the first file's identity, and a later lookup of that file gets its own hash. */
+ {const char *a="/tmp/ub820-fw1b.a",*b="/tmp/ub820-fw1b.b";struct ub_file_sha got,again;char ha[65];struct stat sa;FILE *o;
+  o=fopen(a,"w");fputs("file A!",o);fclose(o);o=fopen(b,"w");fputs("file B!",o);fclose(o);
+  unlink(fw1b_link);CHECK(!symlink(a,fw1b_link));CHECK(!ub_hash_file(a,ha)&&!stat(a,&sa));
+  ub_file_identity_test_between=fw1b_switch;
+  CHECK(!ub_file_identity(fw1b_link,&got));
+  ub_file_identity_test_between=0;
+  CHECK(got.ino==(unsigned long long)sa.st_ino&&!strcmp(got.sha,ha));
+  CHECK(!ub_file_identity(a,&again)&&!strcmp(again.sha,ha));
+  unlink(fw1b_link);unlink(a);unlink(b);}
+ /* FW2 the pins: a payload's 1.82 variant and its variant labelled 1.85; a payload without a 1.85
+  * variant whose 1.82 pin has a code-identical 1.85 build (apl_dispsrv), and a part without payload
+  * (apl_bdv's data-only 1.85): from the tables; nothing known: 0. */
+ {static const char d182[]="3ca762ac044acba426c45be240075f2644fc9f645a0fbbb1aabc4c8656dcec1d",d185[]="d5b3a79dcaf3fbc9248131a5758db4edd8cc93139eef5c25c562f37ee823122b";
+  static const char b182[]="0eed5038db1c678b14cf666752c1c02db6c884ec1229329b9867f4342544714d",b185[]="07f150cf640cf63a91a25994197ae26fb91f755e38b8a8313ee9c00a9280899f";
+  struct ub_payload_variant two[2]={{"1.82","aa",0,0,0,0,0,0,0},{"1.85","bb",0,0,0,0,0,0,0}},one={"1.82",d182,0,0,0,0,0,0,0};
+  struct ub_payload p2={"x","aa",0,0,two,2,0,0},p1={"x",d182,0,0,&one,1,0,0};const char *a,*b;
+  ub_firmware_pins(&p2,0,&a,&b);CHECK(a&&b&&!strcmp(a,"aa")&&!strcmp(b,"bb"));
+  ub_firmware_pins(&p1,0,&a,&b);CHECK(a&&b&&!strcmp(a,d182)&&!strcmp(b,d185));
+  ub_firmware_pins(0,b182,&a,&b);CHECK(a&&b&&!strcmp(a,b182)&&!strcmp(b,b185));
+  ub_firmware_pins(0,"cc",&a,&b);CHECK(a&&!strcmp(a,"cc")&&!b);
+  ub_firmware_pins(0,0,&a,&b);CHECK(!a&&!b);}
+ /* FW3 the evidence line: the path (a /proc/<pid>/exe link as its file), 16 hex of the hash seen,
+  * the size, 8 hex of each pin; a pin not known left out; no hash: unreadable; cut to cap. */
+ {const char *f="/tmp/ub820-fw3.bin";char out[256],want[256],self[200],sha[65];FILE *o=fopen(f,"w");ssize_t n;struct stat st;
+  fputs("0123456789",o);fclose(o);
+  ub_firmware_describe(out,sizeof out,f,"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","a07b82bc4a3a5059","62dab1143d4c65f7");
+  CHECK(!strcmp(out,"/tmp/ub820-fw3.bin sha 0123456789abcdef, 10 B; expected 1.82 a07b82bc or 1.85 62dab114"));
+  ub_firmware_describe(out,sizeof out,f,"fedcba9876543210ff",0,"62dab1143d4c65f7");
+  CHECK(!strcmp(out,"/tmp/ub820-fw3.bin sha fedcba9876543210, 10 B; expected 1.85 62dab114"));
+  ub_firmware_describe(out,sizeof out,"/tmp/ub820-fw3.absent",0,0,0);
+  CHECK(!strcmp(out,"/tmp/ub820-fw3.absent unreadable, size unknown; no pinned build"));
+  n=readlink("/proc/self/exe",self,sizeof self-1);CHECK(n>0);self[n>0?n:0]=0;CHECK(!stat(self,&st)&&!ub_hash_file(self,sha));
+  ub_firmware_describe(out,sizeof out,"/proc/self/exe",sha,"11111111",0);
+  snprintf(want,sizeof want,"%s sha %.16s, %lld B; expected 1.82 11111111",self,sha,(long long)st.st_size);CHECK(!strcmp(out,want));
+  ub_firmware_describe(out,12,f,"0123456789abcdef",0,0);CHECK(!strcmp(out,"/tmp/ub820-"));
+  unlink(f);}
  puts(failures?"injector_test FAILED":"injector_test passed");return failures!=0;
 }

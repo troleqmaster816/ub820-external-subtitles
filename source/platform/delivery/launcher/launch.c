@@ -132,15 +132,15 @@ int ub_hook_launch(uintptr_t *desc){
   * Settings): stock's own wait. Up to five plain sleep(1) (SIGCHLD ends one
   * early, as in stock); the fifth ends the attempt with -1 without reading
   * the state again; any other state after the wait starts the child (1 and
-  * 2 are not checked again). Before, this branch went to the original and
-  * the child started without the loader. */
+  * 2 are not checked again). Check the plan even after a wait so the
+  * child gets the loader when requested. */
  for(unsigned budget=5;state==3;state=mgr_state(desc)){
   sleep(1);
   if(!--budget){launch_log("native_events: Player Settings start retry over (state 3 for 5 s), as stock\n");return -1;}
  }
  /* The plan decides after the wait (it may have been published meanwhile).
   * Without it the start is stock's: the same fork and execv environment.
-  * Our own probing leaves errno as the wait left it. */
+  * The plan lookup leaves errno as the wait left it. */
  waited_errno=errno;
  if(!ub_bd_launch_read(&c)&&(c.programs&kind)){
   env=launch_environment();

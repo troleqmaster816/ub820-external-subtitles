@@ -1,7 +1,7 @@
 """The bus build id on a tree of its own: build.py's --helper guard stops when anything
 under platform/bus/, a body header registered in platform/bus/ops.h or an effective flag changed,
 and lets an engage-only change through; the id is the build digest's low 32 bits (never 0); the
-stamp masking of parity.py's --expect build_id treats two images differing only by the stamp as
+stamp masking in build.py treats two images differing only by their build stamp as
 equal. Run by tests/run_tests.py (job bus_build_id_test)."""
 import re
 import shutil
@@ -64,26 +64,26 @@ with tempfile.TemporaryDirectory() as t:
     check(changed('platform/supervisor/core.c', 'engage-only'), 'an engage-only change keeps --helper working')
     check(not changed('platform/bus/wire.h', 'bus'), 'a change under platform/bus/ stops --helper')
     check(not changed('features/x/body.h', 'body'), 'a change of a registered body header stops --helper')
-    check(not guard_ok(['UB820_EXPERIMENTS=pgs_b1', *flags[1:]], root), 'another experiment set stops --helper')
+    check(not guard_ok(['UB820_EXPERIMENTS=demo', *flags[1:]], root), 'another experiment set stops --helper')
     check(not guard_ok(flags[:1], root), 'a payload define removed stops --helper')
     (root / 'generated/bus_build_id.h').unlink()
     check(not guard_ok(flags, root), 'no committed id stops --helper')
 
-# the experiments' effective defines are flags of their own (experiment ctl_mutations compiles with
-# UB_CTL_MUTATIONS): another define for the same experiment name changes the flags, a public build adds none
+# The compiler defines of enabled diagnostics contribute to the flags even if the
+# registered names stay the same. A public build adds no such defines.
 saved = (B.EXPERIMENTS_ON, B.EXPERIMENT_FLAGS)
 try:
     B.EXPERIMENTS_ON, B.EXPERIMENT_FLAGS = [], []   # public whatever UB820_EXPERIMENTS the runner inherited
     public = B.bus_flags()
-    B.EXPERIMENTS_ON, B.EXPERIMENT_FLAGS = ['ctl_mutations'], ['-DUB_CTL_MUTATIONS']
+    B.EXPERIMENTS_ON, B.EXPERIMENT_FLAGS = ['demo'], ['-DUB_DEMO_SWITCH']
     private = B.bus_flags()
     B.EXPERIMENT_FLAGS = ['-DUB_SOMETHING_ELSE']
     remapped = B.bus_flags()
 finally:
     B.EXPERIMENTS_ON, B.EXPERIMENT_FLAGS = saved
 check(not [f for f in public if f.startswith('experiment ')] and 'UB820_EXPERIMENTS=' in public, f'a public build: no experiment flag: {public}')
-check('experiment -DUB_CTL_MUTATIONS' in private and private != remapped, 'the effective define of an experiment is a digest flag')
-check(B.EXPERIMENT_DEFINES.get('ctl_mutations') == 'UB_CTL_MUTATIONS', 'ctl_mutations compiles with UB_CTL_MUTATIONS')
+check('experiment -DUB_DEMO_SWITCH' in private and private != remapped, 'the effective define of an experiment is a digest flag')
+check(all(B.EXPERIMENT_FLAGS == ['-D' + B._REGISTRY[e]['define'] for e in B.EXPERIMENTS_ON] for _ in [0]), 'an experiment compiles with its registry define')
 check(B.bus_id_from('0' * 64) == 1 and B.bus_id_from('f' * 56 + '0000abcd') == 0xabcd, 'the id: low 32 bits, 1 for 0')
 bus = {'build_id': '0x1a2b3c4d', 'inputs_sha256': 'a' * 64, 'guard_sha256': 'b' * 64}
 other = {'build_id': '0x55667788', 'inputs_sha256': 'c' * 64, 'guard_sha256': 'd' * 64}

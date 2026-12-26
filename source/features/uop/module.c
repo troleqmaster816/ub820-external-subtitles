@@ -49,18 +49,13 @@ static struct {
  int known[2];   /* the last plan build of apl_bdv [0] / apl_meda_dvdv [1] found a variant */
 } uop={UB_SYS_OFF,0,{0,0}};
 
-/* choice[i] = the "unlock" replacement of every site of v; -1 when a site lacks it */
-static int unlock_choices(const struct ub_patch_variant *v,unsigned char *choice){
- if(!v->site_count||v->site_count>UB_PLAN_MAX_SITES)return -1;
- for(unsigned i=0;i<v->site_count;i++){int c=ub_patch_choice(&v->sites[i],"unlock");if(c<0)return -1;choice[i]=(unsigned char)c;}
- return 0;
-}
-/* apl_bdv's launch plan: the five readers at zero while the row is On */
+/* apl_bdv's launch plan: the five readers at zero while the row is On (every site's "unlock"
+ * replacement; a site without it: no unit) */
 static int bd_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
  const struct ub_patch_variant *v=ub_patch_variant(&ub_patches_uop_bd,sha);unsigned char choice[UB_PLAN_MAX_SITES];
  (void)p;
  uop.known[0]=v!=0;
- if(uop.unlock==UB_SYS_ON&&v&&!unlock_choices(v,choice))ub_plan_add_patch(b,"uop_bd",v,choice);
+ if(uop.unlock==UB_SYS_ON&&!ub_plan_patch_choices(v,"unlock",choice))ub_plan_add_patch(b,"uop_bd",v,choice);
  return 1;
 }
 /* apl_meda_dvdv's: the same in libnavi_api.so, named by its identity and hash */
@@ -68,7 +63,7 @@ static int dvd_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha)
  const struct ub_patch_variant *v=ub_patch_variant(&ub_patches_uop_dvd,sha);unsigned char choice[UB_PLAN_MAX_SITES];int m;
  (void)p;
  uop.known[1]=v!=0;
- if(uop.unlock!=UB_SYS_ON||!v||unlock_choices(v,choice))return 1;
+ if(uop.unlock!=UB_SYS_ON||ub_plan_patch_choices(v,"unlock",choice))return 1;
  if((m=ub_premain_library(b,v))<0)return 1;
  ub_plan_add_patch_in(b,"uop_dvd",v,choice,m);
  return 1;

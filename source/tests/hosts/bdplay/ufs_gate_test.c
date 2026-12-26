@@ -1,4 +1,4 @@
-/* The libufs gate of apl_meda_bdplay (hosts/bdplay/ufs_gate.h), host and qemu only, over a fake libufs:
+/* The libufs gate of apl_meda_bdplay (features/subtitles/host/ufs_gate.h), host and qemu only, over a fake libufs:
  *   G1  closed: every acquiring call refused without reaching libufs; closes always reach it
  *   G2  quiesce returns 0 only after the call in flight returned
  *   G3  quiesce waits for the open file and folder handles to be closed, and reports the counts
@@ -20,7 +20,7 @@
 #include <string.h>
 #include <poll.h>
 #include <time.h>
-#include "hosts/bdplay/ufs_gate.c"
+#include "features/subtitles/host/ufs_gate.c"
 
 #define CHECK(c) do { if (!(c)) { printf("ufs_gate_test FAILED: %s:%d: %s (case %s)\n", __FILE__, __LINE__, #c, current); exit(1); } } while (0)
 static const char *current = "";
@@ -52,6 +52,7 @@ int UFS_OpenDir(const char *p, uint32_t *h) { (void)p; n_opendir++; *h = 90 + n_
 int UFS_ReadDir(uint32_t h, void *e, void **r) { (void)h; n_readdir++; *r = e; return 0; }
 int UFS_CloseDir(uint32_t h) { n_closedir++; last_closed_dir = h; return close_rc; }
 int UFS_GetMediaInfo(const char *p, void *o) { (void)p; (void)o; n_media++; return 0; }
+int UFS_Stat(const char *p, void *o) { (void)p; (void)o; return -1; }   /* the audio listing's sizes: not asked here */
 
 /* ---- the caller's clock and the wait's sleep ---- */
 static uint32_t clk;

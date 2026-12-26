@@ -477,6 +477,15 @@ static unsigned verify(void){
   if(st->status)continue;
   if(u->kind==UB_UNIT_PAYLOAD){
    const struct ub_plan_hook *h=ub_plan_hooks(&plan,u);
+   const struct ub_plan_binding *bind=ub_plan_bindings(&plan,u);
+   for(uint32_t i=0;i<u->binding_count;i++){
+    struct elf e;Elf32_Sym *sym;uint32_t val;
+    if(view(&e,plan.raw+u->elf_offset,u->elf_size)||
+       !(sym=findsym_n(&e,plan.raw+bind[i].name_offset,bind[i].name_length))){bad++;continue;}
+    memcpy(&val,(const void *)(uintptr_t)(st->image+sym->st_value),4);
+    if(val!=bind[i].value)bad++;
+    if(bind[i].name_length==13&&!memcmp(plan.raw+bind[i].name_offset,"ub_dark_menus",13))say(" dark=%u",val);
+   }
    for(uint32_t i=0;i<u->site_count;i++){
     uint32_t at=modules[h[i].module].bias+h[i].target,to,lit,tramp=st->image+st->span+64*i;const unsigned char *b=(const unsigned char *)(uintptr_t)at;
     if(!decode_bw(at,b,&to)){if(memcmp((const void *)(uintptr_t)to,"\xdf\xf8\x00\xf0",4)){say(" bad=%s#%u:slot",st->name,i);bad++;continue;}memcpy(&lit,(const void *)(uintptr_t)(to+4),4);}

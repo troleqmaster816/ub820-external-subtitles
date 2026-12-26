@@ -1,7 +1,7 @@
-/* The real controller with the test engine (fake_engine.h): GREEN's live edit as the SUBTITLE EDIT_* ops reach it (step
- * 6e2: owned by its bus session) and its save on engage: one STYLE_GREEN_COMMIT
+/* The real controller with the test engine (fake_engine.h): GREEN's live edit as the SUBTITLE EDIT_* ops reach it (owned
+ * by its bus session) and its save on engage: one STYLE_GREEN_COMMIT
  * with the percent and TEXT's scope, its receipt engage's (two hops; the controller's producer seam ub_test_prod records
- * it and the test answers as engage would); the level this process starts with from the start-up hint (4.2 bit3). */
+ * it and the test answers as engage would); the level this process starts with from the start-up hint (bit 3). */
 #define _GNU_SOURCE
 int brightness_test_usleep(unsigned);
 #define usleep brightness_test_usleep
@@ -91,8 +91,8 @@ int main(void){
  assert(!br_send(UB_SUB_EDIT_PREVIEW,edit,31,&out)&&fe.level==79);
  assert(!br_send(UB_SUB_EDIT_CANCEL,edit,0,&out)&&fe.level==80&&bds.text_level==80);cases++;
  assert(!br_send(UB_SUB_EDIT_BEGIN,0,0,&out));edit=out.brightness_edit;
- assert(br_send(UB_SUB_EDIT_COMMIT,edit,31,&out)==UB_SUB_E_LAG);assert(bd.brightness.phase==UB_SUB_PHASE_PREVIEW);cases++;   /* C.16: LAG, kept */
- /* C.16: brightness not available while the playback is live: NO_ENGINE, the PREVIEW kept (never STALE, which ends it) */
+ assert(br_send(UB_SUB_EDIT_COMMIT,edit,31,&out)==UB_SUB_E_LAG);assert(bd.brightness.phase==UB_SUB_PHASE_PREVIEW);cases++;   /* LAG keeps the preview */
+ /* brightness not available while the playback is live: NO_ENGINE, the PREVIEW kept (never STALE, which ends it) */
  assert(!br_send(UB_SUB_EDIT_PREVIEW,edit,31,&out));ub_test_ctl_lock();bd.brightness.fault=1;ub_test_ctl_unlock();
  assert(br_send(UB_SUB_EDIT_COMMIT,edit,31,&out)==UB_NO_ENGINE&&bd.brightness.phase==UB_SUB_PHASE_PREVIEW&&!green_sent(&g,&tk));
  ub_test_ctl_lock();bd.brightness.fault=0;ub_test_ctl_unlock();cases++;
@@ -147,7 +147,7 @@ int main(void){
  assert(!br_send(UB_SUB_EDIT_BEGIN,0,0,&out));edit=out.brightness_edit;epoch=out.epoch;
  struct ub_sub_req stale=br_request(UB_SUB_EDIT_COMMIT,edit,20,3);
  assert(!br_send(UB_SUB_EDIT_PREVIEW,edit,20,&out));assert(!ub_hook_close());assert(!ub_hook_open("/mnt/usb/sub/third.srt"));
- assert(!bd.brightness.phase&&bds.text_level==153&&fe.level==153);assert(ub_test_process(&stale,&out)==UB_SUB_E_PLAYBACK);cases++;   /* R9: another playback's */
+ assert(!bd.brightness.phase&&bds.text_level==153&&fe.level==153);assert(ub_test_process(&stale,&out)==UB_SUB_E_PLAYBACK);cases++;   /* request for another playback */
  /* The edit's owner is its bus session: another session's end leaves it; its own
   * connection lost (DETACHED) restores it once; a later GONE of the same session changes nothing more. */
  struct ub_sub_req r=br_request(UB_SUB_EDIT_BEGIN,0,0,7);

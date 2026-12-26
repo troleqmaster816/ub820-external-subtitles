@@ -3,9 +3,9 @@
 
 - look<i>_N / look<i>_X: each look's thumbnail (normal; dimmed while the engine that draws
   styles is not running), "See you." drawn by libubsubtext itself (tools/ui/room_thumbs.c,
-  host build, FreeType 2.13.3 with the player's ROM fonts) on a dusk plate, the same crop
-  as the approved mockups (ui-opus v2): 400x300 of the 1080-line screen around the
-  subtitle, shown at 200x150 (100x75 logical);
+  host build, FreeType 2.13.3 with the player's ROM fonts) on a dusk background.
+  Crop a 400x300 area of the 1080-line screen around the subtitle
+  for display at 200x150 (100x75 logical);
 - yours_D: the Your style tile before there is one (a plus);
 - sw_<i> (value boxes) and pal_<i> (the colour list): the palette of room.c.
 Focus is not an image: the room puts the native focus yellow behind a tile or swatch.
@@ -54,8 +54,8 @@ def render(fonts, out):
 
 
 def plate():
-    """A dusk landscape: sky from amber to deep brown, two dune lines (like the film plate
-    of the mockups, drawn here so the repository holds no photograph)."""
+    """Draw the dusk background with an amber to deep brown sky and two dune lines.
+    The thumbnail generator needs no external photograph."""
     im = Image.new("RGB", (W, H))
     d = ImageDraw.Draw(im)
     for y in range(H):

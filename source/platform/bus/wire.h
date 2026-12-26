@@ -1,4 +1,4 @@
-/* The bus wire format, version 1.0 (frozen with this contract).
+/* The bus wire format, version 1.1.
  *
  * Every frame is one AF_UNIX SOCK_SEQPACKET record: a 24-byte header and a
  * body of exactly body_len bytes. All integers are little-endian and are read
@@ -18,7 +18,7 @@
 /* ---- frame --------------------------------------------------------------- */
 #define UB_BUS_MAGIC          0x53554255u  /* bytes on the wire: 55 42 55 53 "UBUS" */
 #define UB_BUS_MAJOR          1u
-#define UB_BUS_MINOR          0u
+#define UB_BUS_MINOR          1u
 #define UB_BUS_FRAME_MAX      4096u
 #define UB_BUS_HDR_BYTES      24u
 #define UB_BUS_BODY_MAX       (UB_BUS_FRAME_MAX - UB_BUS_HDR_BYTES)   /* 4072 */
@@ -36,6 +36,7 @@ enum ub_bus_kind {
  UB_BUS_K_QUERY         = 5,  /* client -> server, seq = query id (own space) */
  UB_BUS_K_QUERY_ANSWER  = 6,  /* server -> client, seq echoed */
  UB_BUS_K_EVENT         = 7,  /* server -> client, op = topic, aux = revision */
+ UB_BUS_K_LANE_HELLO    = 9,
  UB_BUS_K_REPORT        = 8   /* one-shot client -> server, no answer, no session */
 };
 /* Disposition, in answers only (0 in every other kind). */
@@ -84,14 +85,17 @@ _Static_assert(offsetof(struct ub_bus_hdr, seq) == 12 && offsetof(struct ub_bus_
 _Static_assert(offsetof(struct ub_bus_hdr, aux) == 20, "bus header");
 
 /* ---- op and topic numbers -------------------------------------------------
- * u16, high byte = family of the owning contract. Values inside a family are
- * assigned when that contract freezes; this header reserves the ranges only. */
+ * u16, high byte = family of the owning contract. See ops.h and the body headers
+ * it lists for the operation and topic numbers within each family. */
 #define UB_BUS_OPS_CORE      0x0000u  /* the bus itself */
 #define UB_BUS_OPS_SYSTEM    0x0100u  /* engage: settings, region, remote, power, cpu, log, ssh */
 #define UB_BUS_OPS_STORE     0x0200u  /* engage: durable commits and store queries */
 #define UB_BUS_OPS_STYLE     0x0300u  /* engage: style look, Your style, Classic pair, fonts */
 #define UB_BUS_OPS_SUBTITLE  0x0400u  /* bdplay controller: picker, display, live edit, encoding, preview */
-/* 0x05xx (external audio) and 0x06xx (the apl_bdv subtitle plane) are reserved and refused in v1. */
+#define UB_BUS_OPS_AUDIO     0x0500u  /* engage, minor 1. 0x06xx stays reserved. */
+/* Use the minimum wire version of each record. HELLO negotiates the
+ * maximum in its body and remains readable by a minor-zero peer. */
+static inline uint8_t ub_bus_min_minor(uint16_t op) { return (op & 0xff00u) == UB_BUS_OPS_AUDIO; }
 #define UB_BUS_OP_RECEIPT_GET 0x0001u /* QUERY  body: u32 seq; answer DONE: receipt | E_PENDING(aux) | E_UNKNOWN */
 #define UB_BUS_OP_DUMP        0x0002u /* QUERY  paged JSON text of this server (engage ctl dump) */
 #define UB_BUS_OP_TRACE       0x0003u /* QUERY  paged ub_bus_trace records (engage ctl trace) */
@@ -189,6 +193,8 @@ static inline void ub_bus_hdr_get(const uint8_t in[UB_BUS_HDR_BYTES], struct ub_
 static inline int ub_bus_frame_check(const struct ub_bus_hdr *h, size_t bytes) {
  if (bytes < UB_BUS_HDR_BYTES || bytes > UB_BUS_FRAME_MAX || h->magic != UB_BUS_MAGIC) return UB_BUS_E_PROTO;
  if (h->major != UB_BUS_MAJOR) return UB_BUS_E_VERSION;
+ if (h->kind==UB_BUS_K_LANE_HELLO)
+  return h->minor!=1 || h->disp || h->op || h->seq || h->result || h->aux || bytes!=48 || h->body_len!=24 ? UB_BUS_E_PROTO : 0;
  if (h->kind < UB_BUS_K_HELLO || h->kind > UB_BUS_K_REPORT) return UB_BUS_E_PROTO;
  if ((size_t)h->body_len != bytes - UB_BUS_HDR_BYTES) return UB_BUS_E_PROTO;
  switch (h->kind) {

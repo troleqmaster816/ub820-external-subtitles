@@ -13,7 +13,7 @@
  * evidence that bdplay holds no edit of ours under this id (or holds a COMMIT that ends by itself), or on the stated
  * CANCEL exception (live_edit.h). An end while closing reduces as usual; if ownership did not end, the CANCEL goes.
  *
- * bdplay's answers this relies on (hosts/bdplay/controller.c, the edit ops; same build at both ends):
+ * bdplay's answers this relies on (features/subtitles/host/controller.c, the edit ops; same build at both ends):
  *   any op REFUSED(UB_SUB_E_PLAYBACK) or REFUSED(UB_STALE): the edit is not ours any more (another playback, another
  *     edit, a new source); a PREVIEW of ours that the life's end left is reverted by the controller's next settle
  *   BEGIN DONE carries the admitted value (4 bytes: D, or the base level's percent); BUSY past the give-up is
@@ -53,7 +53,7 @@ static struct {
  } r;
  struct { uint32_t id; int end; int32_t value, result, detail; } last[UB_LIVE_END];   /* per param: the edit that ended last */
  uint32_t sync_id;   /* the Synchronization window's edit (ub_sync_link_core); 0 none */
- int pumping;        /* live_edit_pump runs: a pump that would run inside it (nothing does today) is skipped */
+ int pumping;        /* live_edit_pump runs: skip nested calls */
 } le;
 
 static const char *le_param(uint32_t p) {
@@ -234,9 +234,9 @@ static void le_next(void) {
  if (!le.r.conf) { (void)le_send(UB_SUB_EDIT_PREVIEW, le.r.value); return; }
  le.r.want_commit = 0; if (le_send(UB_SUB_EDIT_COMMIT, le.r.value)) le.r.want_commit = 1;
 }
-/* Never nested: sub_link_send drains the bus's events and syncs the GTK loop adapter on this stack; should either ever
- * run owner code (the adapter's deferred tick runs only outside a running adapter, so it does not today), that pump
- * returns at once and the outer one finishes its step; the next tick goes on. */
+/* Never nested: sub_link_send drains the bus's events and syncs the GTK loop adapter on this stack; a nested
+ * pump must return at once so the outer call can finish its update. The adapter runs deferred ticks only
+ * outside a running adapter. The next tick resumes the work. */
 void live_edit_pump(void) {
  if (le.pumping) return;
  le.pumping = 1;

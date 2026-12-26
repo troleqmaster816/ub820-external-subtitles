@@ -1,7 +1,7 @@
-/* The bus wire format (wire.h, frame.h): tests W1-W7, W9, W11 and CL1 of the bus test plan,
+/* The bus wire format (wire.h, frame.h): golden frames, body formats and clock records
  * on the host (ASan, UBSan, alignment) and static for ARM under qemu-arm (job bus_wire_arm),
- * from the same golden bytes. W8 (the key event record) is in bus_keys_test.c, where the
- * record is sent; W10 is bus_payload_arm. */
+ * from the same golden bytes. See bus_keys_test.c for key event delivery and
+ * bus_payload_arm for the payload build. */
 #include "tests/platform/bus/bus_test.h"
 #include "platform/bus/frame.h"
 #include "platform/bus/blob.h"

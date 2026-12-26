@@ -190,14 +190,14 @@ static int srt_kind(const uint8_t *s, struct line l, int cut, int64_t *t0, int64
  *   CUE0   a cue is open with no text yet; EMPTY: the same after a blank line;
  *   CUE    a cue is open with text;
  *   GAP    after the blank line that ended a cue: text here is in no cue, one block (ORPH while it
- *          lasts) counted once when it ends (R-ORPH-T): in skipped when any of its lines is shaped
+ *          lasts) counted once when it ends: in skipped when any of its lines is shaped
  *          like timing (a cue that lost its timing line), else in orphan (a note, a "1." number, a
  *          part marker: nothing of a cue lost); a number not followed by a timing line is dropped.
  * Every uncut timing-shaped text line counts in bad_timing, wherever it is. No state or kind
  * depends on the pass, so the dry and the fill pass classify every line alike. */
 enum { SRT_PRE, SRT_HDR, SRT_CUE0, SRT_EMPTY, SRT_CUE, SRT_GAP, SRT_ORPH };
-/* R-ORPH-T: a block in no cue ends (a blank, a timing line, a cue number, the end of the file): once, in skipped
- * when a line of it was shaped like timing, else in orphan */
+/* Count a block outside a cue once, at a blank, timing line, cue number or EOF.
+ * Use skipped if any line looked like timing, otherwise orphan. */
 static void orph_end(struct ub_st_subs *out, int shaped) {
  if (shaped) out->report.skipped++; else out->report.orphan++;
 }

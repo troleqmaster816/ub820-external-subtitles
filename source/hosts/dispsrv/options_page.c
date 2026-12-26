@@ -1,9 +1,9 @@
 /* The Helper pages of apl_dispsrv's OPTIONS (1.82, with Helper's modules) and their window.
- * Two categories are added to the OPTIONS root: "External Subtitles" (the .srt picker, while
+ * These categories are added to the OPTIONS root: "External Subtitles" (the subtitle picker, while
  * that module is enabled; features/subtitles/ui/picker.c) and "UB820 Helper" (helper_page.c).
  * Both share one child window; m.kind says which page it shows. The same window is the
- * overlay of either page (a modal of the slot, ov_picker and ov_helper). Everything else is
- * reached through files in /tmp.
+ * overlay of either page (a modal of the slot, ov_picker and ov_helper). The pages use
+ * the process's bus links for requests and status.
  *
  * Like the stock categories, the page is shown as soon as the focus is on its
  * tile (m.preview: no row highlighted, keys still go to the root column); OK
@@ -13,8 +13,8 @@
  * Helper page in OPTIONS has the focus, the overlay manager (overlay_mgr.c)
  * publishes PAGE in the key lease and apl_mgr's key filter sends RED/GREEN/YELLOW/
  * BLUE over keys.sock; the manager hands them to page_key(). Picker: RED subtitles on/off, GREEN brightness, YELLOW
- * view, BLUE folder order; the same in the overlay. Everything can also be
- * reached with the D-pad, OK and Return alone. */
+ * view, BLUE folder order. The overlay uses the same shortcuts while
+ * it holds the key lease. */
 #include <stddef.h>
 #include <stdint.h>
 #include "hosts/dispsrv/dispsrv_internal.h"
@@ -54,16 +54,17 @@ void close_list(void){
 }
 static void drop_window(void){
  Widget w=m.window;
- m.window=0;m.active=0;m.log_view=0;m.drop_kind=DROP_NONE;m.hidden=0;
+ m.window=0;m.active=0;m.log_view=0;m.sftp_view=0;m.drop_kind=DROP_NONE;m.hidden=0;
  if(w){unregister_window(w);gtk_widget_destroy(w);}
  m.fixed=m.title=m.info=m.footer=m.crumb=m.counter=m.scroll=m.check=m.check_label=0;m.check_png=0;m.header=0;memset(m.tabframe,0,sizeof m.tabframe);
  memset(m.rows,0,sizeof m.rows);memset(m.keypix,0,sizeof m.keypix);memset(m.keytext,0,sizeof m.keytext);
  memset(m.tab,0,sizeof m.tab);memset(m.vbox,0,sizeof m.vbox);memset(m.vlabel,0,sizeof m.vlabel);
- memset(m.dirrows,0,sizeof m.dirrows);m.uparrow=0;
+ memset(m.dirrows,0,sizeof m.dirrows);m.uparrow=0;memset(m.sftp_name,0,sizeof m.sftp_name);m.sftp_note=0;
 }
 /* The page's widgets go: the overlay's closed(), a build that failed, an OPTIONS page closing.
  * It never asks the slot anything. */
 void drop_page_widgets(void){
+ if(m.kind==PAGE_AUDIO)audio_ui_drop();
  m.overlay=0;m.ov_gen=0;
  brightness_abort();   /* GREEN's edit, its window open or not: ended at the live-edit owner (it cancels it unless over) */
  close_list();
@@ -86,6 +87,7 @@ void scroll_rows(unsigned int total){
 }
 void render(void){
  if(!m.active||!m.window)return;
+ if(m.kind==PAGE_AUDIO){audio_ui_render();return;}
  /* A backend loss/unknown result removes the choice that owns this popup.
   * Close it before rendering the newly compacted rows or their values. */
  if(m.drop_kind==DROP_POWER&&!(hl.model.have_sys&&(hl.model.sys.hdr.flags&UB_SYS_F_POWER_READY))){
@@ -103,6 +105,7 @@ void render(void){
  }
  if(m.hidden){m.hidden=0;gtk_widget_show(m.window);}
  if(m.log_view){render_log();return;}
+ if(m.sftp_view&&m.kind==PAGE_HELPER){render_sftp();return;}
  if(m.kind==PAGE_SUBS){close_list();render_subs();return;}
  render_helper();
 }
@@ -119,6 +122,7 @@ static void owner_destroyed(Widget w,void *unused){
  if(w!=m.owner)return;
  if(!ub_ov_busy(&ovm)&&!m.overlay)close_options_page(0);
  m.owner=0;memset(m.tiled,0,sizeof m.tiled);m.count=0;
+ m.sound_on=m.sound_park=0;   /* stock's own answers again: its open check (0x1858c8) asks the categories' states */
  if(!m.overlay)mb_detach();   /* only the departing OPTIONS page's request; an overlay's stays its own */
 }
 static Widget row_button(const char *name,int x,int y,int width){
@@ -135,15 +139,22 @@ static int create_child(void){
  gtk_widget_set_name(m.fixed,"ub820_extsub_fixed_CmnP_18");gtk_widget_set_usize(m.fixed,PAGE_W,PAGE_H);
  CTK_fixed_set_shape(cast(m.fixed,CTK_fixed_get_type()),0);CTK_fixed_set_alpha(cast(m.fixed,CTK_fixed_get_type()),255);
  gtk_container_add(cast(m.window,gtk_container_get_type()),m.fixed);gtk_widget_show(m.fixed);
- m.title=label(m.fixed,"ub820_extsub_title_SLBL_A_20",ROW_X,6,m.kind==PAGE_SUBS?TITLE_W:600,30);
+ m.title=label(m.fixed,"ub820_extsub_title_SLBL_A_20",ROW_X,6,m.kind!=PAGE_HELPER?TITLE_W:600,30);
  if(!m.title)goto bad;
- if((m.kind==PAGE_SUBS?create_subs_widgets(y0):create_helper_widgets(y0))!=0)goto bad;
+ if(m.kind==PAGE_AUDIO){if(audio_ui_create())goto bad;}
+ else
+ if((m.kind==PAGE_SUBS?create_subs_widgets():create_helper_widgets(y0))!=0)goto bad;
+ /* every kind's list and the log view scroll in this one bar, level with the list's first row: the Helper
+  * rows' from HELPER_ROW_Y, the picker's and the External Audio files' from SUBS_ROW_Y (ea_render_files places
+  * its rows there); a bar CTK could not make leaves the page without the indicator (ui_vscroll_set does
+  * nothing for 0) */
+ m.scroll=ui_vscroll_new(m.fixed,"ub820_page_scroll_ScrA_18",PAGE_SCROLL_X,m.kind==PAGE_HELPER?HELPER_ROW_Y:SUBS_ROW_Y,PAGE_SCROLL_W,PAGE_SCROLL_H);
  for(i=0;i<VIEW_ROWS;i++){
   snprintf(name,sizeof name,"ub820_extsub_row_%u_SBTN_A_18",i);
   if(!(m.rows[i]=row_button(name,ROW_X,y0+(int)i*ROW_STRIDE,ROW_W)))goto bad;
   gtk_widget_show(m.rows[i]);
  }
- if(m.kind==PAGE_SUBS)for(i=0;i<VIEW_ROWS;i++){
+ if(m.kind!=PAGE_HELPER)for(i=0;i<VIEW_ROWS;i++){
   /* folder rows: same place as the row, shown instead of it */
   int y=y0+(int)i*ROW_STRIDE;Widget w=CTK_text_button_new("");if(!w)goto bad;
   snprintf(name,sizeof name,"ub820_extsub_dir_%u_" FOLDER_ROW_STYLE,i);gtk_widget_set_name(w,name);
@@ -176,7 +187,8 @@ void open_child(unsigned int kind){
 /* ---- OPTIONS root ----------------------------------------------------------- */
 /* The tile images, written to /tmp once per process; a failed write is tried
  * again on later builds, TILE_TRIES times in all (the stock icon stays). */
-static const struct { const char *name; const unsigned char *png; size_t size; } tile_files[4]={
+static const struct { const char *name; const unsigned char *png; size_t size; } tile_files[]={
+ {"audio",ub_tile_audio_png,sizeof ub_tile_audio_png},{"audio_focus",ub_tile_audio_focus_png,sizeof ub_tile_audio_focus_png},
  {"subs",ub_tile_subs_png,sizeof ub_tile_subs_png},{"subs_focus",ub_tile_subs_focus_png,sizeof ub_tile_subs_focus_png},
  {"helper",ub_tile_helper_png,sizeof ub_tile_helper_png},{"helper_focus",ub_tile_helper_focus_png,sizeof ub_tile_helper_focus_png}};
 static unsigned int tile_tries; /* renewed when a new OPTIONS root is built */
@@ -184,7 +196,7 @@ static int tile_ready(void){
  static int ready;unsigned int i,hd;char path[64];unsigned int *tries=&tile_tries;
  if(ready||*tries>=TILE_TRIES)return ready;
  ++*tries;
- for(i=0;i<4;i++)for(hd=0;hd<2;hd++){
+ for(i=0;i<sizeof tile_files/sizeof *tile_files;i++)for(hd=0;hd<2;hd++){
   int fd,ok;
   snprintf(path,sizeof path,"%s%s%s.png",TILE_DIR,tile_files[i].name,hd?"_HD":"");
   fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd<0)return 0;
@@ -205,7 +217,7 @@ void present_root(void){
    * normal (0) and selected (2) images become ours, as the stock builder
    * sets N and F images (0x187d48). */
   if(!m.tiled[i]&&tile_ready()){
-   char path[64];const char *kind=m.kinds[i]==PAGE_HELPER?"helper":"subs";Widget b=cast(w,CTK_imagebutton_get_type());
+   char path[64];const char *kind=m.kinds[i]==PAGE_HELPER?"helper":m.kinds[i]==PAGE_AUDIO?"audio":"subs";Widget b=cast(w,CTK_imagebutton_get_type());
    snprintf(path,sizeof path,"%s%s.png",TILE_DIR,kind);CTK_imagebutton_set_bgpixmap(b,0,path);
    snprintf(path,sizeof path,"%s%s_focus.png",TILE_DIR,kind);CTK_imagebutton_set_bgpixmap(b,2,path);
    m.tiled[i]=1;
@@ -223,7 +235,7 @@ static void drop_tiles(unsigned int total){
  }
  memset(m.tiled,0,sizeof m.tiled);
 }
-unsigned int ub_hook_root_builder(int update){
+static unsigned int root_build(int update){
  unsigned int ret,n,k,i,want,was=MAX_CUSTOM;void *ctx;Widget owner;struct descriptor *rows;int subs;
  if(ub_get_ctx){
   ctx=ub_get_ctx(0x27);
@@ -233,6 +245,16 @@ unsigned int ub_hook_root_builder(int update){
   }
  }
  ret=ub_original_root_builder?ub_original_root_builder(update):0;
+ /* Stock 1.82/1.85 0x187d48 sets state 4 by direct path on all four descriptors.
+  * These are stock pictures even while Helper's modal owner is busy. */
+ if(update==1&&ub_lookup&&ub_get_ctx&&(ctx=ub_get_ctx(0x27))&&(owner=root_window(ctx))){
+  rows=(struct descriptor *)((char *)ctx+ROW_OFF);
+  for(k=0;k<4;k++){
+   const char *path=dark_tile(rows[k].id);
+   Widget w=path?ub_lookup(owner,root_names[k]):0;
+   if(w)CTK_imagebutton_set_bgpixmap(cast(w,CTK_imagebutton_get_type()),4,path);
+  }
+ }
  if(!ub_get_ctx||ub_ov_busy(&ovm))return ret;   /* while the manager is busy: stock's build only, no Helper window changes */
  ctx=ub_get_ctx(0x27);if(!ctx)return ret;owner=root_window(ctx);
  if(m.ctx!=ctx||m.owner!=owner){if(!m.overlay)close_options_page(0);memset(m.tiled,0,sizeof m.tiled);tile_tries=0;m.count=0;m.ctx=ctx;m.owner=owner;if(!m.overlay)mb_detach();if(owner)gtk_signal_connect(owner,"destroy",owner_destroyed,0);}
@@ -241,12 +263,15 @@ unsigned int ub_hook_root_builder(int update){
  for(k=0;k<n&&k<m.count&&custom_descriptor(&rows[n-1-k]);k++){}
  if(k&&k==m.count&&n<=ROOT_SLOTS){m.base=n-k;present_root();return n;}
  subs=hl.model.have_sys&&(hl.model.sys.hdr.flags&UB_SYS_F_EXTSUB);
- want=subs?2u:1u;
+ unsigned audio=0;
+ audio=audio_ui_offer(ctx);
+ want=audio+(subs?2u:1u);
  if(n+want>ROOT_SLOTS)want=n<ROOT_SLOTS?ROOT_SLOTS-n:0;
  if(!want||!owner)return ret;
- if(m.base!=n||m.count!=want)drop_tiles(n+want);
+ if(m.base!=n||m.count!=want||(m.kinds[0]==PAGE_AUDIO)!=audio)drop_tiles(n+want);
  m.base=n;m.count=want;
- m.kinds[0]=subs?PAGE_SUBS:PAGE_HELPER;m.kinds[1]=PAGE_HELPER;
+ if(audio)m.kinds[0]=PAGE_AUDIO;
+ m.kinds[audio]=subs?PAGE_SUBS:PAGE_HELPER;m.kinds[audio+1]=PAGE_HELPER;
  for(i=0;i<want;i++){memset(&rows[n+i],0,sizeof rows[n+i]);rows[n+i].id=CUSTOM_ID;rows[n+i].state=3;rows[n+i].child=0;}
  *field(ctx,COUNT_OFF)=n+want;*field(ctx,ENABLED_OFF)+=want;
  /* The overlay is not an OPTIONS page: it never moves the stock focus. */
@@ -254,6 +279,12 @@ unsigned int ub_hook_root_builder(int update){
  if(was<want)*field(ctx,SELECT_OFF)=n+was;
  else if(*field(ctx,SELECT_OFF)==0xff)*field(ctx,SELECT_OFF)=n;
  present_root();ensure_timer();return n+want;
+}
+unsigned int ub_hook_root_builder(int update){
+ /* Sound Settings moves under Operation Menu when the External Audio tile takes its place
+  * (sound_row.h): decided before stock's build, parked after Helper's tiles. */
+ void *ctx=ub_get_ctx?ub_get_ctx(0x27):0;unsigned int n;
+ sound_row_decide(ctx);n=root_build(update);sound_row_park(ctx);return n;
 }
 /* The page of the focused root tile is shown without being entered, as the
  * stock categories show theirs; it goes when the focus leaves our tiles. */
@@ -276,6 +307,7 @@ void sync_preview(void){
 }
 int page_key(unsigned int key){
  if(key==KEY_EXIT)return PK_EXIT;
+ if(m.kind==PAGE_AUDIO)return audio_ui_key(key);
  if(m.log_view&&key<0x90){
   if(key==KEY_UP&&m.log_first)m.log_first--;
   else if(key==KEY_DOWN&&m.log_first+VIEW_ROWS<m.log_count)m.log_first++;
@@ -295,11 +327,18 @@ int page_key(unsigned int key){
   render();return PK_DONE;
  }
  if(m.kind==PAGE_SUBS)return subs_key(key);
+ if(m.sftp_view)return sftp_key(key);
  if(key>=KEY_BLUE&&key<=KEY_YELLOW)return PK_DONE;   /* no colour-key role on the Helper page */
  if(key==KEY_BACK||key==KEY_LEFT)return PK_CLOSE;
  if(key==KEY_UP){m.selected=m.selected?m.selected-1:total_rows()-1;render();return PK_DONE;}
  if(key==KEY_DOWN){m.selected++;if(m.selected>=total_rows())m.selected=0;render();return PK_DONE;}
- if(key==KEY_OK||key==KEY_RIGHT){if(helper_selected_id()==H_ROOM)return PK_ROOM;choose_helper();return PK_DONE;}
+ if(key==KEY_OK||key==KEY_RIGHT){
+  unsigned int id=helper_selected_id();
+  if(id==H_ROOM)return PK_ROOM;
+  if(id==H_SYNC)return PK_SYNC;
+  if(id==H_CODE)return PK_CODE;
+  choose_helper();return PK_DONE;
+ }
  return key>=0x90?PK_OTHER:PK_DONE;
 }
 /* The overlay: the Netflix key opens and closes the UB820 Helper page,
@@ -330,6 +369,8 @@ static void ov_page_key(void *self,uint32_t gen,uint32_t key,struct ub_ov_action
  switch(page_key(key)){
  case PK_CLOSE:case PK_EXIT:act->kind=UB_OV_ACT_CLOSE;act->end=UB_OV_END_USER;return;
  case PK_ROOM:act->kind=UB_OV_ACT_REPLACE;act->next=room_modal_for(0);return;
+ case PK_SYNC:act->kind=UB_OV_ACT_REPLACE;act->next=timing_modal();return;
+ case PK_CODE:if((act->next=encoding_modal_for(ENC_ROW))!=0)act->kind=UB_OV_ACT_REPLACE;return;
  default:break;
  }
  ov_want_act(gen,act);   /* a close the page asked for while handling the press */

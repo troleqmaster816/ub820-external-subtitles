@@ -1,4 +1,4 @@
-/* sub_clock.h against stage 1's own estimator (pgs_mode.h ub_pgs_clock,
+/* sub_clock.h against the PGS estimator (pgs_mode.h ub_pgs_clock,
  * frozen): the same sample streams go into both and every estimate, stamp,
  * playing flag, extrapolated media time and due time must be identical.
  * Streams: 24p and 59.94 Hz media clocks stepping once per output frame,
@@ -6,7 +6,7 @@
  * repeated and older stamps, pauses (imprecise samples), stalls, seeks back
  * and forward, a clock not shared with the stamps.
  *
- * The clock thread's writer (media_clock.h) against TEXT's own clock feed as it was before the one writer
+ * The clock thread's writer (media_clock.h) against a fixed reference for TEXT clock samples
  * (frozen below): the same lane samples and whole-second Draw times, with D = 0 and +-1500 ms, give the same
  * estimate, playing and paused state and the same seeks. Then the published snapshot:
  * the flags, a reader of another playback, a writer stopped in the middle of a write (the reader keeps its
@@ -18,8 +18,8 @@
 #include "features/subtitles/engines/pgs_mode.h"
 #include "platform/log/line.c"   /* the engines' channels (a .c of the test's own, as bdplay_units.h) */
 #include "lib/pgs/pgs.c"
-#include "hosts/bdplay/sub_clock.h"
-#include "hosts/bdplay/media_clock.h"
+#include "features/subtitles/host/sub_clock.h"
+#include "features/subtitles/host/media_clock.h"
 #include <assert.h>
 
 #define CHECK(c) do { if (!(c)) { printf("sub_clock_test FAILED: %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
@@ -78,7 +78,7 @@ static void stream(uint64_t start_ms, uint64_t dur_ms, uint32_t period_us, unsig
   if (!rnd(97)) { t += 200 + rnd(400); }                             /* a stall */
  }
 }
-/* ---- TEXT's clock feed before the one writer (text_mode.h ub_text_clock_feed, frozen; D = d_ms) ---- */
+/* ---- Reference clock feed for TEXT (D = d_ms) ---- */
 static struct {
  struct ub_sub_clock clock;
  int64_t jump_sub, jump_us; int jump_playing, jump_valid;

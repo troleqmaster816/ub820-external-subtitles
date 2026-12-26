@@ -1,4 +1,4 @@
-"""Build the UB820 QoL helper (sub/engage) from its platform and modules.
+"""Build the UB820 Helper (sub/engage) from its platform and modules.
 
   python build.py            full build: payloads, hook trampolines, generated/*,
                              then the helper (needs the stock 1.82 executables in
@@ -29,9 +29,9 @@ def include_flags():return ['-I'+linux(ROOT),'-I'+linux(GEN)]
 # where module.json files are found (any depth)
 MODULE_DIRS=('platform','features')
 # engage's own sources before the modules' helper files, and after them, in link order. The
-# order is part of the output: it is the order of foundation-base (the core files by name).
-ENGAGE_PLATFORM=['platform/supervisor/config.c','platform/supervisor/core.c','platform/supervisor/engage_bus.c','platform/supervisor/system.c','features/subtitles/helper/disc_id.c','platform/delivery/injector.c','platform/os/linux44.c','platform/log/log.c','platform/log/line.c',
-                 'platform/delivery/plan_build.c','platform/delivery/premain.c','platform/delivery/procmem.c','platform/os/sys.c',
+# link order affects the output, so keep it stable across builds.
+ENGAGE_PLATFORM=['platform/supervisor/audmem.c','platform/supervisor/config.c','platform/supervisor/core.c','platform/supervisor/engage_bus.c','platform/supervisor/system.c','features/subtitles/helper/disc_id.c','platform/delivery/injector.c','platform/os/linux44.c','platform/log/log.c','platform/log/line.c',
+                 'platform/delivery/plan_build.c','platform/delivery/premain.c','platform/delivery/procmem.c','platform/os/sys.c','platform/os/fs.c',
                  # the one stick store, driven by engage's loop with engage.sock (platform/supervisor/engage_bus.c);
                  # the store reaps the blob lane on its tick; the style owner publishes and reads blobs
                  'platform/store/storage_set.c','platform/store/store.c','platform/store/ident.c','platform/store/engage_cfg.c','platform/bus/blob.c','platform/bus/blob_reap.c','platform/bus/server.c',
@@ -47,18 +47,24 @@ FIRMS={'1.82':FIRM}
 if os.environ.get('UB820_FIRMWARE_DIR_185'):FIRMS['1.85']=Path(os.environ['UB820_FIRMWARE_DIR_185'])
 USB=ROOT.parent/'USB-CONTENTS'
 CFLAGS=['-mthumb','-march=armv7-a','-mfpu=neon','-mfloat-abi=hard','-Os','-Wall','-Wextra','-Werror']
-# Test-only experiments compiled into the payloads and engage only when named here
-# (UB820_EXPERIMENTS=clock_rec,...): a normal build never contains them. A build with any of them is a
-# diagnostic build: its generated files say so, --helper and genmerge refuse it, and its flags are inputs
-# of the bus build id, so no peer of a public build accepts it.
-EXPERIMENTS={'clock_rec':'the clock recording: the clock thread logs every input event it consumes and each reader evaluation of PGS and TEXT to the TEXT RAM log as "clockrec <hex>" lines',
-             'ctl_mutations':'engage ctl mutations (UB_CTL_MUTATIONS): engage.sock admits CTL mutations, engage ctl diag native-ev on|off asks for the native EV_DEBUG details of future protected children (launch.cfg v3 flags)'}
-# An experiment's define: UB_EXPERIMENT_<NAME>, except where a contract names it.
-EXPERIMENT_DEFINES={'ctl_mutations':'UB_CTL_MUTATIONS'}
+# UB820_EXPERIMENTS selects optional diagnostics by name. Release trees omit their registry
+# and sources. The registry supplies the name, description, define, module folders and
+# engage command line for each entry. Enabling any entry marks the generated files as
+# diagnostic so --helper and genmerge reject them. The flags also contribute to the
+# bus build ID. Peers from a normal build therefore reject connections from diagnostic
+# builds.
+PRIVATE=ROOT/K.PRIVATE_DIR
+_REGISTRY=json.loads((PRIVATE/'experiments.json').read_text(encoding='utf-8'))['experiments'] if (PRIVATE/'experiments.json').is_file() else {}
+EXPERIMENTS={n:e['what'] for n,e in _REGISTRY.items()}
 EXPERIMENTS_ON=[e for e in os.environ.get('UB820_EXPERIMENTS','').replace(' ','').split(',') if e]
 for _e in EXPERIMENTS_ON:
  if _e not in EXPERIMENTS:raise SystemExit(f'unknown experiment {_e!r}; known: {sorted(EXPERIMENTS)}')
-EXPERIMENT_FLAGS=['-D'+EXPERIMENT_DEFINES.get(e,'UB_EXPERIMENT_'+e.upper()) for e in EXPERIMENTS_ON]
+EXPERIMENT_FLAGS=['-D'+_REGISTRY[e]['define'] for e in EXPERIMENTS_ON]
+EXPERIMENT_MODULE_DIRS=tuple(d for e in EXPERIMENTS_ON for d in _REGISTRY[e].get('modules',[]))
+# Additional diagnostic sources by module ID and payload name, relative to the source root.
+EXPERIMENT_PAYLOAD_SOURCES={}
+for _e in EXPERIMENTS_ON:
+ for _k,_v in _REGISTRY[_e].get('payload_sources',{}).items():EXPERIMENT_PAYLOAD_SOURCES.setdefault(_k,[]).extend(_v)
 # Children our launcher hooks start (apl_medm, apl_mgr): the only programs that
 # can take pre-main delivery (platform/delivery/loader/premain.c). The others run
 # before the helper and keep the one-stop ptrace transport.
@@ -436,16 +442,17 @@ def modules():
  """[(id, directory, module.json)] of every module (a module.json under MODULE_DIRS), in run
  order: "order", then id. module.json format 2: every path in it is relative to source/;
  a payload {"name", "sources": [...], "manifest", "defines": [...]}, an asset {"name",
- "sources": [...], "libraries": [...]}, a patch set {"name", "manifest"}, and "helper": the
+ "sources": [...], "libraries": [...], "needed": [...]}, a patch set {"name", "manifest"}, and "helper": the
  files linked into engage (default: the module.c next to module.json)."""
  found=[];ids={}
- for top in MODULE_DIRS:
+ for top in (*MODULE_DIRS,*EXPERIMENT_MODULE_DIRS):   # include modules selected for a diagnostic build
   for path in sorted((ROOT/top).rglob('module.json')) if (ROOT/top).is_dir() else []:
    meta=json.loads(path.read_text())
    if meta.get('format')!=2:raise ValueError(f'{path}: module.json must be format 2 (paths from source/)')
    mid=meta['id']
    if mid in ids:raise ValueError(f'{path}: module id {mid!r} is also {ids[mid]}')
    ids[mid]=path
+   for payload in meta.get('payloads',[]):payload['sources']=[*payload['sources'],*EXPERIMENT_PAYLOAD_SOURCES.get(mid+'/'+payload['name'],[])]
    for rel in module_helpers(path.parent,meta):
     if not (ROOT/rel).is_file():raise ValueError(f'{path}: missing {rel}')
    found.append((meta.get('order',1000),mid,path.parent,meta))
@@ -582,10 +589,18 @@ def build_helper():
  # 64-bit off_t is required (/proc/<pid>/mem offsets >= 0x80000000); do not
  # depend on the cross compiler's default (Ubuntu's armhf gcc predefines it).
  flags=['-std=gnu11','-static',*CFLAGS,*EXPERIMENT_FLAGS,'-D_FILE_OFFSET_BITS=64','-D_TIME_BITS=64','-fno-strict-aliasing','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-Wno-unused-function']
+ # External Audio's decoder child (features/audio/decoder) links the pinned static FFmpeg subset
+ # (third_party/ffmpeg/build.py; LGPL 2.1, licenses/README.md and THIRD-PARTY-NOTICES.txt)
+ recipe='third_party/ffmpeg/build.py'
+ ff=linux(BUILD/'ffmpeg')
+ run(['python3',linux(ROOT/recipe),'arm',ff],'ffmpeg.log')
+ flags+=['-I'+ff+'/include']
+ libs=shell(['-Wl,--wrap=av_usleep','-L'+ff+'/lib','-lavformat','-lavcodec','-lswresample','-lavutil','-lm'])
+ RECIPE.extend([recipe,*['build/ffmpeg/lib/lib'+n+'.a' for n in ('avformat','avcodec','swresample','avutil')]])
  # `gcc <flags> <sources> -o engage` as its two halves: one object per source, compiled in
  # parallel (and cached), linked in the same order (objects in a WSL temporary directory)
  run_script('o=$(mktemp -d); trap \'rm -rf "$o"\' EXIT\n'+K.cc_link('arm-linux-gnueabihf-gcc',shell([*flags,*include_flags()]),
-            [linux(s) for s in helper_sources()],linux(full),link_flags=shell([*flags,*K.LINUX44_LDFLAGS]),objdir='"$o"',depdir=linux(deps))+'\n'+shell(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)]),'helper-compile.log')
+            [linux(s) for s in helper_sources()],linux(full),libs=libs,link_flags=shell([*flags,*K.LINUX44_LDFLAGS]),objdir='"$o"',depdir=linux(deps))+'\n'+shell(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)]),'helper-compile.log')
  # engage, and every library it carries into the player's processes exactly as embedded
  # (payloads, assets, libubsubtext from generated/*.c: a --helper build checks the same bytes)
  embedded=[]
@@ -609,23 +624,25 @@ def build_helper():
  # (a script, not sh -c: wsl.exe hands its arguments to a shell that would expand $? first)
  ctl=run_script(f'rc=0; qemu-arm {K.quote(linux(out))} ctl dump all || rc=$?; echo "exit $rc"\n','helper-ctl.log')
  if '"format":"ub820-ctl","version":1' not in ctl or 'exit 1' not in ctl:raise SystemExit('engage ctl dump: '+ctl[-500:])
- # the CTL mutation exists only in a diagnostic build: a public engage has no such
- # command (usage, exit 2); a diagnostic one has it and, with no engage running, says so (exit 1)
+ # A public build rejects diagnostic commands with usage and exit code 2.
+ # Each registered diagnostic can supply its command and expected reply when engage is absent.
  diag=run_script(f'rc=0; qemu-arm {K.quote(linux(out))} ctl diag native-ev on || rc=$?; echo "exit $rc"\n','helper-ctl-diag.log')
- private='ctl_mutations' in EXPERIMENTS_ON
  code=re.findall(r'^exit (\d+)\s*$',diag,re.M)
- if private and not ('"format":"ub820-ctl-diag"' in diag and '"state":"unavailable"' in diag and code==['1']):raise SystemExit('engage ctl diag (diagnostic build): '+diag[-500:])
- if not private and not ('usage:' in diag and 'diag' not in diag.split('usage:',1)[1].split('exit',1)[0] and code==['2']):raise SystemExit('engage ctl diag (public build): '+diag[-500:])
+ checks=[_REGISTRY[e]['check'] for e in EXPERIMENTS_ON if 'check' in _REGISTRY[e]]
+ for c in checks:
+  if not (all(w in diag for w in c['contains']) and code==[str(c['exit'])]):raise SystemExit('engage ctl diag (diagnostic build): '+diag[-500:])
+ if not checks and not ('usage:' in diag and 'diag' not in diag.split('usage:',1)[1].split('exit',1)[0] and code==['2']):raise SystemExit('engage ctl diag (public build): '+diag[-500:])
  # engage's inputs: what its compiles read, and the module.json files that chose its helper sources
  used=inputs(roster(deps,K.depfile_names(helper_sources())),[*RECIPE,'hook_codegen.py',*[(d/'module.json').relative_to(ROOT).as_posix() for _,d,_ in modules()]])
  return out,smoke.strip(),listing,linux44,used
 
 # ufs v3, the stick store's tool (platform/store/ufs_abi.h): its sources, and every symbol it may
 # import from the player (tests/platform/store/ufs3_arm_link.sh checks the same set:
-# UFS_Stat and no folder handle call)
-UFS_SOURCES=['tools/ufs/ufs3.c','tools/ufs/ufs3_disk.c','tools/ufs/ufs3_os.c','platform/store/volume.c','platform/store/ident.c']
-UFS_IMPORTS={'UFS_Close','UFS_GetMediaInfo','UFS_Init','UFS_MkDir','UFS_Open','UFS_Read','UFS_Rename','UFS_Stat','UFS_Unlink','UFS_Write',
-             '__errno_location','close','flock','open','open64','pread64','read','readlink','rename','signal','syscall','unlink','write'}
+# UFS_Stat; the folder handle calls of the list op alone)
+UFS_SOURCES=['platform/store/writer.c','platform/store/block_io.c','tools/ufs/ufs3.c','tools/ufs/ufs3_disk.c','platform/store/tie.c','platform/store/raw.c','tools/ufs/ufs3_os.c','platform/store/volume.c','platform/store/ident.c']
+UFS_IMPORTS={'UFS_Close','UFS_CloseDir','UFS_GetMediaInfo','UFS_Init','UFS_MkDir','UFS_Open','UFS_OpenDir','UFS_Read','UFS_ReadDir','UFS_Rename','UFS_Stat','UFS_SyncMedia','UFS_Unlink','UFS_Write',
+             '__errno_location','__sprintf_chk','close','dl_iterate_phdr','flock','memcmp','memcpy','memset','mprotect',
+             'open','open64','pread64','readlink','rename','signal','strcmp','strrchr','syscall','unlink'}
 def build_tool():
  """tools/ufs (ufs v3), linked against the stock 1.82 libc 2.20 and libufs.so (see
  tools/ufs/ufs3.c). Embedded in the helper as generated/tools.c; the store writes it to
@@ -645,8 +662,10 @@ def build_tool():
  assert set(re.findall(r'Name: (GLIBC_[0-9.]+)',versions))<={'GLIBC_2.4'},'ufs tool needs a newer libc than the player has'
  syms=run(['arm-linux-gnueabihf-readelf','--dyn-syms','-W',linux(out)],'tool-ufs-imports.log')
  imports={f[7].split('@')[0] for f in (l.split() for l in syms.splitlines()) if len(f)>=8 and f[6]=='UND' and f[7]}
+ exports={f[7] for f in (l.split() for l in syms.splitlines()) if len(f)>=8 and f[3:6]==['FUNC','GLOBAL','DEFAULT'] and f[6]!='UND'}
+ if not {'read','write','fsync'} <= exports:raise SystemExit('ufs missing block transfer exports')
  if imports!=UFS_IMPORTS:raise SystemExit(f'ufs tool imports differ: extra {sorted(imports-UFS_IMPORTS)}, missing {sorted(UFS_IMPORTS-imports)}')
- linux44=check_linked_syscalls([('ufs',full,False)],'tool-ufs-linux44.log')
+ linux44=check_linked_syscalls([('ufs',full,True)],'tool-ufs-linux44.log')
  data=out.read_bytes()
  # Vendored, prebuilt tools embedded as-is (see tools/<name>/ for the recipe).
  # ssh/dropbear is a static musl binary; tools/ssh/README.md has the build steps.
@@ -657,8 +676,10 @@ def build_tool():
            ('scp',ROOT/'tools'/'ssh'/'bin'/'scp'),
            ('dbclient',ROOT/'tools'/'ssh'/'bin'/'dbclient')]
  event_tool=build_event_tool(libc)
- blobs=[('ufs',data),('events',event_tool['data'])]
- # This reviewed kernel module is inert until the optional CPU module receives
+ checker=build_fontcheck(libc)
+ sftp=build_sftp_tool(libc)
+ blobs=[('ufs',data),('events',event_tool['data']),('fontcheck',checker['data']),('sftp',sftp['data'])]
+ # This pinned kernel module is inert until the optional CPU module receives
  # an explicit On. Verify the frozen artifact before embedding it unchanged.
  cpu_dir=ROOT/'features/cpu/kernel'
  cpu_meta=json.loads((cpu_dir/'manifest.json').read_text())['artifact']
@@ -678,10 +699,60 @@ def build_tool():
          **inputs(roster(deps,K.depfile_names(UFS_SOURCES)),RECIPE),
          'linked_against':{str(p.name):hashlib.sha256(p.read_bytes()).hexdigest() for p in (libc,libufs)},
          'events':{k:v for k,v in event_tool.items() if k!='data'},
-         'vendored':{n:{'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()} for n,b in blobs if n not in ('ufs','events')},
+         'fontcheck':{k:v for k,v in checker.items() if k!='data'},
+         'sftp':{k:v for k,v in sftp.items() if k!='data'},
+         'vendored':{n:{'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest()} for n,b in blobs if n not in ('ufs','events','fontcheck','sftp')},
          # the files the vendored blobs come from, with the CPU module's verification manifest
          'vendored_inputs':inputs([],[*RECIPE,*[path.relative_to(ROOT).as_posix() for _,path in vendored],
                                       (cpu_dir/'manifest.json').relative_to(ROOT).as_posix(),(cpu_dir/cpu_meta['file']).relative_to(ROOT).as_posix()],need_deps=False)['inputs']}
+
+def build_fontcheck(libc):
+ """tools/fontcheck, the font checker engage's user-font owner runs once per font from the stick: built by its
+ recipe (tools/fontcheck/fontcheck_build.py) against the player's libc and libdl 2.20, held to its link gates
+ (NEEDED libc, libdl and ld.so only, BIND_NOW, GLIBC <= 2.20, the pinned imports, no W+X) and linux44_check.
+ Embedded in the helper as generated/tools.c (ub_tool_fontcheck)."""
+ import re
+ sys.path.insert(0,str(ROOT/'tools'/'fontcheck'))
+ import fontcheck_build as FB
+ full=BUILD/'fontcheck.full';out=BUILD/'fontcheck';deps=depdir('fontcheck')
+ run([*FB.link_args(CFLAGS,include_flags(),linux(ROOT/FB.SOURCE),linux(libc.parent),linux(full)),'-MD','-MF',linux(deps/'fontcheck.d')],'tool-fontcheck-compile.log')
+ run(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)],'tool-fontcheck-strip.log')
+ reports=[run(['arm-linux-gnueabihf-readelf',*o.split(),linux(out)],'tool-fontcheck-readelf-%d.log'%i) for i,o in enumerate(('-dW','--dyn-syms -W','-V','-lW'))]
+ target=set(re.findall(r'Name: (GLIBC_[0-9.]+)',run(['arm-linux-gnueabihf-readelf','-V',linux(libc)],'tool-fontcheck-libc-versions.log')))
+ gates=FB.check_elf(*reports,target)
+ if gates:raise SystemExit('the font checker fails its link gates: '+'; '.join(gates))
+ linux44=check_linked_syscalls([('fontcheck',full,False)],'tool-fontcheck-linux44.log')
+ data=out.read_bytes()
+ libdl=libc.parent/FB.LIBDL
+ return {'data':data,'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data),'linux44':linux44,
+         **inputs([deps/'fontcheck.d'],[*RECIPE,'tools/fontcheck/fontcheck_build.py']),
+         'linked_against':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (libc,libdl)}}
+
+def build_sftp_tool(libc):
+ """tools/sftp/ub-sftp-ufs, the [sftp] module's session server: built by its recipe (tools/sftp/sftp_build.py)
+ against the player's libc 2.20 and libufs.so, held to its link gates (NEEDED libc, libufs and ld.so only,
+ BIND_NOW, GLIBC <= 2.20, the pinned imports, no W+X) and linux44_check. Embedded in the helper as
+ generated/tools.c (ub_tool_sftp); engage's [sftp] writes it to UB_BUS_SFTP_TOOL."""
+ import re
+ sys.path.insert(0,str(ROOT/'tools'/'sftp'))
+ import sftp_build as SB
+ libufs=FIRM.parent/'lib'/'libufs.so'
+ full=BUILD/'sftp.full';out=BUILD/'sftp';deps=depdir('sftp')
+ flags=['-std=gnu11',*CFLAGS,*SB.CFLAGS]
+ run_script('o=$(mktemp -d); trap \'rm -rf "$o"\' EXIT\n'+K.cc_link('arm-linux-gnueabihf-gcc',shell([*flags,*include_flags()]),
+            [linux(ROOT/s) for s in SB.SOURCES],linux(full),link_flags=shell([*flags,*SB.LDFLAGS]),
+            libs=shell([linux(libc),linux(libufs),'-lgcc']),objdir='"$o"',depdir=linux(deps)),'tool-sftp-compile.log')
+ run(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)],'tool-sftp-strip.log')
+ reports=[run(['arm-linux-gnueabihf-readelf',*o.split(),linux(out)],'tool-sftp-readelf-%d.log'%i) for i,o in enumerate(('-dW','--dyn-syms -W','-V','-lW'))]
+ target=set(re.findall(r'Name: (GLIBC_[0-9.]+)',run(['arm-linux-gnueabihf-readelf','-V',linux(libc)],'tool-sftp-libc-versions.log')))
+ gates=SB.check_elf(*reports,target,SB.IMPORTS)
+ if gates:raise SystemExit('the SFTP server fails its link gates: '+'; '.join(gates))
+ linux44=check_linked_syscalls([('sftp',full,True)],'tool-sftp-linux44.log')
+ data=out.read_bytes()
+ return {'data':data,'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data),'linux44':linux44,
+         'imports':sorted(SB.imports_of(reports[1])),
+         **inputs(roster(deps,K.depfile_names(SB.SOURCES)),[*RECIPE,'tools/sftp/sftp_build.py']),
+         'linked_against':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in (libc,libufs)}}
 
 def build_event_tool(libc):
  """One-shot EV producer. Its only native API is EV_send_message, never UFS."""
@@ -718,7 +789,10 @@ def manifest_variants(manifest,path):
  return out
 
 def build_assets():
- """Embed module DSOs loaded by the native loader, separately from injections."""
+ """Embed module DSOs loaded in the player's processes (the native loader; the DVD presenter's
+ X bridge), separately from injections. An asset's "needed" are firmware libraries (paths from
+ the firmware root) it is linked against so that its DT_NEEDED names exactly them, in that order:
+ checked on the linked file."""
  from elftools.elf.elffile import ELFFile
  import re
  libc=Path(os.environ.get('UB820_ROOTFS_LIB',FIRM.parents[2]/'rootfs'/'lib'))/'libc-2.20-2014.11.so'
@@ -731,6 +805,8 @@ def build_assets():
    label=mid+'_'+asset['name'];symbol='ub_asset_'+label
    out=BUILD/(label+'.so')
    libraries=[libc.parent/('lib'+name+'-2.20-2014.11.so') for name in asset.get('libraries',[])]
+   needed=[libc.parents[2]/rel for rel in asset.get('needed',[])]   # the firmware root: <root>/rootfs/lib/libc
+   if any(not n.is_file() for n in needed):raise ValueError(f'{label}: needed library absent from the firmware: {[str(n) for n in needed if not n.is_file()]}')
    # one compile and link: one source (its dependency file is that compile's)
    if len(asset['sources'])!=1:raise ValueError(f'{label}: an asset is built from one source')
    dep=depdir(label)/(label+'.d')
@@ -738,9 +814,14 @@ def build_assets():
    # at offsets >= 0x80000000; never rely on the compiler default.
    run(['arm-linux-gnueabihf-gcc','-std=gnu11','-shared','-fPIC','-nostdlib','-fno-stack-protector',*CFLAGS,'-D_FILE_OFFSET_BITS=64',
         '-Wl,--hash-style=sysv','-Wl,--build-id=none','-Wl,-z,defs',*include_flags(),
-        '-MD','-MF',linux(dep),'-o',linux(out),linux(ROOT/asset['sources'][0]),*[linux(p) for p in libraries],linux(libc),'-lgcc'],label+'-compile.log')
+        '-MD','-MF',linux(dep),'-o',linux(out),linux(ROOT/asset['sources'][0]),
+        *(['-Wl,--no-as-needed',*[linux(n) for n in needed],'-Wl,--as-needed'] if needed else []),*[linux(p) for p in libraries],linux(libc),'-lgcc'],label+'-compile.log')
    blob=out.read_bytes();sha=hashlib.sha256(blob).hexdigest()
    elf=ELFFile(io.BytesIO(blob));dynsym=elf.get_section_by_name('.dynsym')
+   dt_needed=[t.needed for t in elf.get_section_by_name('.dynamic').iter_tags() if t.entry.d_tag=='DT_NEEDED']
+   if needed:
+    sonames=[next(t.soname for t in ELFFile(io.BytesIO(n.read_bytes())).get_section_by_name('.dynamic').iter_tags() if t.entry.d_tag=='DT_SONAME') for n in needed]
+    if dt_needed!=sonames:raise ValueError(f'{label}: DT_NEEDED {dt_needed} is not the declared {sonames}')
    imports=sorted(s.name for s in dynsym.iter_symbols() if s.name and s['st_shndx']=='SHN_UNDEF')
    version_report=run(['arm-linux-gnueabihf-readelf','-V',linux(out)],label+'-versions.log')
    versions=sorted(set(re.findall(r'Name: (GLIBC_[0-9.]+)',version_report)))
@@ -750,17 +831,18 @@ def build_assets():
    header+='extern const unsigned char %s[];\nextern const size_t %s_size;\nextern const char %s_sha256[];\n'%(symbol,symbol,symbol)
    reports.append({'asset':label,'sha256':sha,'bytes':len(blob),'undefined_imports':imports,'version_requirements':versions,
                    **inputs([dep],[*RECIPE,(d/'module.json').relative_to(ROOT).as_posix()]),
-                   'linked_against':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in [libc,*libraries]}})
+                   'linked_against':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in [libc,*libraries,*needed]},
+                   **({'needed':dt_needed} if needed else {})})
  (GEN/'assets.h').write_text(header+'#endif\n',newline='\n')
  (GEN/'assets.c').write_text(body,newline='\n')
  return reports
 
 def build_subtext():
- """libubsubtext-<sha16>.so, the subtitle text engine (lib/subtext), for apl_meda_bdplay:
+ """libubsubtext-<sha16>.so, the subtitle text engine (lib/subtext), for the BD and DVD payloads:
  built by the recipe in lib/subtext/subtext_build.py against the player's own libc-2.20,
  then held to its link gates (one export, NEEDED, GLIBC <= 2.20, SYMBOLIC and BIND_NOW,
  no code at load, W^X). The name carries the first 16 hex digits of its SHA-256 so a
- new version never replaces a file a live player has mapped (design 2.3). Reported in
+ new version never replaces a file a live player has mapped. Reported in
  build.json and embedded in engage (generated/libraries.c, embed_libraries): the
  external_subtitles module publishes it for TEXT mode (features/subtitles/engines/text_handoff.h)."""
  import re
@@ -852,10 +934,9 @@ def target_exports(firm,program,cache):
  return names,missing
 
 def full_build():
- from hook_codegen import hook_prefix
+ from hook_codegen import hook_prefix,hook_trampoline
  from elftools.elf.elffile import ELFFile
- from capstone import Cs,CS_ARCH_ARM,CS_MODE_THUMB,CS_GRP_JUMP,CS_GRP_CALL
- from capstone.arm import ARM_OP_MEM,ARM_OP_REG,ARM_REG_PC
+ from capstone import Cs,CS_ARCH_ARM,CS_MODE_THUMB
  from keystone import Ks,KS_ARCH_ARM,KS_MODE_THUMB
  ks=Ks(KS_ARCH_ARM,KS_MODE_THUMB);cs=Cs(CS_ARCH_ARM,CS_MODE_THUMB);cs.detail=True
  def elf_bytes(path):
@@ -874,23 +955,11 @@ def full_build():
   ins,_=hook_prefix(cs,readva(elf,addr,32),addr,minimum=minimum)
   size=sum(x.size for x in ins)
   assert size<=32
-  expected=readva(elf,addr,size);tramp=b'';rel=[]
-  for x in ins:
-   if x.group(CS_GRP_JUMP) or x.group(CS_GRP_CALL):raise ValueError('Unsupported hook prologue flow: '+str(x))
-   mem=next((o for o in x.operands if o.type==ARM_OP_MEM and o.mem.base==ARM_REG_PC),None)
-   if mem is not None:
-    assert x.mnemonic.startswith('ldr') and x.operands[0].type==ARM_OP_REG
-    reg=x.reg_name(x.operands[0].reg);assert reg!='pc'
-    literal=((x.address+4)&~3)+mem.mem.disp
-    value=struct.unpack('<I',readva(elf,literal,4))[0]
-    tramp+=asm(f'movw {reg}, #{value&65535}; movt {reg}, #{value>>16}')
-    rel.append({'address':hex(x.address),'literal':hex(literal),'value':hex(value),'register':reg})
-   elif ARM_REG_PC in x.regs_access()[0]:raise ValueError('Unsupported PC-relative prefix '+str(x))
-   else:tramp+=x.bytes
-  if len(tramp)%4:tramp+=b'\x00\xbf'
-  tramp+=b'\xdf\xf8\x00\xf0'+struct.pack('<I',addr+size+1)
+  expected=readva(elf,addr,size)
+  # copied, literal loads and conditional branches relocated, every other PC use refused (hook_codegen)
+  tramp,rel,branches=hook_trampoline(ins,addr,lambda a:struct.unpack('<I',readva(elf,a,4))[0],asm)
   return {'target':addr,'length':size,'replacement':raw['replacement'],'original_pointer':raw['original_pointer'],
-          'expected':expected,'trampoline':tramp,'relocated_literals':rel,
+          'expected':expected,'trampoline':tramp,'relocated_literals':rel,**({'relocated_branches':branches} if branches else {}),
           'decoded':[{'address':hex(x.address),'mnemonic':x.mnemonic,'operands':x.op_str} for x in ins]}
  def cblob(name,data):return '_Alignas(8) static const unsigned char '+name+'[]={'+','.join('0x%02x'%b for b in data)+'};\n'
  def compile_payloads(mods):
@@ -969,18 +1038,21 @@ def full_build():
      hook=make_hook(hook_elf,raw)
      if source_image:hook.update(source_image=source_image,source_sha256=hook_source_hash)
      hooks.append(hook);images.setdefault((source_image,hook_source_hash),hook_elf)
-    # A pre-main payload's hooks lie in the program or in one library of it: the plan names that
-    # library by identity and hash (ub_payload_variant module) and the loader places the hooks at
-    # its load address (prelinked, bias 0). A ptrace payload keeps absolute addresses per hook.
-    module=module_sha=None;where=program
-    if delivery=='premain' and any(i[0] for i in images):
-     if len(images)!=1:raise ValueError(f'{mpath}: the hooks of a pre-main payload lie in one image (one source_image for all, or none)')
-     ((image,module_sha),image_elf),=images.items()
-     module='/usr/dtvrec/lib/'+image;where=module
+    # A pre-main payload's hooks lie in the program and at most one library of it: the plan names that
+    # library by identity and hash (ub_payload_variant module) and the loader places its hooks at
+    # its load address (prelinked, bias 0); a hook without source_image lies in the program (its
+    # spec's in_program). A ptrace payload keeps absolute addresses per hook.
+    module=module_sha=None
+    libs={k:e for k,e in images.items() if k[0]} if delivery=='premain' else {}
+    if libs:
+     if len(libs)!=1:raise ValueError(f'{mpath}: the hooks of a pre-main payload lie in the program and one library (one source_image)')
+     ((image,module_sha),image_elf),=libs.items()
+     module='/usr/dtvrec/lib/'+image
      # the gateway page: a gap of that library, else the loader's own scan of the gaps near it
      lib_segments=sorted([(s['p_vaddr']&~4095,(s['p_vaddr']+s['p_memsz']+4095)&~4095) for s in image_elf.iter_segments() if s['p_type']=='PT_LOAD'])
      lib_gap=next((end for (_,end),(start,_) in zip(lib_segments,lib_segments[1:]) if start-end>=4096),0)
     for h in hooks:
+     where=module if (module and h.get('source_image')) else program   # a ptrace payload's library hooks keep the program's key
      for (other,start,end) in claimed.get((where,var['firmware']),[]):
       if h['target']<end and start<h['target']+h['length']:raise ValueError(f'{label} hooks {where} {var["firmware"]}:{h["target"]:#x}, already hooked by {other}')
      claimed.setdefault((where,var['firmware']),[]).append((label,h['target'],h['target']+h['length']))
@@ -989,7 +1061,7 @@ def full_build():
      assert h['replacement'] in sym and h['original_pointer'] in sym
      body+=cblob(f'{v}_expected_{i}',h['expected'])+cblob(f'{v}_trampoline_{i}',h['trampoline'])
     body+=f'static const struct ub_hook_spec {v}_hooks[]={{\n'
-    for i,h in enumerate(hooks):body+='{0x%x,%d,"%s","%s",%s_expected_%d,%s_trampoline_%d,%d},\n'%(h['target'],h['length'],h['replacement'],h['original_pointer'],v,i,v,i,len(h['trampoline']))
+    for i,h in enumerate(hooks):body+='{0x%x,%d,"%s","%s",%s_expected_%d,%s_trampoline_%d,%d,%d},\n'%(h['target'],h['length'],h['replacement'],h['original_pointer'],v,i,v,i,len(h['trampoline']),int(bool(module) and not h.get('source_image')))
     body+='};\n'
     bindings=var['bindings']
     body+=f'static const struct ub_binding {v}_bindings[]={{\n'
@@ -1077,6 +1149,11 @@ def full_build():
    decls.append(f'extern const struct ub_patch_set ub_patches_{label};')
    reports.append({'patches':label,'program':program,'manifest_sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'variants':vreports})
  header=banner()+'#ifndef UB_PAYLOADS_H\n#define UB_PAYLOADS_H\n#include "platform/delivery/injector.h"\n'
+ # Both menu processes use the same libctk skin layout. Never widen the accepted set on rebuild.
+ for fw,pin in [('1.82','f4b0d75f37f49880c45a9bdd1be113d172c922df58d8b2e3c437abfc214fe991'),
+                ('1.85','1ac31bbdde463ea755684d5f4995040ffa2e496accc3a6f6841b6005a34f25e5')]:
+  if sha_file(FIRMS[fw].parent/'lib/libctk.so')!=pin:raise ValueError(f'libctk.so {fw}: unknown build')
+  header+=f'#define UB_CTK_{fw.replace(".","")} "{pin}"\n'
  header+=''.join(f'#define UB_SHA256_{p.upper()} "{s}"\n' for p,s in sorted(programs.items()))
  header+='\n'.join(decls)+'\n#endif\n'
  (GEN/'payloads.h').write_text(header,newline='\n');(GEN/'payloads.c').write_text(banner()+body,newline='\n')
@@ -1108,7 +1185,7 @@ def main():
          'helper_sha256':hashlib.sha256(out.read_bytes()).hexdigest(),'helper_bytes':out.stat().st_size,
          'helper_inputs':engage_inputs['inputs'],'helper_inputs_sha256':engage_inputs['inputs_sha256'],'toolchain':toolchain(),
          'linux44':linux44,'selftest':smoke,'module_listing':listing.splitlines(),'USB_written':False,'hardware_executed':False}
- # every image's digest with the build id stamp masked (parity.py --expect build_id)
+ # every image's digest with the build id stamp masked
  for r in report['payloads']:
   if 'payload' in r:r['payload_unstamped_sha256']=unstamped_sha256((BUILD/(r['payload']+'.so')).read_bytes(),bus)
  for r in report['assets']:r['unstamped_sha256']=unstamped_sha256((BUILD/(r['asset']+'.so')).read_bytes(),bus)

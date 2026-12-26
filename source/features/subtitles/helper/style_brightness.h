@@ -2,10 +2,10 @@
  * brightness of the profile TEXT showed the edit in: text.brightness in
  * [style] for SDR (or an unknown output), [style.hdr] for HDR, [style.dv]
  * for DV. bdplay names that scope in its STYLE_GREEN_COMMIT (style_wire.h); a save
- * that is not a TEXT edit (PGS) leaves the look alone. The first GREEN in HDR thus creates the HDR override (the owner's
- * "dynamic adjustment"). Only for TEXT (text_renderer shadow or own): the
- * native engine draws with play_dat's level, which the native save already
- * holds.
+ * that is not a TEXT edit (PGS) leaves the look alone. For a TEXT edit with a look document,
+ * saving in HDR creates the HDR override if needed. The style owner tracks each
+ * scope separately so a later save in another scope cannot discard this change.
+ * The CONFIG brightness setting is staged separately.
  *
  * ub_style_brightness_doc() is the pure edit (the room's own document model,
  * features/subtitles/model/room_model.h, so comments, order and every other key survive);

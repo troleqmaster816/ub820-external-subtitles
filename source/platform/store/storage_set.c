@@ -126,9 +126,11 @@ uint32_t ub_storage_set_running(void) {
 #endif
  ub_storage_set_sample(root, &s);
  set = ub_storage_set_match(rows, count, &s, &r);
+ /* the kernel build id is named in both lines (the firmware check's kernel half), before the list
+  * of differing files, which may outgrow the line (UB_LOG_LINE_MAX); the files only where they differ */
  if (set) {
-  ub_log("storage", UB_ALWAYS, "storage set %u: the 7 storage files and the kernel build id equal the %s row of storage_sets.h",
-         (unsigned)set, rows[r.row].label);
+  ub_log("storage", UB_ALWAYS, "storage set %u: the 7 storage files and the kernel build id equal the %s row of storage_sets.h; kernel build id %.16s",
+         (unsigned)set, rows[r.row].label, s.id[UB_STORAGE_SET_KERNEL]);
   return set;
  }
  parts[0] = 0;
@@ -137,7 +139,8 @@ uint32_t ub_storage_set_running(void) {
   if (r.differ & (1u << p))
    n += (size_t)snprintf(parts + n, sizeof parts - n, " %s %s;", name, (r.unread & (1u << p)) ? "unreadable" : s.id[p]);
  }
- ub_log("storage", UB_ALWAYS, "storage set 0 (none known): raw stick reads and writes stay off; differs from the %s row:%s",
+ ub_log("storage", UB_ALWAYS, "storage set 0 (none known): raw stick reads and writes stay off; kernel build id %.16s; differs from the %s row:%s",
+        (r.unread & (1u << UB_STORAGE_SET_KERNEL)) ? "unreadable" : s.id[UB_STORAGE_SET_KERNEL],
         r.row >= 0 ? rows[r.row].label : "(no row)", parts);
  return 0;
 }

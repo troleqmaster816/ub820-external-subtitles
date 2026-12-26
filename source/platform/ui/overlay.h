@@ -7,7 +7,7 @@
  * views in features/subtitles/ui/ (room, Synchronization, encoding) and the
  * host's own pages both open modals, and a feature may not include a host.
  *
- * One slot, four states:
+ * One slot, five states:
  *   NONE                 every key takes its stock way
  *   PAGE(kind, gen)      a Helper page has the focus inside stock OPTIONS:
  *                        apl_mgr hands this process the colour keys
@@ -15,6 +15,9 @@
  *                        (playback, tray and power keys still reach stock)
  *   TAIL(gen, deadline)  the picker closed itself on the chosen file: for at
  *                        most UB_OV_TAIL_MS, RED is still the viewer's toggle
+ *   NOTICE(gen, deadline) a short line over the film that holds nothing: CL0
+ *                        publishes it as NONE (no lease), so every key takes its
+ *                        stock way and none reaches the notice
  * Every state change is one CL0 publication (ub_ov_cl0_state maps the state to
  * the CL0 bits). gen grows by one on every entry into PAGE or MODAL and is 0 in
  * NONE; TAIL keeps the gen of the picker it came from and accepts from it only RED.
@@ -22,7 +25,11 @@
  * Rules (each has a transition test):
  *  - open(REPLACE) (a viewer's action) closes the current modal first, with
  *    UB_OV_END_REPLACED; open(WAIT) (the encoding question) is admitted only
- *    in NONE with stock OPTIONS not shown, and never pre-empts.
+ *    in NONE or NOTICE with stock OPTIONS not shown, and pre-empts only a notice.
+ *  - notice(m, ms) is admitted only in NONE with stock OPTIONS not shown. A
+ *    NOTICE ends by its own deadline (UB_OV_END_SELF), when stock OPTIONS or a
+ *    Helper page is shown (UB_OV_END_LOST), or by any open (UB_OV_END_REPLACED).
+ *    It has no close(gen) and its key() is never called.
  *  - close(gen) acts only when gen is the current one: a stale close is a no-op.
  *  - One close point: every way out of MODAL ends with the end it was asked
  *    for, unless the modal's published lease has lapsed: then it ends
@@ -63,10 +70,11 @@ enum ub_ov_kind {
  UB_OV_KIND_SYNC    = 4,   /* Synchronization window */
  UB_OV_KIND_ENC_ASK = 5,   /* encoding question (system-initiated) */
  UB_OV_KIND_ENC_ROW = 6,   /* Character Code chooser */
- UB_OV_KINDS        = 7
+ UB_OV_KIND_AUDIO   = 7,   /* OPTIONS page only */
+ UB_OV_KINDS        = 8
 };
 /* Local state numbers; never published as such (see ub_ov_cl0_state). */
-enum ub_ov_state { UB_OV_S_NONE = 0, UB_OV_S_PAGE = 1, UB_OV_S_MODAL = 2, UB_OV_S_TAIL = 3 };
+enum ub_ov_state { UB_OV_S_NONE = 0, UB_OV_S_PAGE = 1, UB_OV_S_MODAL = 2, UB_OV_S_TAIL = 3, UB_OV_S_NOTICE = 4 };
 static inline uint32_t ub_ov_cl0_state(uint32_t s) {
  return s == UB_OV_S_MODAL ? UB_KEY_MODAL : s == UB_OV_S_PAGE ? UB_KEY_PAGE : s == UB_OV_S_TAIL ? UB_KEY_TAIL : 0u;
 }
@@ -101,6 +109,7 @@ struct ub_ov_action {
 #define UB_OV_TAIL_MS   1500u   /* RED tail after the picker's self-close */
 #define UB_OV_LEASE_MS  3000u   /* overlay / page deadline ahead of now; == UB_KEY_AHEAD_MAX_MS */
 #define UB_OV_RENEW_MS  2000u   /* MODAL and PAGE republished when at most this much remains */
+#define UB_OV_NOTICE_MS 3500u   /* a notice over the film */
 
 struct ub_ov;                   /* one per process, owned by hosts/dispsrv; opaque here */
 
@@ -127,7 +136,7 @@ struct ub_ov_modal {
  void *self;
 };
 
-/* The modal's gen (!= 0), or 0 not admitted: WAIT while not NONE or while stock
+/* The modal's gen (!= 0), or 0 not admitted: WAIT outside NONE or NOTICE or while stock
  * OPTIONS is shown; key channel not open (no lease can be published, so no
  * modal could receive keys); the manager is busy (a callback runs); opened()
  * failed (it cleaned up itself); opened() outlived its lease (closed EXPIRED). */

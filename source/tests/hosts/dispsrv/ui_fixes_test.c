@@ -1,5 +1,5 @@
 /* OPTIONS menu fixes (partial list, lost Cancel, ended engine, overlay focus,
- * tile retry, FIFO close-on-exec, log option from the SYSTEM topic, CTK text, hidden root). Real
+ * tile retry, key channel close-on-exec, log option from the SYSTEM topic, CTK text, hidden root). Real
  * menu code with the brightness fixture's files, clock and CTK stubs; tile
  * images go to a private folder. */
 #define _GNU_SOURCE
@@ -39,7 +39,7 @@ static int converts(const char *text){return mbstowcs(0,text,0)!=(size_t)-1;}
 static uint32_t context[0x3500/sizeof(uint32_t)];
 static void *menu_context(int kind){return kind==0x27?context:0;}
 static void tick(void){m.ticks=POLL_TICKS-1;assert(timer_tick(0)==1);}
-/* CLASS-2: a nested GTK iteration while the manager is busy (inside the picker's opened(), after
+/* a nested GTK iteration while the manager is busy (inside the picker's opened(), after
  * it marked the page active and before the window is shown; inside a modal's key()) runs the
  * real menu timer and all four native hooks. They see ub_ov_busy() and leave the windows and
  * the stock event alone: the timer returns, router, refresh and root builder pass to stock. */
@@ -69,7 +69,7 @@ static int nest_opened(void *self,uint32_t gen){
 static void nest_key(void *self,uint32_t gen,uint32_t key,struct ub_ov_action *act){(void)self;(void)key;(void)act;nest_hooks(gen,UB_OV_P_KEY);}
 static void nest_closed(void *self,uint32_t gen,uint32_t end){(void)self;(void)end;if(m.ov_gen==gen){m.active=0;m.overlay=0;m.ov_gen=0;}}
 static const struct ub_ov_modal nest_picker={UB_OV_KIND_PICKER,nest_opened,nest_key,nest_closed,(void *)(uintptr_t)PAGE_SUBS};
-/* CLASS-2: the page's real build fails after CTK_window_new (its registration refused) */
+/* the page's real build fails after CTK_window_new (its registration refused) */
 static Widget reg_w;static unsigned page_closed_calls;
 static int refuse_register(Widget w){reg_w=w;return -1;}
 static void counted_closed(void *self,uint32_t gen,uint32_t end){page_closed_calls++;ov_page_closed(self,gen,end);}
@@ -79,7 +79,7 @@ int main(void){
  assert(setlocale(LC_CTYPE,"C.UTF-8"));
  assert(mkdtemp(dir));
  snprintf(tile_folder,sizeof tile_folder,"%s",dir);
- /* CLASS-2: the picker's build fails after CTK_window_new: opened() fails atomically. The window
+ /* the picker's build fails after CTK_window_new: opened() fails atomically. The window
   * is destroyed exactly once, closed() never runs, nothing of the page stays, the slot is NONE. */
  reset(100,255);slot_start();
  {int (*old_reg)(Widget)=ub_register_window;unsigned p0=ovm.publications;
@@ -92,7 +92,7 @@ int main(void){
   {uint32_t g=ub_ov_open(&ovm,&counted_picker,UB_OV_REPLACE);
    assert(g&&m.active&&m.overlay&&m.ov_gen==g);overlay_key(KEY_BACK);assert(ovm.state==UB_OV_S_NONE&&page_closed_calls==1&&!m.active);}}
  cases++;
- /* CLASS-2: the very first allocation fails (CTK_window_new returns none): the same atomic
+ /* the very first allocation fails (CTK_window_new returns none): the same atomic
   * failure; nothing of the overlay stays in the page state, so OPTIONS previews work after */
  {struct descriptor *d;unsigned c0=page_closed_calls;
   reset(100,255);slot_start();fail_window_new=1;
@@ -118,14 +118,14 @@ int main(void){
   ub_get_ctx=old_ctx;m.overlay=0;m.active=0;m.pending=0;m.pending_op=0;m.ctx=0;m.owner=0;}
  cases++;
  /* the OPTIONS root destroyed (GTK "destroy") while an overlay
-  * holds the mailbox: only the root's records go, the overlay's request stays its own */
+  * awaits a listing: only the root's records go, the overlay's request stays its own */
  {Widget owner=(Widget)(uintptr_t)context;
   reset(100,255);m.owner=owner;m.count=2;m.overlay=1;m.active=1;m.pending=1;m.pending_op=UB_SUB_Q_LIST;
   owner_destroyed(owner,0);
   assert(!m.owner&&!m.count&&m.pending==1&&m.pending_op==UB_SUB_Q_LIST&&m.overlay&&m.active);
   m.overlay=0;m.active=0;m.pending=0;m.pending_op=0;}
  cases++;
- /* CLASS-2: the timer and the four native hooks nested inside opened() and inside key() */
+ /* the timer and the four native hooks nested inside opened() and inside key() */
  {int (*old_router)(void)=ub_original_key_router;void (*old_refresh)(void)=ub_original_refresh;unsigned int (*old_builder)(int)=ub_original_root_builder;uint32_t g;
   reset(100,255);slot_start();ub_original_key_router=nest_stock_router;ub_original_refresh=nest_stock_refresh;ub_original_root_builder=nest_stock_builder;
   g=ub_ov_open(&ovm,&nest_picker,UB_OV_REPLACE);
@@ -181,7 +181,7 @@ int main(void){
  /* 7. A failed tile write is retried on a later build (bounded, TILE_TRIES). */
  tile_failures=2;tile_opens=0;
  assert(!tile_ready()&&tile_opens==1);assert(!tile_ready()&&tile_opens==2);
- assert(tile_ready()&&tile_opens==10);assert(tile_ready()&&tile_opens==10);cases++;
+ assert(tile_ready()&&tile_opens==14);assert(tile_ready()&&tile_opens==14);cases++;   /* 2 failed + 6 images (audio, subs, helper and their focus) in 2 sizes */
 
  /* 9. "Save log to USB" is offered only while the log module runs (the SYSTEM topic's log mode is
   * not OFF); with save=always the row says so and pressing it sends nothing. */
@@ -202,12 +202,14 @@ int main(void){
   * another value sends a SET_OPTION for its option */
  {int32_t v[UB_SYS_O_LAST+1];unsigned opened=0;
   for(unsigned i=0;i<=UB_SYS_O_LAST;i++){v[i]=-1;}
-  v[UB_SYS_O_BD_REGION]=0;v[UB_SYS_O_DVD_REGION]=0;v[UB_SYS_O_NETFLIX_KEY]=0;v[UB_SYS_O_AUTO_OFF]=0;v[UB_SYS_O_CPU_OPTIMIZE]=0;v[UB_SYS_O_DVD_PAL]=0;v[UB_SYS_O_UOP]=0;
+  v[UB_SYS_O_BD_REGION]=0;v[UB_SYS_O_DVD_REGION]=0;v[UB_SYS_O_NETFLIX_KEY]=0;v[UB_SYS_O_AUTO_OFF]=0;v[UB_SYS_O_CPU_OPTIMIZE]=0;v[UB_SYS_O_DVD_PAL]=0;v[UB_SYS_O_UOP]=0;v[UB_SYS_O_SFTP]=0;v[UB_SYS_O_DARK_MENUS]=0;
+  sys_feed_fresh_queue();   /* one queued choice per list; the client's queue (UB_BUS_CLIENT_QUEUE) is emptied when full */
   memset(&m,0,sizeof m);m.kind=PAGE_HELPER;
   sys_feed_init(UB_SYS_F_CPU_ENABLED,UB_SYS_LOG_MENU,v);sys_feed_send();
   for(unsigned kind=0;kind<DROP_KINDS;kind++){
    const struct option_drop *d=option_drop(kind);uint32_t before;unsigned n;const struct hm_choice *c;
    if(!d){assert(kind==DROP_NONE||kind==DROP_SUBS||kind==DROP_BRIGHTNESS);continue;}
+   if(opened&&opened%UB_BUS_CLIENT_QUEUE==0)sys_feed_fresh_queue();
    open_drop(kind);assert(m.drop_kind==kind);
    c=hm_choices(d->list,&n);assert(n>1);
    m.drop_sel=c[0].value==0?1:0;before=hl.model.opt[d->option].ticket;
@@ -285,13 +287,50 @@ int main(void){
   m.selected=0;choose_helper();m.drop_kind=DROP_UOP;helper_drop_check();assert(m.drop_kind==DROP_NONE);
   memset(&m,0,sizeof m);cases++;}
  /* 9g. Every row at once (an NTSC-only unit, both new rows offered, every module on): PAL DVD, then
-  * Unlock disc controls, right after DVD region; HELPER_ROWS holds them all */
+  * Unlock disc controls, right after DVD region; HELPER_ROWS holds them all with the two rows only apl_meda_dvdv
+  * adds (Synchronization, Character Code: room_ui_test), absent here (no player serves) */
  {unsigned ids[HELPER_ROWS],n;int32_t v[UB_SYS_O_LAST+1];
   for(unsigned i=1;i<=UB_SYS_O_LAST;i++){v[i]=0;}v[0]=-1;
   memset(&m,0,sizeof m);m.kind=PAGE_HELPER;m.extsub=1;
   sys_feed_init(UB_SYS_F_REMOTE_KEYS|UB_SYS_F_POWER_READY|UB_SYS_F_CPU_ENABLED|UB_SYS_F_SSH_ENABLED,UB_SYS_LOG_MENU,v);sys_feed_send();
   n=helper_rows(ids);
-  assert(n==HELPER_ROWS&&ids[0]==H_ROOM&&ids[1]==H_REGION&&ids[2]==H_DVD&&ids[3]==H_PAL&&ids[4]==H_UOP&&ids[5]==H_NETFLIX&&ids[n-1]==H_SAVE);
+  assert(n==HELPER_ROWS-2u&&ids[0]==H_ROOM&&ids[1]==H_REGION&&ids[2]==H_DVD&&ids[3]==H_PAL&&ids[4]==H_UOP&&ids[5]==H_NETFLIX&&ids[n-1]==H_SAVE);
+  memset(&m,0,sizeof m);cases++;}
+ /* 9h. SFTP: one row after SSH, its value Off/On; OK opens the SFTP view; Up/Down between its two acting rows; OK on
+  * New password sends that action (not the option); OK on SFTP opens its On/Off list; Return closes the list, then the
+  * view (the page stays: PK_DONE, never PK_CLOSE from the view) */
+ {unsigned ids[HELPER_ROWS],n,k;int32_t v[UB_SYS_O_LAST+1];char buf[64];uint32_t t,o;
+  for(unsigned i=0;i<=UB_SYS_O_LAST;i++){v[i]=-1;}
+  v[UB_SYS_O_BD_REGION]=0;v[UB_SYS_O_SFTP]=UB_SYS_OFF;
+  sys_feed_fresh_queue();memset(&m,0,sizeof m);m.kind=PAGE_HELPER;
+  sys_feed_init(UB_SYS_F_SSH_ENABLED,UB_SYS_LOG_OFF,v);sys_feed_send();n=helper_rows(ids);
+  for(k=0;k<n&&ids[k]!=H_SFTP;k++){}
+  assert(k<n&&k>0&&ids[k-1]==H_SSH&&ids[k+1]==H_LOG&&!strcmp(helper_text(H_SFTP),"SFTP")&&!strcmp(helper_value(H_SFTP,buf,sizeof buf),"Off"));
+  m.selected=k;choose_helper();assert(m.sftp_view&&m.sftp_sel==0);
+  assert(page_key(KEY_DOWN)==PK_DONE&&m.sftp_sel==1&&page_key(KEY_DOWN)==PK_DONE&&m.sftp_sel==0&&page_key(KEY_UP)==PK_DONE&&m.sftp_sel==1);
+  t=hl.model.act[UB_SYS_A_SFTP_NEW_PASS].ticket;o=hl.model.opt[UB_SYS_O_SFTP].ticket;
+  assert(page_key(KEY_OK)==PK_DONE&&hl.model.act[UB_SYS_A_SFTP_NEW_PASS].ticket!=t&&hl.model.opt[UB_SYS_O_SFTP].ticket==o);
+  assert(page_key(KEY_UP)==PK_DONE&&m.sftp_sel==0&&page_key(KEY_OK)==PK_DONE&&m.drop_kind==DROP_SFTP);
+  assert(page_key(KEY_BACK)==PK_DONE&&m.drop_kind==DROP_NONE&&m.sftp_view);
+  assert(page_key(KEY_BACK)==PK_DONE&&!m.sftp_view);
+  memset(&m,0,sizeof m);cases++;}
+ /* 9h. The Blu-ray region list is Player default, A, B, C, A+B+C: the former Auto (value 0, a number
+  * the wire never reuses) is not a choice, in the list or in the row's words; the list opens on the
+  * current value */
+ {static const struct hm_choice want[]={{UB_SYS_BD_STOCK,"Player default"},{UB_SYS_BD_A,"A"},{UB_SYS_BD_B,"B"},{UB_SYS_BD_C,"C"},{UB_SYS_BD_ABC,"A+B+C"}};
+  unsigned n,i;const struct hm_choice *c=hm_choices(HM_LIST_REGION,&n);int32_t v[UB_SYS_O_LAST+1];char buf[64];
+  assert(n==sizeof want/sizeof *want);
+  for(i=0;i<n;i++)assert(c[i].value==want[i].value&&!strcmp(c[i].label,want[i].label));
+  assert(!strcmp(hm_choice_label(HM_LIST_REGION,UB_SYS_BD_AUTO),"-"));
+  for(i=0;i<=UB_SYS_O_LAST;i++){v[i]=-1;}
+  memset(&m,0,sizeof m);m.kind=PAGE_HELPER;
+  for(int32_t value=UB_SYS_BD_AUTO;value<=UB_SYS_BD_ABC;value++){
+   v[UB_SYS_O_BD_REGION]=value;sys_feed_init(0,UB_SYS_LOG_OFF,v);
+   feed_snap.facts.disc_region=2;feed_snap.facts.player_region=2;sys_feed_send();   /* a B disc on a B player */
+   assert(!strstr(helper_value(H_REGION,buf,sizeof buf),"Auto"));
+   open_drop(DROP_REGION);assert(m.drop_kind==DROP_REGION&&m.drop_count==5&&c[m.drop_sel].value==(value==UB_SYS_BD_AUTO?UB_SYS_BD_STOCK:value));
+   m.drop_kind=DROP_NONE;
+  }
   memset(&m,0,sizeof m);cases++;}
  /* 10. CTK text: complete valid UTF-8 only, at most UI_TEXT_CHARS characters. */
  assert(!strcmp(ui_display(row,sizeof row,"abc\xc3",UI_TEXT_CHARS),"abc?"));
@@ -323,7 +362,7 @@ int main(void){
  /* a cut row: its whole name is shown under the list */
  assert(converts(widget(m.info)->text)&&strstr(widget(m.info)->text,"nnnnnnnnnnnnnnnnnnnn"));
  strcpy(subs_view.items[0].path,"/mnt/usb/nnn\xc3");render();assert(!strcmp(widget(m.rows[0])->text,"nnn?"));cases++;
- /* D5 (G1): a loaded file's loss line is the strip's own second line, each line cut on its own; the focused name gets
+ /* a loaded file's loss line is the strip's own second line, each line cut on its own; the focused name gets
   * the lines left (one at the root, none under the folder line); another notice ends the loss line */
  {static const char *const loaded="Loaded long.srt   OPTION: back to the film",*loss="Right-to-left text is shown left to right";
   const char *t,*nl;unsigned lines;
@@ -344,7 +383,7 @@ int main(void){
   strcpy(subs_view.dir,"/mnt/usb");snprintf(subs_view.items[0].path,UB_PATH_BYTES,"/mnt/usb/%s",name);
   ui_copy(m.notice,"Subtitles on   OPTION: back to the film",sizeof m.notice);render();t=widget(m.info)->text;
   assert(!strstr(t,loss)&&strstr(t,"nnnnnnnnnn"));
-  /* M1: a one-line notice stays the strip's first line while a listing runs or a partial list is
+  /* a one-line notice stays the strip's first line while a listing runs or a partial list is
    * shown; neither replaces it (the else-chain belongs to the notice, not to its loss line) */
   ui_copy(m.notice,"Subtitles on   OPTION: back to the film",sizeof m.notice);
   m.pending=1;m.pending_op=UB_SUB_Q_LIST;render();t=widget(m.info)->text;
@@ -360,7 +399,7 @@ int main(void){
   memset(&notice2,0,sizeof notice2);cases++;}
 
  close_child(0);
- for(unsigned i=0;i<4;i++)for(unsigned hd=0;hd<2;hd++){char path[160];snprintf(path,sizeof path,"%s/ub820_tile_%s%s.png",dir,tile_files[i].name,hd?"_HD":"");unlink(path);}
+ for(unsigned i=0;i<sizeof tile_files/sizeof *tile_files;i++)for(unsigned hd=0;hd<2;hd++){char path[160];snprintf(path,sizeof path,"%s/ub820_tile_%s%s.png",dir,tile_files[i].name,hd?"_HD":"");unlink(path);}
  assert(!rmdir(dir));
  printf("ui_fixes_test passed (%u scenarios)\n",cases);return 0;
 }

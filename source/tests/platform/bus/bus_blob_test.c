@@ -1,4 +1,4 @@
-/* The blob lane (platform/bus/blob.c, blob_reap.c): tests B1-B8 of the bus test plan on the host
+/* The blob lane (platform/bus/blob.c, blob_reap.c): tests B1-B8 on the host
  * with ASan, UBSan and the alignment sanitizer. B5 runs the handoff by mutation through the real
  * server and client; B7 kills a real publisher process. */
 #include "tests/platform/bus/bus_fixture.h"

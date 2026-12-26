@@ -81,24 +81,36 @@ static void scan(void){
 static int pid_of(const char *name){for(unsigned i=0;i<name_count;i++)if(!strcmp(names[i].name,name))return names[i].pid;return 0;}
 int ub_process_pid(const char *process){want(process);return pid_of(process);}   /* scanned from the next tick on */
 static unsigned long long birth(int pid){unsigned long long start=0;return proc_stat(pid,0,0,&start)?start:0;}
-/* Executable hash per process instance, shared by all parts. */
+/* Executable hash per process instance, shared by all parts. The file behind it is hashed once
+ * per (dev, ino, size) through the one cache (ub_file_identity): apl_bdv alone is 9 MB, and every
+ * BD start runs it. */
 static struct { int pid; unsigned long long born; char sha[65]; } hashes[UB_HASHES];
-/* The player's programs live on the read-only romfs/cramfs: within a boot a
- * file's (dev, ino, size) names its content, so each file is hashed once, not
- * once per process (apl_bdv alone is 9 MB, and every BD start runs it). */
-static struct { unsigned long long dev,ino; long long size; char sha[65]; } files[UB_HASHES];
 static const char *exe_hash(int pid,unsigned long long born){
- static unsigned next,next_file;char path[64];unsigned i;struct ub_stat st;
+ static unsigned next;char path[64];unsigned i;struct ub_file_sha f;
  for(i=0;i<UB_HASHES;i++)if(hashes[i].pid==pid&&hashes[i].born==born)return hashes[i].sha;
  snprintf(path,sizeof path,"/proc/%d/exe",pid);
- if(ub_stat(path,&st))return 0;
- for(i=0;i<UB_HASHES;i++)if(files[i].size&&files[i].dev==st.dev&&files[i].ino==st.ino&&files[i].size==st.size)break;
- if(i==UB_HASHES){
-  i=next_file++%UB_HASHES;files[i].size=0;
-  if(ub_hash_file(path,files[i].sha))return 0;
-  files[i].dev=st.dev;files[i].ino=st.ino;files[i].size=st.size;
+ if(ub_file_identity(path,&f))return 0;
+ {unsigned j=next++%UB_HASHES;memcpy(hashes[j].sha,f.sha,65);hashes[j].pid=pid;hashes[j].born=born;return hashes[j].sha;}
+}
+/* The gate's verdicts on a program build: the first instance of a build in this run says them at
+ * UB_ALWAYS, for every part it decides for; later instances of that build (bdplay starts per
+ * disc) at info level. A refusal's full evidence (the file, the hash it saw, the pins) goes with
+ * the first refusal of that build; every other refusal names the hash it saw. A full table says everything at UB_ALWAYS, with evidence: nothing
+ * is dropped for want of room. */
+static struct { char sha[65]; int pid; unsigned long long born; int refusal_said; } verdicts[UB_HASHES];
+static unsigned verdict_count;
+/* The log level of a verdict on build sha in instance (pid, born); *detail: 1 when a refusal
+ * should carry its evidence (refusal: this verdict is one). */
+static int verdict_level(const char *sha,int pid,unsigned long long born,int refusal,int *detail){
+ unsigned i;
+ for(i=0;i<verdict_count&&strcmp(verdicts[i].sha,sha);i++){}
+ if(i==verdict_count){
+  if(verdict_count==UB_HASHES){*detail=refusal;return UB_ALWAYS;}
+  memcpy(verdicts[i].sha,sha,65);verdicts[i].pid=pid;verdicts[i].born=born;verdicts[i].refusal_said=0;verdict_count++;
  }
- {unsigned j=next++%UB_HASHES;memcpy(hashes[j].sha,files[i].sha,65);hashes[j].pid=pid;hashes[j].born=born;return hashes[j].sha;}
+ *detail=refusal&&!verdicts[i].refusal_said;
+ if(refusal)verdicts[i].refusal_said=1;
+ return *detail||(verdicts[i].pid==pid&&verdicts[i].born==born)?UB_ALWAYS:UB_INFO;
 }
 
 static unsigned change_order;
@@ -377,9 +389,18 @@ static void tick(struct ub_part *p){
    * without one where ub_firmware_match accepts the file. */
   const struct ub_payload_variant *v=p->payload?ub_payload_variant(p->payload,h):0;
   int match=p->payload?(v?(strcmp(h,p->sha256)?185:182):0):ub_firmware_match(h,p->sha256);
+  int detail,level;
   t->verified=match?1:-1;
-  if(t->verified<0)ub_log(p->module,UB_ALWAYS,"%s PID%d hash is not a supported 1.82 or 1.85 build; part '%s' makes no changes",p->process,t->pid,p->name);
-  else if(match==185)ub_log(p->module,UB_ALWAYS,"%s PID%d is a supported 1.85 build%s; part '%s' runs (not confirmed on a player)",p->process,t->pid,v&&v!=p->payload->variants?" (its own 1.85 addresses)":"",p->name);
+  if(t->verified<0||match==185){
+   level=verdict_level(h,t->pid,t->born,t->verified<0,&detail);
+   if(t->verified<0){
+    char path[64],seen[256];const char *a,*b;
+    if(detail){snprintf(path,sizeof path,"/proc/%d/exe",t->pid);ub_firmware_pins(p->payload,p->sha256,&a,&b);ub_firmware_describe(seen,sizeof seen,path,h,a,b);}
+    else snprintf(seen,sizeof seen,"sha %.16s; evidence above",h);   /* every refusal names the hash it saw */
+    ub_log(p->module,level,"%s PID%d hash is not a supported 1.82 or 1.85 build (%s); part '%s' makes no changes",p->process,t->pid,seen,p->name);
+   }
+   else ub_log(p->module,level,"%s PID%d is a supported 1.85 build%s; part '%s' runs (not confirmed on a player)",p->process,t->pid,v&&v!=p->payload->variants?" (its own 1.85 addresses)":"",p->name);
+  }
  }
  (void)0;
 }
@@ -477,6 +498,40 @@ static void identity(void){
           UB_HELPER_VERSION,(unsigned)UB_BUILD_ID,ub_engage_firmware(),sha,(int)getpid());
  ub_log_identity_set(text);
 }
+#ifndef UB_FIRMWARE_BIN_DIR
+#define UB_FIRMWARE_BIN_DIR "/usr/dtvrec/bin"   /* the player's programs; host tests point it elsewhere */
+#endif
+/* The firmware check: one line per program a part acts on (enabled or not), which pinned build
+ * its file is: "1.82", "1.85" or "unknown" with the evidence (path, the hash seen, size, the
+ * pins). The pins are those the gate checks the parts against (ub_firmware_pins); the hashes go
+ * through the one cache, so the launch plans and the gate reuse them. */
+static const struct ub_part *first_part(const char *process){
+ struct ub_module *m;struct ub_part *p;
+ FOR_PARTS(m,p)if(p->process&&!strcmp(p->process,process))return p;
+ return 0;
+}
+static void program_pins(const char *process,const char **pin182,const char **pin185){
+ struct ub_module *m;struct ub_part *p;
+ *pin182=*pin185=0;
+ FOR_PARTS(m,p)if(p->process&&!strcmp(p->process,process)){
+  const char *a,*b;ub_firmware_pins(p->payload,p->sha256,&a,&b);
+  if(!*pin182)*pin182=a;
+  if(!*pin185)*pin185=b;
+ }
+}
+static void firmware_check(void){
+ struct ub_module *m;struct ub_part *p;
+ FOR_PARTS(m,p){
+  const char *a,*b,*status;char path[160],seen[256];struct ub_file_sha f;int readable;
+  if(!p->process||first_part(p->process)!=p)continue;   /* one line per program */
+  program_pins(p->process,&a,&b);
+  snprintf(path,sizeof path,"%s/%s",UB_FIRMWARE_BIN_DIR,p->process);
+  readable=!ub_file_identity(path,&f);
+  status=!readable?"unknown":a&&!strcmp(f.sha,a)?"1.82":b&&!strcmp(f.sha,b)?"1.85":"unknown";
+  if(strcmp(status,"unknown"))ub_log("core",UB_ALWAYS,"firmware check: %s %s (sha %.16s, %lld B)",p->process,status,f.sha,f.size);
+  else{ub_firmware_describe(seen,sizeof seen,path,readable?f.sha:0,a,b);ub_log("core",UB_ALWAYS,"firmware check: %s unknown (%s)",p->process,seen);}
+ }
+}
 void ub_core_start(void){
  struct ub_module *m;struct ub_part *p;
  identity();
@@ -494,6 +549,7 @@ void ub_core_start(void){
  ub_config_load();
  ub_log_level=UB_ALWAYS; /* raised by the log module when it is enabled */
  FOR_PARTS(m,p){p->module=m->id;if(m->enabled&&p->process)want(p->process);}
+ firmware_check();   /* before the modules start: their first hashes come from its cache */
  for(struct ub_module *const *mm=ub_modules;(m=*mm);mm++){
   char opts[256];size_t n=0;opts[0]=0;
   for(const struct ub_option *o=m->options;o&&o->key&&n<sizeof opts;o++)n+=(size_t)snprintf(opts+n,sizeof opts-n," %s=%d",o->key,*o->value);
@@ -580,9 +636,10 @@ int main(int argc,char **argv){
  if(argc>=2&&!strcmp(argv[1],"--poke")){
   return ub_poke_command(argc,argv,ub_mem_write,ub_mem_read,stdout,stderr);
  }
- /* engage ctl dump | trace: a CTL client of the running engage, never a second start */
- {int rc=ub_bus_ctl_main(argc,argv);if(rc>=0)return rc;}
+ /* a module's own command line first (no public module claims "ctl"; a diagnostic build's diag module adds
+  * ctl commands); then engage ctl dump | trace: a CTL client of the running engage, never a second start */
  for(struct ub_module *const *mm=ub_modules;(m=*mm);mm++){int rc;if(m->command&&(rc=m->command(argc,argv))>=0)return rc;}
+ {int rc=ub_bus_ctl_main(argc,argv);if(rc>=0)return rc;}
  detach=ub_core_detach(0,0);                        /* nothing of the starting player process is kept */
  lock=ub_core_enter(UB_LOCK);if(lock<0)return 0;   /* a second start ends here (see ub_core_enter) */
  ub_log_open();

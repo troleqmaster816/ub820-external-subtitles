@@ -21,7 +21,7 @@ enum { ENC_ASK = 1, ENC_ROW = 2 };   /* open_encoding: the question, the Charact
 /* ---- picker.c: the page's part the host draws and routes ---- */
 unsigned int sub_rows(void);              /* the rows the list shows now */
 void render_subs(void);
-int create_subs_widgets(int y0);
+int create_subs_widgets(void);            /* the header, strip and key bar (the rows and the bar: the host's window) */
 void place_focus(void);                   /* after a new list */
 int subs_key(unsigned int key);           /* PK_*: a key on the list or its header */
 void picker_load(void);                   /* the saved view and order, when the page opens */
@@ -58,6 +58,7 @@ int room_shown(void);
 
 /* ---- timing.c ---- */
 void open_timing(void);
+const struct ub_ov_modal *timing_modal(void);  /* the timing window, for a page that replaces itself with it */
 void timing_tick(void);
 int timing_value(int *ms,unsigned int *caps);
 void timing_format(int ms,char *out,size_t cap);
@@ -65,6 +66,7 @@ int timing_shown(void);
 
 /* ---- encoding.c ---- */
 void open_encoding(int mode);
+const struct ub_ov_modal *encoding_modal_for(int mode);   /* the same window when the core admits it now, else 0 */
 void enc_tick(void);
 unsigned int enc_row_state(int file);
 const char *enc_row_value(int file);

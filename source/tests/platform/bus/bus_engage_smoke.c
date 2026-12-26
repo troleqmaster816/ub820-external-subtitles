@@ -1,5 +1,5 @@
 /* The bus in engage's flavour (static glibc 2.39, 64-bit time, platform/os/linux44.c), run under
- * qemu-arm -strace by the job bus_payload_arm (G1): the server, the one-shot report, the blob
+ * qemu-arm -strace by the job bus_payload_arm: the server, the one-shot report, the blob
  * lane with its reaper and engage ctl, so linux44_check sees them linked and the trace sees
  * them run. Built with UB_BUS_TEST_PATHS: the stock executables are links in a private
  * directory, as in every bus test.

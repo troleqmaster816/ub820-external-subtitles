@@ -168,7 +168,7 @@ int main(void) {
 
  _Static_assert(UB_OV_LEASE_MS == UB_KEY_AHEAD_MAX_MS, "lease ahead bound");
  _Static_assert(UB_OV_TAIL_MS < UB_KEY_AHEAD_MAX_MS && UB_OV_RENEW_MS < UB_OV_LEASE_MS, "deadlines");
- _Static_assert(UB_OV_KINDS == 7 && UB_OV_KIND_ENC_ROW == 6, "kinds are frozen");
+ _Static_assert(UB_OV_KINDS == 8 && UB_OV_KIND_ENC_ROW == 6 && UB_OV_KIND_AUDIO == 7, "kinds are frozen: append only");
  _Static_assert(sizeof(struct ub_ui_loop) == UB_UI_LOOP_STORAGE && UB_UI_LOOP_STORAGE == 1024u, "loop storage");
  if (fails) printf("key_route_check FAILED: %d cases\n", fails);
  else printf("key_route_check passed (routing rows, held disposition, power report codec)\n");

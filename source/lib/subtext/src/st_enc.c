@@ -52,17 +52,17 @@ static int is_utf8(const uint8_t *in, uint32_t n) {
  *  - case: a capital right after a lowercase letter -4, a capital inside an all-capital
  *    word +1; Latin: a lowercase letter before an ASCII capital, or a capital before an
  *    ASCII capital and a lowercase letter, -4;
- *  - order: Western pages, three non-ASCII letters in a row -3 (no Western language
- *    writes that); other scripts, a letter touching an ASCII letter -3 (words do not mix
- *    scripts); Cyrillic, a short i after a consonant, a hard or soft sign after a vowel
+ *  - order: Western pages, three consecutive non-ASCII letters score -3.
+ *    For other scripts a letter next to an ASCII letter scores -3.
+ *    For Cyrillic, a short i after a consonant, a hard or soft sign after a vowel
  *    or at a word's start, a yeru at a word's start, -3 (Hebrew read through CP1251);
  *  - typographic punctuation +1 (Spanish inverted marks before a letter +2; the euro +1,
  *    the generic currency sign -3); other symbols -1; C1 controls, undefined bytes -6;
  *  - t-caron alone between non-letters (ISO-8859-2's reading of CP1252 guillemets) -1.
- * A code page scores as its best language; the best page wins, ties to the earlier
- * (the order below: the pages most subtitles use first). Accuracy on a corpus (uchardet's
- * test texts in every page that holds them, local Polish subtitles): analysis
- * encodings-20261130/measure. */
+ * A code page takes the score of its best language. The highest score wins.
+ * In a tie, prefer the earlier entry in the code page table below. This makes
+ * table order significant even when two pages decode the input identically.
+ * Confidence compares distinct readings (see the scoring loop below). */
 enum { SC_LATIN, SC_CYRILLIC, SC_GREEK, SC_HEBREW, SC_ARABIC };
 struct st_lang { const char *name; uint8_t script; const uint16_t *letters, *rare; };   /* lowercase, 0-terminated; rare: of letters */
 static const uint16_t L_PL[] = {0x105,0x107,0x119,0x142,0x144,0xF3,0x15B,0x17A,0x17C,0};
@@ -319,7 +319,7 @@ static uint32_t detect8(const uint8_t *in, uint32_t n, uint32_t *confidence) {
 /* GB2312 by the strong test: at least 4 runs of bytes >= 0x80, 90 % of them of even length
  * (a Chinese line is whole pairs; a Cyrillic, Greek or Hebrew word between spaces is as
  * often odd), 80 % of the high bytes in pairs of common Chinese (punctuation rows A1-A3,
- * level-1 hanzi B0-D7) and 8 pairs at least. 0 false hits on the test corpus, KOI8-R too. */
+ * level-1 hanzi B0-D7) and 8 pairs at least. */
 int st_gb2312_strong(const uint8_t *in, uint32_t n) {
  uint32_t i, hi = 0, ok = 0, runs = 0, even = 0, run = 0, pairs = 0;
  for (i = 0; i <= n; i++) {

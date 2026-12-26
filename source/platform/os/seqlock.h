@@ -1,6 +1,6 @@
 /* The one single-writer sequence lock of Helper, for snapshots made of u32
- * words. Users: apl_meda_bdplay's clock thread and Draw box (hosts/bdplay/media_clock.h) and its output-profile
- * observer (hosts/bdplay/output_observer.h); the key lease's two snapshots CL0 and CL1 (platform/bus/keys.c,
+ * words. Users: apl_meda_bdplay's clock thread and Draw box (features/subtitles/host/media_clock.h) and its output-profile
+ * observer (features/subtitles/present/output_observer.h); the key lease's two snapshots CL0 and CL1 (platform/bus/keys.c,
  * the key channel). The shape:
  *     writer   seq = seq | 1          (odd while the words change; an odd seq found here was left by a writer
  *              fence(release)          that died mid-update, and this write repairs it) -> dmb ish

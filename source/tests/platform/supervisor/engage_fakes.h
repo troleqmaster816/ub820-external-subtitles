@@ -29,6 +29,7 @@ static struct {
  uint32_t act_chg[UB_SYS_A_LAST + 1], opt_chg[UB_SYS_O_LAST + 1];
  int32_t requested[UB_SYS_O_LAST + 1];
  uint32_t flags; uint8_t log_mode, disc_region, player_region, ssh_running, cpu_effective; int32_t ssh_code;
+ uint8_t sftp_ip[4], sftp_flags; uint16_t sftp_port; unsigned sftp_facts;
  unsigned changed;
  /* CONFIG */
  struct { const struct ub_option *o; int value; unsigned urgency; uint32_t chg; int cas, expect; } stage[FX_STAGES];
@@ -74,6 +75,7 @@ void ub_sys_log_mode(uint8_t m) { fx.log_mode = m; }
 void ub_sys_facts_region(uint8_t d, uint8_t p) { fx.disc_region = d; fx.player_region = p; }
 void ub_sys_facts_ssh(uint8_t r, int32_t c) { fx.ssh_running = r; fx.ssh_code = c; }
 void ub_sys_facts_cpu(uint8_t e) { fx.cpu_effective = e; }
+void ub_sys_facts_sftp(const uint8_t ip[4], uint16_t port, uint8_t flags) { memcpy(fx.sftp_ip, ip, 4); fx.sftp_port = port; fx.sftp_flags = flags; fx.sftp_facts++; }
 void ub_sys_changed(void) { fx.changed++; }
 #endif
 

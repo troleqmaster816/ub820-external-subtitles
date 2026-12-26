@@ -1,5 +1,5 @@
-/* The saved copy of the one RAM log (platform/log ub_log_snapshot;
- * and 10 LG4):
+/* Check the saved copy of the RAM log (platform/log, ub_log_snapshot).
+ * Cover the following combinations of rotation, budget and identity.
  *   newest     predecessor and current larger than the budget: all of the current segment and the
  *              newest part of the predecessor that fills the rest, in file order, starting at a line;
  *              the last line of the current segment (a crash line) is always in it;

@@ -97,7 +97,7 @@ static void test_srt(void) {
  CHECK(cue_is(&s, 2, T(0,0,5,500), T(0,0,6,0), "Bez pustej linii"));
  CHECK(cue_is(&s, 3, T(1,2,3,4), T(1,2,4,0), "Godzina"));
  CHECK(s.report.skipped == 1 && s.report.orphan == 1 && s.report.empty == 1 && !s.report.bad_timing);   /* end < start lost;
-                                                    * "nonsense line" in no cue: orphan (R-ORPH-T); empty: nothing lost */
+                                                    * "nonsense line" in no cue: orphan; empty: nothing lost */
  st_subs_release(&s);
  CHECK(h.used == 0);
 
@@ -112,7 +112,7 @@ static void test_srt(void) {
   k = st_subs_at(&s, T(0,1,40,0), act, 8, &nx); CHECK(k == 1 && act[0] == 0 && nx == T(0,5,0,0));
   k = st_subs_at(&s, T(0,0,30,0), act, 8, &nx); CHECK(k == 0 && nx == T(0,1,0,0));
   k = st_subs_at(&s, T(0,5,0,0), act, 8, &nx); CHECK(k == 0 && nx == INT64_MAX);
-  k = st_subs_at(&s, T(0,1,12,0), act, 1, &nx); CHECK(k == 1 && act[0] == 0 && nx == T(0,1,15,0));   /* cap keeps the earliest (D8) */
+  k = st_subs_at(&s, T(0,1,12,0), act, 1, &nx); CHECK(k == 1 && act[0] == 0 && nx == T(0,1,15,0));   /* cap keeps the earliest */
  }
  st_subs_release(&s);
 
@@ -149,8 +149,8 @@ static void test_srt(void) {
 /* What a parse costs: the two line buffers, the cue array and the text, each exactly; the
  * sort (here of 1000 cues in reverse order) adds nothing, and the line buffers are freed
  * before max_end is made. */
-/* D5: what a parse loses is counted. A timing line that does not parse loses its cue (its
- * text is not glued to the cue before); dialogue with an arrow is text. */
+/* Count malformed timing blocks after a blank line as skipped cues.
+ * Inside a cue, dialogue containing an arrow remains text. */
 static void test_srt_losses(void) {
  struct st_heap h = {1u << 24, 0, 0};
  struct ub_st_subs s;
@@ -171,7 +171,7 @@ static void test_srt_losses(void) {
  st_subs_release(&s);
  CHECK(h.used == 0);
 }
-/* F8: the two passes must agree; a fill pass that ends with another cue count than the dry
+/* The two passes must agree; a fill pass that ends with another cue count than the dry
  * pass counted fails closed (nothing kept, nothing leaked), whatever made them differ */
 static void force_more(uint32_t *cues, struct ub_st_parse_report *seen) { (void)seen; (*cues)++; }
 /* the same cue count, another report: the report half of the check fails closed too */
@@ -216,7 +216,7 @@ static int tmp_parse_raw(const uint8_t *b, uint32_t n, struct st_heap *h, struct
 }
 /* a clear line is an empty cue: nothing lost (ABI 1.6) */
 #define TMP_CLEAR_COUNTED(s) ((s).report.empty == 1 && !(s).report.skipped)
-/* D2: the TMPlayer grammar (stock ESL's, ub_subtext_sniff.h) and the one recogniser. */
+/* The TMPlayer grammar shared with the recogniser in ub_subtext_sniff.h. */
 static int tmp_parse(const char *text, struct st_heap *h, struct ub_st_subs *s) {
  int rc = st_subs_build(h, UB_ST_FORMAT_TMPLAYER, (const uint8_t *)text, (uint32_t)strlen(text), UB_ST_ENC_UTF8, &LIM, s);
  if (!rc && (rc = st_subs_index(s))) st_subs_release(s);
@@ -381,7 +381,7 @@ static void test_fuzz(void) {
  }
 }
 
-static void test_utf32_bom(void) {   /* D6 (ABI 1.6): UTF-32 by its BOM is read (before: refused) */
+static void test_utf32_bom(void) {   /* ABI 1.6 adds BOM-based UTF-32 decoding */
  uint32_t c, b;
  CHECK(st_detect((const uint8_t *)"\xFF\xFE\0\0" "1\0\0\0", 8, 0, &c, &b) == UB_ST_ENC_UTF32LE && b == 4);
  CHECK(st_detect((const uint8_t *)"\0\0\xFE\xFF\0\0\0" "1", 8, 0, &c, &b) == UB_ST_ENC_UTF32BE && b == 4);
@@ -410,7 +410,7 @@ static void test_detect_more(void) {   /* Spanish CP1252, short Polish, Czech, G
  CHECK(det(de, sizeof de - 1, 0) == UB_ST_ENC_CP1252);
 }
 
-/* The added pages (one engine): a subtitle line in each is detected as that page
+/* Single-byte code pages: a subtitle line in each is detected as that page
  * and decodes to the exact UTF-8 (their layout stays left to right).
  * he1255_short is Hebrew that reads as Russian letters through CP1251 but for the Cyrillic
  * order rules (a short i after a consonant). */
@@ -1001,7 +1001,7 @@ static void test_srt_cases(void) {
    {"sniff_srt_long_first", 0, 0, srt_f2r, srt_f2r_n, 1, 2, {{1000, 1, 0, "10:30:00: dialogue"}, {3000, 2, 0, "Next"}}, 0, 0, 0, 0, 0},
    {"sniff_feff_utf32le", 0, 0, srt_u32le, srt_u32_n, 1, 1, {{1000, 0, 0, "A"}}, 0, 0, 0, 0, 0},
    {"sniff_feff_utf32be", 0, 0, srt_u32be, srt_u32_n, 1, 1, {{1000, 0, 0, "A"}}, 0, 0, 0, 0, 0},
-   /* R-ORPH-T: the odd byte's lone U+FFFD is a block in no cue without a timing-shaped line: orphan, not skipped */
+   /* The odd byte's lone U+FFFD is a block in no cue without a timing-shaped line: orphan, not skipped */
    {"orphan_t44b_odd_byte", 0, 0, srt_t44b, 0, 1, 1, {{1000, 1, 0, "A"}}, 0, 0, 0, 0, 1},
   };
   struct srt_case rr[sizeof raw / sizeof *raw];
@@ -1013,7 +1013,7 @@ static void test_srt_cases(void) {
 }
 
 /* the recogniser at its bounds (a line cut at UB_ST_SNIFF_LINE units, NULs, every unit layout,
- * EF BB BF in an 8-bit file) and two accepted residuals of the reader, pinned */
+ * EF BB BF in an 8-bit file) and two ambiguous cases with fixed expected readings */
 static uint8_t bnd[4][1200];
 static uint32_t bnd_units(uint8_t *o, const char *s, uint32_t size, int big) {   /* ASCII s as units */
  uint32_t n = 0, k;
@@ -1023,12 +1023,12 @@ static uint32_t bnd_units(uint8_t *o, const char *s, uint32_t size, int big) {  
 static void test_srt_bounds(void) {
  char why[160];
  uint32_t n, i;
- /* F1: a TMPlayer line (227 leading blanks) whose first 256 units end inside an SRT-looking end
+ /* A TMPlayer line (227 leading blanks) whose first 256 units end inside an SRT-looking end
     time "...02.1" (it goes on "234"): its start settles nothing, the next line decides */
  n = 0; memset(bnd[0], ' ', 227); n = 227;
  n += (uint32_t)sprintf((char *)bnd[0] + n, "00:00:01:000 --> 00:00:02.1234 x\n00:00:05:next\n");
  CHECK(ub_st_sniff(bnd[0], n, 1) == UB_ST_FORMAT_TMPLAYER);
- /* F1: a ':'-millisecond SRT timing line whose end time is past unit 256: not TMPlayer */
+ /* A ':'-millisecond SRT timing line whose end time is past unit 256: not TMPlayer */
  memset(bnd[1], ' ', 240); n = 240;
  n += (uint32_t)sprintf((char *)bnd[1] + n, "00:00:01:000 --> 00:00:02:000\nraz\n\n00:00:03:000 --> 00:00:04:000\ndwa\n");
  CHECK(ub_st_sniff(bnd[1], n, 1) == UB_ST_FORMAT_SRT);
@@ -1040,7 +1040,7 @@ static void test_srt_bounds(void) {
  CHECK(ub_st_sniff(bnd[2], 71, 1) == UB_ST_FORMAT_TMPLAYER);               /* text at unit 70, the line whole */
  memset(bnd[2] + 70, 'a', 229); bnd[2][299] = '\n';
  CHECK(ub_st_sniff(bnd[2], 300, 1) == UB_ST_FORMAT_NONE);                  /* the same line cut: unsettled */
- /* F2: EF BB BF is a U+FEFF only in UTF-8; in a CP1252 file it is three letters before a time */
+ /* EF BB BF is a U+FEFF only in UTF-8; in a CP1252 file it is three letters before a time */
  n = (uint32_t)sprintf((char *)bnd[3], "Caf\xE9\n\xEF\xBB\xBF" "00:00:01: Preamble\n\n1\n00:00:02,000 --> 00:00:03,000\nCaf\xE9\n");
  CHECK(ub_st_sniff(bnd[3], n, 1) == UB_ST_FORMAT_SRT);
  n = (uint32_t)sprintf((char *)bnd[3], "x\n\xEF\xBB\xBF" "00:00:01,000 --> 00:00:02,000\nA\n");
@@ -1055,10 +1055,10 @@ static void test_srt_bounds(void) {
    {"bounds_nul", 0, 0, (const uint8_t *)nul, sizeof nul - 1, 1, 1, {{1000, 1, 0, "AB"}}, 0, 0, 0, 0, 0},
    {"bounds_u16be_bom", 0, 0, bnd[0], 0, 1, 1, {{1000, 1, 0, "Zwei"}}, 0, 0, 0, 0, 0},
    {"bounds_u16le_nobom", 0, 0, bnd[1], 0, 1, 1, {{1000, 1, 0, "Zwei"}}, 0, 0, 0, 0, 0},
-   /* residual F4 (R1): an untimed note after an empty cue's blank is that cue's text */
+   /* An untimed note after an empty cue's blank is that cue's text */
    {"residual_r1_footer", 0, 0, (const uint8_t *)"1\n00:00:01,000 --> 00:00:02,000\n\nSubtitles by X\n", 46, 1, 1,
     {{1000, 1, 0, "Subtitles by X"}}, 0, 0, 0, 0, 0},
-   /* residual F3 (D-NUM): a marked number right before an unnumbered timing line is its number */
+   /* A marked number right before an unnumbered timing line is its number */
    {"residual_dnum_marker", 0, 0, (const uint8_t *)"1\n00:00:01,000 --> 00:00:02,000\nCount\n\xEF\xBB\xBF" "42\n00:00:03,000 --> 00:00:04,000\nB\n", 76, 1, 2,
     {{1000, 1, 0, "Count"}, {3000, 42, 0, "B"}}, 0, 0, 0, 0, 0},
   };

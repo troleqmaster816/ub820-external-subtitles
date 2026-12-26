@@ -4,7 +4,7 @@
  * handoff record the payload reads (engines/text_handoff.h): field contents, NUL
  * termination, sizes; and the payload's reader accepts it (private record
  * checks, ub_text_verify's hash check against the published file).
- * The record's bytes and paths are an exception to one mechanism per concern and fixed:
+ * The bootstrap reader and writer must agree on both the record layout and the paths. Check
  * a golden record (the bytes the writer makes for fixed inputs) and the
  * production paths as strings. */
 #define _GNU_SOURCE

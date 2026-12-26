@@ -1,8 +1,8 @@
 """apl_mgr's key filter tests, run by tests/run_tests.py.
 
-  keys_filter_test      H: hosts/mgr/keys.c over the real key channel (platform/bus/keys.c) in a private
+  keys_filter_test      host: hosts/mgr/keys.c over the real key channel (platform/bus/keys.c) in a private
                         UB_BUS_ROOT, address/undefined/alignment sanitizers
-  keys_filter_arm       Q: the same, static ARM under qemu-arm -cpu cortex-a9
+  keys_filter_arm       qemu: the same, static ARM under qemu-arm -cpu cortex-a9
 """
 from pathlib import Path
 

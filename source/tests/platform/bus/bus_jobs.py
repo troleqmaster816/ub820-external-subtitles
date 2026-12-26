@@ -4,7 +4,7 @@ run_tests.py appends them to its suite: jobs(R) takes the run_tests module (its 
 INCLUDE, TMP, count, linked_check, gate_skip) and returns [(name, function)], each function
 printing its result lines and returning success, as every other job does.
 
-Harnesses (the bus test plan):
+Test configurations:
   H  host, -O1 -g with ASan, UBSan and the alignment sanitizer, UB_HOST_TEST, a private
      UB_BUS_ROOT per test binary;
   Q  the same tests static for ARMv7 Thumb under qemu-arm -cpu cortex-a9;
@@ -42,15 +42,27 @@ SERVICE = ['platform/bus/sys.c', 'platform/bus/link.c', 'platform/bus/json.c', '
 TESTS = {
     # name: (test source, bus sources)
     'bus_wire_test': ('tests/platform/bus/bus_wire_test.c', ['platform/bus/sys.c']),
+    'bus_audio_test': ('tests/platform/bus/bus_audio_test.c', SERVICE),
     'bus_keys_test': ('tests/platform/bus/bus_keys_test.c', ['platform/bus/sys.c', 'platform/bus/keys.c']),
     'bus_session_test': ('tests/platform/bus/bus_session_test.c', SERVICE),
     'bus_client_test': ('tests/platform/bus/bus_client_test.c', SERVICE),
+    'bus_roles_test': ('tests/platform/bus/bus_roles_test.c', SERVICE),
     'bus_blob_test': ('tests/platform/bus/bus_blob_test.c', [*SERVICE, 'platform/bus/blob.c', 'platform/bus/blob_reap.c']),
     'bus_ctl_test': ('tests/platform/bus/bus_ctl_test.c', [*SERVICE, 'platform/bus/keys.c', 'platform/bus/ctl.c']),
     'bus_model_test': ('tests/platform/bus/bus_model_test.c', [*SERVICE, 'platform/bus/keys.c', 'platform/bus/ctl.c',
                                                               'platform/bus/blob.c', 'platform/bus/blob_reap.c']),
 }
-ARM_TESTS = {'bus_wire_arm': 'bus_wire_test', 'bus_keys_arm': 'bus_keys_test'}
+ARM_TESTS = {'bus_wire_arm': 'bus_wire_test', 'bus_keys_arm': 'bus_keys_test', 'bus_audio_arm': 'bus_audio_test'}
+
+
+# Additional bus tests from the optional diagnostic registry (tests.json, key 'bus').
+PRIVATE_FLAGS = {}
+
+
+def private_tests(registry):
+    for name, (test, srcs, flags) in registry.get('bus', {}).items():
+        TESTS[name] = (test, [y for x in srcs for y in (SERVICE if x == '@SERVICE' else [x])])
+        PRIVATE_FLAGS[name] = ' ' + flags
 
 
 def jobs(R):
@@ -70,12 +82,16 @@ def jobs(R):
 
     def host(name):
         test, bus = TESTS[name]
-        rc, out = R.sh(R.cc_link('gcc', f'{HOST_SAN} {R.INCLUDE} {bus_root(name)}', src([test, *bus]), f'{R.TMP}/{name}', HOST_SAN))
+        flags = HOST_SAN + PRIVATE_FLAGS.get(name, '')
+        rc, out = R.sh(R.cc_link('gcc', f'{flags} {R.INCLUDE} {bus_root(name)}', src([test, *bus]), f'{R.TMP}/{name}', HOST_SAN))
         if rc:
             print(f'{name} BUILD FAILED' + chr(10) + out[-6000:])
             return False
-        rc, out = R.sh(f'{R.FIXTURE_LOCK} {R.TMP}/{name}')
+        rc, out = run(name, f'{R.TMP}/{name}')
         return result(name, out, rc)
+
+    def run(name, command):
+        return R.sh(f'{R.FIXTURE_LOCK} {command}')
 
     def arm(name):
         base = ARM_TESTS[name]
@@ -85,7 +101,7 @@ def jobs(R):
         if rc:
             print(f'{name} BUILD FAILED' + chr(10) + out[-6000:])
             return False
-        rc, out = R.sh(f'{R.FIXTURE_LOCK} qemu-arm -cpu cortex-a9 {R.TMP}/{name}')
+        rc, out = run(name, f'qemu-arm -cpu cortex-a9 {R.TMP}/{name}')
         return result(name, out.replace(base + ' ', name + ' '), rc)
 
     def tsan():
@@ -395,7 +411,7 @@ def payload_arm(R):
             good = False
         else:
             notes.append(f'{v}: ' + line[-1][len('bus_payload_arm driver '):])
-    # 7. G1: engage's flavour (static glibc 2.39, 64-bit time, linux44.c) with every bus part:
+    # 7. engage's flavour (static glibc 2.39, 64-bit time, linux44.c) with every bus part:
     # linux44_check on the linked program, then one smoke run (server, report, blob, reap) and
     # one ctl dump under qemu-arm -strace
     est = ('-std=gnu11 -static -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror -Wno-unused-function '

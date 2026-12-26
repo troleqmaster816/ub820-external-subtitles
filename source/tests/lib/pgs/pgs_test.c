@@ -280,7 +280,7 @@ static size_t scan(const uint8_t *data, size_t n, struct pgs_index_entry *out, s
  return count;
 }
 
-/* LT19: how the scan ended, the sticky damage and the usable count. A set is usable when
+/* How the scan ended, the sticky damage and the usable count. A set is usable when
  * it is complete (END seen) and draws an object: clears and object-less palette updates are not. */
 static void scan_ends(const struct tbuf *b, size_t n, uint8_t end, uint8_t damaged, uint32_t usable, size_t entries, const char *what) {
  struct pgs_index_entry idx[16];
@@ -980,8 +980,8 @@ static void test_rle_vectors(void) {
  tb_free(&b);
 }
 
-/* Review C1: outside a palette-only update a PDS replaces the palette;
- * a palette-only update patches it. Review C2: more than 64 object ids in
+/* Outside a palette-only update a PDS replaces the palette;
+ * a palette-only update patches it. More than 64 object ids in
  * one epoch reuse the least recently used unreferenced slot. */
 static void test_review_critical(void) {
  static const uint8_t rle01[] = {0x00, 0x84, 0x00, 0x00, 0x84, 0x01, 0x00, 0x00};   /* 4x0 then 4x1 */
@@ -1047,14 +1047,14 @@ static void test_review_critical(void) {
  tb_free(&b);
 }
 
-/* Review M1-M5. */
+/* Palette updates, indexing, canvas size changes and partial input. */
 static void test_review_major(void) {
  static const uint8_t rle8[] = {0x00, 0x88, 0x01, 0x00, 0x00};
  struct tbuf b = {0};
  struct harness *h;
  struct pgs_index_entry idx[8];
  size_t n;
- /* M1: a palette-only update with no composition objects is not a clear. */
+ /* a palette-only update with no composition objects is not a clear. */
  pcs_raw(&b, W, H, 0x80, 1, OBJ0_AT_10_20, 8);
  seg_raw(&b, 0x80, 0, 0);
  {
@@ -1067,7 +1067,7 @@ static void test_review_major(void) {
  seg_raw(&b, 0x80, 0, 0);
  n = scan(b.p, b.n, idx, 8, 0);
  CHECK(n == 3 && (idx[1].flags & PGS_IDX_PALETTE_UPDATE) && !(idx[1].flags & PGS_IDX_EMPTY) && (idx[2].flags & PGS_IDX_EMPTY));
- /* M3a: PCS segments the decoder skips are not index entries. */
+ /* PCS segments the decoder skips are not index entries. */
  b.n = 0;
  { static const uint8_t five[5] = {7, 128, 4, 56, 16}; seg_raw(&b, 0x16, five, 5); }
  seg_raw(&b, 0x80, 0, 0);
@@ -1079,7 +1079,7 @@ static void test_review_major(void) {
  seg_raw(&b, 0x80, 0, 0);
  n = scan(b.p, b.n, idx, 8, 0);
  CHECK(n == 1 && idx[0].offset == b.n - 13 - 24 && last_scan.bad_pcs == 3 && (idx[0].flags & PGS_IDX_ENTRY_POINT));
- /* M3b: a truncated last segment does not stretch the entry past the file. */
+ /* a truncated last segment does not stretch the entry past the file. */
  {
   static const uint8_t ods_head[] = {'P', 'G', 0, 0, 0, 77, 0, 0, 0, 0, 0x15, 0x03, 0xe8, 1, 2, 3, 4, 5};
   pcs_raw(&b, W, H, 0x80, 0, 0, 0);
@@ -1087,7 +1087,7 @@ static void test_review_major(void) {
   n = scan(b.p, b.n, idx, 8, 0);
   CHECK(n == 2 && idx[1].offset + idx[1].length <= b.n && idx[1].offset + idx[1].length >= b.n - 5 && !(idx[1].flags & PGS_IDX_COMPLETE));
  }
- /* M2: shrinking canvas: dirty covers the old size too. */
+ /* shrinking canvas: dirty covers the old size too. */
  b.n = 0;
  {
   uint8_t far[8] = {0, 0, 0, 0, 0x05, 0xdc, 0x03, 0x84};     /* object 0 at (1500,900) */
@@ -1108,7 +1108,7 @@ static void test_review_major(void) {
   }
   h_free(h);
  }
- /* M4: no data mid-segment (NULL, 0) is a plain "need more". */
+ /* no data mid-segment (NULL, 0) is a plain "need more". */
  {
   struct pgs_reader *r = malloc(sizeof *r);
   static const uint8_t part[] = {'P', 'G', 0, 0, 0, 1, 0, 0, 0, 0, 0x14, 0, 10, 1, 2, 3, 4, 5};
@@ -1122,7 +1122,7 @@ static void test_review_major(void) {
   CHECK(pgs_reader_next(r, &p, &left, &seg) == 0 && p == 0);
   free(r);
  }
- /* M5: over-declared object_data_length with every row present is shown;
+ /* over-declared object_data_length with every row present is shown;
   * with a row missing it is not. */
  b.n = 0;
  pcs_raw(&b, W, H, 0x80, 1, OBJ0_AT_10_20, 8);
@@ -1143,12 +1143,12 @@ static void test_review_major(void) {
  tb_free(&b);
 }
 
-/* Review minors m1, m3, m4, m5, n1. */
+/* Object versions, resynchronisation and persistent window state. */
 static void test_review_minor(void) {
  static const uint8_t rle8[] = {0x00, 0x88, 0x01, 0x00, 0x00};
  struct tbuf b = {0};
  struct harness *h;
- /* m1: a continuation with another object version is not spliced in. */
+ /* a continuation with another object version is not spliced in. */
  pcs_raw(&b, W, H, 0x80, 1, OBJ0_AT_10_20, 8);
  seg_raw(&b, 0x17, WDS_ONE, sizeof WDS_ONE);
  ods_raw(&b, 0, 0x80, sizeof rle8 + 4, 8, 1, rle8, 3);
@@ -1161,8 +1161,8 @@ static void test_review_minor(void) {
  h = decode_raw(&b, 1);
  CHECK(h->dec.stats.fragments_orphaned == 1 && h->dec.stats.objects_decoded == 0);
  h_free(h);
- /* m3: "PG" + END with a size inside garbage does not swallow a segment;
-  * m4/m5: the clear after it is an empty->empty frame without pixel change. */
+ /* "PG" + END with a size inside garbage does not swallow a segment;
+  * the clear after it is an empty->empty frame without pixel change. */
  b.n = 0;
  {
   static const uint8_t fake_end[] = {'P', 'G', 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0xff};
@@ -1171,7 +1171,7 @@ static void test_review_minor(void) {
  pcs_raw(&b, W, H, 0x80, 0, 0, 0);
  seg_raw(&b, 0x80, 0, 0);
  pcs_raw(&b, W, H, 0x00, 0, 0, 0);
- { static const uint8_t no_windows[1] = {0}; seg_raw(&b, 0x17, no_windows, 1); }   /* n1: keeps the epoch's windows */
+ { static const uint8_t no_windows[1] = {0}; seg_raw(&b, 0x17, no_windows, 1); }   /* keeps the epoch's windows */
  seg_raw(&b, 0x80, 0, 0);
  h = decode_raw(&b, 2);
  CHECK(h->rd.resync_bytes == 13 && !pgs_decoder_frame(&h->dec)->pixels_changed && pgs_decoder_frame(&h->dec)->empty);

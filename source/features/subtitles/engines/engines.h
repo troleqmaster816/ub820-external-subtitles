@@ -1,4 +1,4 @@
-/* The external-subtitle engines of apl_meda_bdplay with Helper (TEXT for a .srt, PGS for a .sup) as the rest of
+/* Helper's BD and DVD subtitle engines (TEXT for .srt and .txt, PGS for .sup) as the rest of
  * the payload sees them: their platforms, the one engine interface the controller drives, and a small facade of
  * the other calls the host makes. Stateless: the engines' state lives in their one unit (engines.c, which alone
  * includes pgs_mode.h and text_mode.h; build.py refuses a second reader of a stateful header). The engines name
@@ -56,7 +56,7 @@ struct ub_pgs_landing {
 
 /* ---- the engines ------------------------------
  * One external-subtitle product, two engines behind one interface: TEXT for
- * a .srt (text_mode.h), PGS for a .sup (pgs_mode.h). The firmware's loaded flag
+ * .srt and .txt (text_mode.h), PGS for .sup (pgs_mode.h). The BD firmware's loaded flag
  * stays 1 while one runs, so its Draw, Close and OPTIONS calls keep coming. An
  * engine only prepares: the controller binds its session to the one presenter,
  * which shows it; an engine keeps no display flag. */
@@ -69,7 +69,7 @@ struct sub_engine {
  void (*stop)(const char *why);  /* its session retired: nothing of it is published after this */
  unsigned (*level)(void);
  void (*set_level)(unsigned level);
- /* PGS only, until it reads the clock thread's snapshot: the admitted samples as before, for its own
+ /* PGS receives the admitted samples directly for its own
   * estimator (0 for an engine that reads the snapshot). session: the engine session the clock thread took
   * the sample for (ub_engine_now.session); a sample for another session is not taken (an engine switch or a
   * new playback between the clock's checks and this call) */
@@ -160,7 +160,7 @@ struct ub_engines {
  /* the controller's thread: the room's preview request (0: the room ended), the last picture drawn */
  void (*text_room)(const struct ub_text_room_req *r);
  void (*text_room_shown)(struct ub_text_room_shown *out);
- /* PGS's own clock estimate (until PGS reads the clock thread's snapshot) */
+ /* PGS's own clock estimate */
  int (*pgs_clock_snap)(struct ub_clock_snap *io);
 };
 extern const struct ub_engines ub_engines UB_ENGINES_API;

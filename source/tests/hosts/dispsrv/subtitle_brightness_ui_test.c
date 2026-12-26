@@ -22,6 +22,8 @@ const char *gettext_ppro2(unsigned int id){return id==0xb03u?"On":id==0xb02u?"Of
 #include "tests/hosts/dispsrv/slot_test.h"
 #include "tests/hosts/dispsrv/sys_feed.h"
 #include "tests/hosts/dispsrv/sub_link_fake.h"
+#include "tests/platform/ui/vscroll_fake.h"
+#include "tests/hosts/dispsrv/dark_fake.h"
 
 struct widget {int x,y,w,h,min,max,indicator,destroyed;char name[96],text[256];};
 static struct widget widgets[256];static unsigned used;
@@ -39,7 +41,7 @@ TYPE(CTK_window_get_type) TYPE(CTK_fixed_get_type) TYPE(gtk_progress_get_type) T
 TYPE(gtk_container_get_type) TYPE(gtk_fixed_get_type) TYPE(gtk_label_get_type)
 Widget gtk_type_check_object_cast(Widget w,GType t){return w;}
 void gtk_widget_set_name(Widget w,const char *s){snprintf(widget(w)->name,sizeof widget(w)->name,"%s",s);}
-VOID(gtk_widget_show,(Widget w)) VOID(gtk_widget_hide,(Widget w)) VOID(gtk_widget_set_state,(Widget w,int s)) VOID(gtk_widget_set_sensitive,(Widget w,int s))
+void gtk_widget_show(Widget w){vs_visible(w,1);} void gtk_widget_hide(Widget w){vs_visible(w,0);} VOID(gtk_widget_set_state,(Widget w,int s)) VOID(gtk_widget_set_sensitive,(Widget w,int s))
 void gtk_widget_destroy(Widget w){widget(w)->destroyed++;}   /* counted: a widget is destroyed exactly once */
 void gtk_widget_set_usize(Widget w,int a,int b){widget(w)->w=a;widget(w)->h=b;}
 void gtk_widget_set_uposition(Widget w,int a,int b){widget(w)->x=a;widget(w)->y=b;}
@@ -52,10 +54,9 @@ VOID(CTK_imagebutton_set_bgpixmap,(Widget w,int s,const char *p))
 /* the picker's native blocks */
 Widget CTK_text_button_new(const char *t){return widget_new();}
 Widget CTK_pixmap_new(int k,const char *p){return widget_new();} TYPE(CTK_pixmap_get_type) VOID(CTK_pixmap_set,(Widget w,const char *p))
-static int adjustment;void *gtk_adjustment_new(float v,float lo,float hi,float st,float pg,float sz){return &adjustment;}
+void *gtk_adjustment_new(float v,float lo,float hi,float st,float pg,float sz){return vs_adjustment(v,lo,hi,st,pg,sz);}
 void gtk_adjustment_set_value(void *a,float v){(void)a;(void)v;}
-Widget CTK_vscrollbar_new(void *a){assert(a==&adjustment);return widget_new();}
-TYPE(gtk_range_get_type) VOID(gtk_range_set_adjustment,(Widget w,void *a))
+Widget CTK_vscrollbar_new(void *a){return vs_made(widget_new(),a);}   /* the scroll indicator on vscroll_fake.h */
 void gtk_fixed_move(Widget f,Widget w,int x,int y){widget(w)->x=x;widget(w)->y=y;}
 TYPE(gtk_misc_get_type) VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
 /* the bar's value, range 0..100 (whole percent values are exact in float) */

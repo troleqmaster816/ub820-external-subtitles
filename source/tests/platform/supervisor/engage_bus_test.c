@@ -1,4 +1,4 @@
-/* engage.sock end to end (commit 4b), one process in a private UB_BUS_ROOT:
+/* engage.sock end to end, one process in a private UB_BUS_ROOT:
  * the real server through platform/supervisor/engage_bus.c (op table from the modules, the wait
  * between ticks, the drain), the real one-shot report (platform/bus/report.c) sent by the real
  * hosts/mgr/policy.c in its production form (no test hooks: its token file, its clock, its own
@@ -34,7 +34,11 @@
 #include "platform/supervisor/ub.h"
 #include "platform/supervisor/engage_bus.h"
 #include "platform/bus/sys.h"
+#include "platform/bus/frame.h"
+#include "platform/bus/ops.h"
 #include "platform/bus/setup.h"
+#include "platform/supervisor/system.h"
+#include "platform/store/store.h"
 #include "platform/os/sys.h"
 #include "platform/log/log.h"
 /* engage_cfg.c names the embedded tool; this test opens no store */
@@ -42,7 +46,11 @@ const unsigned char ub_tool_ufs[1];
 const size_t ub_tool_ufs_size = 0;
 
 static int failures;
-#define CHECK(c) do { if (!(c)) { failures++; printf("FAIL engage_bus_test:%d: %s\n", __LINE__, #c); } } while (0)
+#define UB_CASE_TEST "engage_bus_test"
+#include "tests/ub_test_case.h"
+#define CHECK(c) do { if (!(c)) { failures++; \
+ printf("FAIL engage_bus_test: case %s: line %d: %s\n", ub_case_now ? ub_case_now : "setup", __LINE__, #c); \
+ if (getenv("UB820_TEST_FAILFAST")) exit(1); } } while (0)
 
 /* ---- the modules ----------------------------------------------------------------------------- */
 static struct { unsigned n, wrong; struct ub_power_report r; struct ub_bus_peer peer; } got, other;
@@ -88,20 +96,9 @@ static int log_has(const char *needle) {
  return strstr(text, needle) != 0;
 }
 
-int main(void) {
- char stock[200], lock[200], exe[40], link_path[260];
- int lfd, tfd;
+static void service(void) {
+ int tfd;
  uint64_t t;
- ub_log_open();                                       /* engage's log lines into UB_LOG_FILE */
- snprintf(stock, sizeof stock, "%s-stock", UB_BUS_ROOT);
- snprintf(lock, sizeof lock, "%s.lock", UB_BUS_ROOT);
- snprintf(exe, sizeof exe, "/proc/%d/exe", (int)getpid());
- mkdir(stock, 0700);
- snprintf(link_path, sizeof link_path, "%s/apl_mgr", stock); unlink(link_path); CHECK(!symlink(exe, link_path));
- { FILE *f = fopen(lock, "w"); if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); } }
- lfd = open(lock, O_RDWR); CHECK(lfd >= 0 && !flock(lfd, LOCK_EX));
- ub_bus_stock_dir = stock; ub_bus_engage_lock = lock;
- CHECK(ub_bus_dirs_create() == 0);
  tfd = open(UB_POWER_TOKEN, O_WRONLY | O_CREAT | O_TRUNC, 0600); CHECK(tfd >= 0 && write(tfd, token, 16) == 16); close(tfd);
  ub_power_owner_return = 0x210ee;
  ub_original_power_eep_read = eep_read; ub_original_power_fpc_auto = fpc_auto; ub_native_power_configure = configure;
@@ -116,7 +113,7 @@ int main(void) {
    close(bfd);                                         /* the holder lets go */
    t0 = ub_now_ms();
    ub_engage_idle(1300);
-   CHECK(log_has("engage.sock served (7 ops, 4 topics)") && ub_now_ms() - t0 >= 1290); }   /* SET_OPTION, ACTION, STORE_GET and power's */
+   CHECK(log_has("engage.sock served (10 ops, 6 topics)") && ub_now_ms() - t0 >= 1290); }  /* nine engage operations and one power operation */
  /* O: the op is owned by "power"; "other" declares it too and is not served */
  CHECK(log_has("engage.sock: op 0x0101 of other is not served (another owner has it)"));
  CHECK(ub_engage_bus_open() == 0);                  /* once per incarnation: a second call changes nothing */
@@ -176,7 +173,113 @@ int main(void) {
 
  ub_engage_bus_close();
  unlink(UB_POWER_TOKEN);
+}
+
+/* One thread owns both ends. Drive accept, dispatch and flush without a
+ * timed wait. Read the next packet, never skipping an unexpected event. */
+static int32_t want_result;   /* the refusal a case expects */
+static void exchange_seq(int fd, uint8_t kind, uint16_t op, uint32_t seq, uint8_t *body, uint16_t len) {
+ uint8_t frame[UB_BUS_FRAME_MAX];
+ struct ub_bus_hdr h;
+ uint16_t n = ub_bus_frame_put(frame,kind,0,op,seq,0,0,body,len);
+ CHECK(send(fd,frame,n,MSG_NOSIGNAL) == n);
+ for (unsigned i = 0; i < 4; i++) ub_engage_idle(0);
+ ssize_t got_bytes = recv(fd,frame,sizeof frame,MSG_DONTWAIT);
+ if (got_bytes <= 0 || ub_bus_frame_decode(frame,(size_t)got_bytes,&h)) { CHECK(0); return; }
+ CHECK(h.op == op && h.seq == seq);
+ if (!op) {
+  struct ub_bus_hello_ack ack;
+  CHECK(h.kind == UB_BUS_K_HELLO_ACK && h.disp == UB_BUS_D_DONE && h.body_len == 16 &&
+        !ub_bus_hello_ack_get(frame+UB_BUS_HDR_BYTES,&ack) && ack.session_minor == 1 && (ack.topics & UB_ENGAGE_SUB_AUDIO));
+ } else {
+  CHECK(h.kind == (kind == UB_BUS_K_QUERY ? UB_BUS_K_QUERY_ANSWER : UB_BUS_K_MUTATE_ANSWER));
+  CHECK(h.disp == UB_BUS_D_REFUSED && h.result == want_result && !h.body_len);
+ }
+}
+static void exchange(int fd, uint8_t kind, uint16_t op, uint8_t *body, uint16_t len) { exchange_seq(fd,kind,op,op != 0,body,len); }
+/* engage always owns External Audio: a SET that names nothing is refused by the owner (E_CHANGED), a REPORT below
+ * the op's length bound by the server (E_LENGTH); neither changes anything */
+static void audio_refusals(void) {
+ unsigned calls = got.n + got.wrong + other.n;
+ for (int bdv = 0; bdv <= 1; bdv++) {
+  /* A fresh server for each role. A resumed session cannot change role. */
+  char path[260];
+  snprintf(path,sizeof path,"%s/%s",ub_bus_stock_dir,bdv ? "apl_bdv" : "apl_meda_bdplay");
+  unlink(path); CHECK(!symlink("/proc/self/exe",path));
+  CHECK(!ub_engage_bus_open());
+  struct sockaddr_un a = {.sun_family=AF_UNIX,.sun_path=UB_BUS_RUN_DIR "/engage.sock"};
+  int fd = socket(AF_UNIX,SOCK_SEQPACKET | SOCK_CLOEXEC,0);
+  CHECK(fd >= 0 && !connect(fd,(struct sockaddr *)&a,sizeof a));
+  struct ub_bus_hello hello = {bdv ? UB_BUS_ROLE_BDV : UB_BUS_ROLE_BDPLAY,ub_bus_build_id(),1,0,UB_ENGAGE_SUB_AUDIO};
+  uint8_t body[176] = {0};
+  ub_bus_hello_put(body,&hello);
+  exchange(fd,UB_BUS_K_HELLO,0,body,16);
+  {  /* the audio topic the subscription asked for comes first: engage always owns External Audio */
+   uint8_t frame[UB_BUS_FRAME_MAX]; struct ub_bus_hdr h;
+   for (unsigned i = 0; i < 4; i++) ub_engage_idle(0);
+   ssize_t got_bytes = recv(fd,frame,sizeof frame,MSG_DONTWAIT);
+   CHECK(got_bytes > 0 && !ub_bus_frame_decode(frame,(size_t)got_bytes,&h) && h.kind == UB_BUS_K_EVENT && h.op == UB_AUD_TOPIC);
+  }
+  memset(body,0,sizeof body);
+  want_result = bdv ? UB_BUS_E_LENGTH : UB_BUS_E_CHANGED;
+  exchange(fd,UB_BUS_K_MUTATE,bdv ? UB_AUD_REPORT : UB_AUD_SET,body,bdv ? 72 : 65);
+  CHECK(recv(fd,body,sizeof body,MSG_DONTWAIT) < 0 && errno == EAGAIN);
+  close(fd); ub_engage_bus_close(); unlink(path);
+ }
+ CHECK(got.n + got.wrong + other.n == calls);
+}
+
+/* Either player that runs the subtitle engine (UB_BUS_ROLES_SUBTITLE_HOST) is admitted by role to the store ops its
+ * controller sends (refused here only for their length: the role check comes first), never to the menu's ops */
+static void player_roles(void) {
+ static const char *const stock_name[2] = {"apl_meda_bdplay", "apl_meda_dvdv"};
+ static const uint32_t role[2] = {UB_BUS_ROLE_BDPLAY, UB_BUS_ROLE_DVDV};
+ for (int k = 0; k < 2; k++) {
+  char path[260];
+  snprintf(path,sizeof path,"%s/%s",ub_bus_stock_dir,stock_name[k]);
+  unlink(path); CHECK(!symlink("/proc/self/exe",path));
+  CHECK(!ub_engage_bus_open());
+  struct sockaddr_un a = {.sun_family=AF_UNIX,.sun_path=UB_BUS_RUN_DIR "/engage.sock"};
+  int fd = socket(AF_UNIX,SOCK_SEQPACKET | SOCK_CLOEXEC,0);
+  CHECK(fd >= 0 && !connect(fd,(struct sockaddr *)&a,sizeof a));
+  struct ub_bus_hello hello = {role[k],ub_bus_build_id(),1,0,0};   /* no topic: no event before the answers */
+  uint8_t body[176] = {0};
+  ub_bus_hello_put(body,&hello);
+  { uint8_t frame[UB_BUS_FRAME_MAX]; struct ub_bus_hdr h; uint16_t n = ub_bus_frame_put(frame,UB_BUS_K_HELLO,0,0,0,0,0,body,16);
+    CHECK(send(fd,frame,n,MSG_NOSIGNAL) == n);
+    for (unsigned i = 0; i < 4; i++) ub_engage_idle(0);
+    ssize_t got_bytes = recv(fd,frame,sizeof frame,MSG_DONTWAIT);
+    CHECK(got_bytes > 0 && !ub_bus_frame_decode(frame,(size_t)got_bytes,&h) && h.kind == UB_BUS_K_HELLO_ACK && h.disp == UB_BUS_D_DONE); }
+  memset(body,0,sizeof body);
+  want_result = UB_BUS_E_ROLE; exchange_seq(fd,UB_BUS_K_MUTATE,UB_SYS_SET_OPTION,1,body,UB_SYS_SET_OPTION_BYTES);
+  want_result = UB_BUS_E_LENGTH;   /* mutations take consecutive sequence numbers within each session */
+  exchange_seq(fd,UB_BUS_K_MUTATE,UB_STORE_OP_STAGE_ENC,2,body,UB_STORE_COMMIT_HDR - 1);
+  exchange_seq(fd,UB_BUS_K_MUTATE,UB_STORE_OP_STAGE_SUBMEM,3,body,UB_STORE_COMMIT_HDR - 1);
+  exchange_seq(fd,UB_BUS_K_MUTATE,UB_STORE_OP_COMMIT_SUBMEM,4,body,UB_STORE_COMMIT_HDR - 1);
+  exchange_seq(fd,UB_BUS_K_QUERY,UB_STORE_OP_GET,1,body,UB_STORE_GET_HDR - 1);
+  CHECK(recv(fd,body,sizeof body,MSG_DONTWAIT) < 0 && errno == EAGAIN);
+  close(fd); ub_engage_bus_close(); unlink(path);
+ }
+}
+
+int main(void) {
+ char stock[200], lock[200], exe[40], link_path[260];
+ ub_log_open();
+ snprintf(stock, sizeof stock, "%s-stock", UB_BUS_ROOT);
+ snprintf(lock, sizeof lock, "%s.lock", UB_BUS_ROOT);
+ snprintf(exe, sizeof exe, "/proc/%d/exe", (int)getpid());
+ mkdir(stock, 0700);
+ snprintf(link_path, sizeof link_path, "%s/apl_mgr", stock); unlink(link_path); CHECK(!symlink(exe, link_path));
+ { FILE *f = fopen(lock, "w"); if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); } }
+ int lfd = open(lock, O_RDWR); CHECK(lfd >= 0 && !flock(lfd, LOCK_EX));
+ ub_bus_stock_dir = stock; ub_bus_engage_lock = lock;
+ CHECK(ub_bus_dirs_create() == 0);
+ UB_CASE(0,service);
+ UB_CASE(0,audio_refusals);
+ UB_CASE(0,player_roles);
+ close(lfd); unlink(link_path);
+ if (ub_case_finish()) return 1;
  if (failures) { printf("engage_bus_test FAILED: %d\n", failures); return 1; }
- printf("engage_bus_test passed (bind retried, policy report to the owning module, cached re-send, context, one owner per op, unowned op, the wait)\n");
+ printf("engage_bus_test passed (bind retry, policy, ownership, wait, audio topic and admission)\n");
  return 0;
 }

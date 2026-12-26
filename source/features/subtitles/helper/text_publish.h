@@ -84,8 +84,8 @@ static int ub_text_publish_library(const char *dir, const char *file, const unsi
  if (bad || rename(tmp, path)) { unlink(tmp); return -1; }
  return ub_text_file_sha(path, got) || strcmp(got, sha) ? -1 : 0;
 }
-/* The handoff record for mode (UB_TEXT_SHADOW / UB_TEXT_OWN). style: the RAM
- * copy of subtitle_style.cfg or 0 (Classic). */
+/* Helper publishes UB_TEXT_OWN with a null style argument. The look
+ * arrives separately through the STYLE topic. */
 static void ub_text_handoff_make(struct ub_text_handoff *h, int mode, const char *library, const char *sha, size_t bytes,
                                  int font_percent, int bottom_align, const char *style) {
  memset(h, 0, sizeof *h);

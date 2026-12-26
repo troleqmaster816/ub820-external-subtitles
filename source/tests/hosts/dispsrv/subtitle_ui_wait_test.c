@@ -62,11 +62,13 @@ Widget CTK_text_button_new(const char *text){return 0;}
 Widget CTK_pixmap_new(int kind,const char *path){return 0;} TYPE(CTK_pixmap_get_type) VOID(CTK_pixmap_set,(Widget w,const char *path))
 Widget CTK_vscrollbar_new(void *adjustment){return 0;} void *gtk_adjustment_new(float v,float lo,float hi,float step,float page,float size){return 0;}
 void gtk_adjustment_set_value(void *adjustment,float v){(void)adjustment;(void)v;}
-TYPE(gtk_range_get_type) VOID(gtk_range_set_adjustment,(Widget w,void *adjustment)) VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
+VOID(gtk_fixed_move,(Widget w,Widget child,int x,int y))
 TYPE(gtk_misc_get_type) VOID(gtk_misc_set_alignment,(Widget w,float x,float y))
 unsigned int g_timeout_add(unsigned int interval,int (*fn)(void *),void *arg){return 1;}
 unsigned int gtk_signal_connect(Widget w,const char *name,void (*fn)(Widget,void *),void *arg){return 1;}
 #pragma GCC diagnostic pop
+#include "tests/platform/ui/vscroll_fake.h"   /* the indicator's range and signal calls (no bar is made here) */
+#include "tests/hosts/dispsrv/dark_fake.h"   /* the dark apply's GTK calls (no option set here) */
 
 
 /* an engine up (playback 1) with a file shown, the page's state taken from it */
@@ -94,7 +96,7 @@ static void w1_red(void){
  fl_status()->play_gen=2;read_status();fl_done(t1);read_status();{unsigned n=fl_sends;display_flush();assert(fl_sends==n&&!m.display_queued);}
  /* a SELECT not admitted yet: its file comes On, so RED asks Off */
  up();fl_status()->display_intent=0;fl_status()->flags=UB_SUB_F_ACTIVE;read_status();
- {struct ub_item it={UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt"};sl.list_state=1;fl_catalogue(UB_OK,1,&it,"/mnt/usb/sub",0);read_status();m.needs_list=0;}
+ {struct ub_item it={UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt",0};sl.list_state=1;fl_catalogue(UB_OK,1,&it,"/mnt/usb/sub",0);read_status();m.needs_list=0;}
  assert(send_request(UB_SUB_SELECT,"/mnt/usb/sub/b.srt")>0&&!strcmp(fl_select_path(),"/mnt/usb/sub/b.srt"));
  toggle_subs();assert(fl_last.op==UB_SUB_OFF);
  /* an Off out, then a SELECT behind it (its file comes On): RED predicts from the newest intent, the SELECT's, and
@@ -108,7 +110,7 @@ static void w1_red(void){
  printf("  W1 passed\n");
 }
 static void w2_select(void){
- struct ub_item it={UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt"};int t;
+ struct ub_item it={UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt",0};int t;
  up();sl.list_state=1;fl_catalogue(UB_OK,1,&it,"/mnt/usb/sub",0);read_status();m.needs_list=0;
  m.active=1;m.overlay=1;m.ov_gen=0;   /* (an overlay page; its close is the slot's, not under test here) */
  /* another request's PENDING engine state is not "Preparing": only this SELECT's own admission is */
@@ -211,7 +213,7 @@ static void w5_enc(void){
  printf("  W5 passed\n");
 }
 static void w6_list(void){
- struct ub_item it={UB_KIND_FILE,"c.srt","/mnt/usb/c.srt"};
+ struct ub_item it={UB_KIND_FILE,"c.srt","/mnt/usb/c.srt",0};
  up();m.active=1;
  assert(!send_request(UB_SUB_Q_LIST,"/mnt/usb")&&m.pending&&fl_lists==1&&!strcmp(fl_listing.path,"/mnt/usb"));
  fl_catalogue(UB_OK,1,&it,"/mnt/usb",0);read_status();assert(!m.pending&&subs_view.count==1&&!strcmp(subs_view.items[0].path,"/mnt/usb/c.srt"));
@@ -219,7 +221,7 @@ static void w6_list(void){
  assert(!send_request(UB_SUB_Q_LIST,"/mnt/usb")&&m.pending);fl_listing_lost();read_status();assert(!m.pending&&m.needs_list);
  /* a replacement engine that reuses the playback generation: listed automatically again (the incarnation counts,
   * not only the generation) */
- {struct ub_item it2={UB_KIND_FILE,"d.srt","/mnt/usb/d.srt"};unsigned n=fl_lists;
+ {struct ub_item it2={UB_KIND_FILE,"d.srt","/mnt/usb/d.srt",0};unsigned n=fl_lists;
   sl.list_state=1;fl_catalogue(UB_OK,1,&it2,"/mnt/usb",0);read_status();m.kind=PAGE_SUBS;
   m.auto_epoch=m.epoch;m.auto_server=m.server;m.needs_list=1;auto_list();assert(fl_lists==n);   /* this incarnation was listed */
   fl_new_engine(m.epoch);read_status();m.needs_list=1;m.pending=0;auto_list();assert(fl_lists==n+1u);}
@@ -230,11 +232,11 @@ static void w6_list(void){
  m.active=0;
  printf("  W6 passed\n");
 }
-/* W7 the "All" view's answer (R15/R16): bdplay words why it fell back to folders or left folders
+/* W7 the "All" view's answer: bdplay words why it fell back to folders or left folders
  * out; the picker repeats its words, never its own "More than 64 subtitle files" */
 static void w7_flat_words(void){
- struct ub_item files[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/a.srt"},{UB_KIND_FILE,"b.srt","/mnt/usb/x/y/b.srt"}};
- struct ub_item dirs[2]={{UB_KIND_DIR,"x","/mnt/usb/x"},{UB_KIND_FILE,"a.srt","/mnt/usb/a.srt"}};
+ struct ub_item files[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/a.srt",0},{UB_KIND_FILE,"b.srt","/mnt/usb/x/y/b.srt",0}};
+ struct ub_item dirs[2]={{UB_KIND_DIR,"x","/mnt/usb/x",0},{UB_KIND_FILE,"a.srt","/mnt/usb/a.srt",0}};
  /* the flat list itself, some folders not searched: the All view stays, its line says why */
  up();m.active=1;m.kind=PAGE_SUBS;m.view=VIEW_ALL;m.notice[0]=0;
  assert(!send_request(UB_SUB_Q_LIST_FLAT,"/mnt/usb"));
@@ -279,8 +281,8 @@ static void w8_answer(uint32_t ticket,uint32_t rev,uint32_t next,const struct ub
  on_event(0,&ev);
 }
 static void w8_walk_new_engine(void){
- struct ub_item two[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/sub/a.srt"},{UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt"}};
- struct ub_item z={UB_KIND_FILE,"z.srt","/mnt/usb/sub/z.srt"};
+ struct ub_item two[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/sub/a.srt",0},{UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt",0}};
+ struct ub_item z={UB_KIND_FILE,"z.srt","/mnt/usb/sub/z.srt",0};
  /* this engine's catalogue rev 2, two pages: the first read, the second asked */
  up();m.active=1;sl_test_page=w8_page;w8_pages=0;
  w8_cat(2);assert(w8_pages==1&&!w8_cursor&&w8_rev==2);
@@ -306,8 +308,27 @@ static void w8_walk_new_engine(void){
  m.active=0;
  printf("  W8 passed\n");
 }
+/* W9 a folder fallback with no rows, through the link's own walk (on_topic, walk_kick, walk_answer): a complete walk of
+ * an empty page installs the catalogue's kind, folder and words with count 0, never the previous listing's rows or kind */
+static void w9_empty_fallback(void){
+ struct ub_item two[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/sub/a.srt",0},{UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt",0}};
+ struct ub_sub_cat c;uint8_t b[UB_SUB_CAT_BYTES];static struct sub_view view;struct sub_view *v=&view;
+ up();m.active=1;sl_test_page=w8_page;w8_pages=0;
+ w8_cat(1);assert(w8_pages==1);w8_answer(101,1,0,two,2);assert(sl.count==2&&sl.kind==UB_LIST_FOLDER);
+ memset(&c,0,sizeof c);c.rev=2;c.list_id=2;c.result=UB_OK;c.count=0;c.kind=UB_LIST_FALLBACK;
+ snprintf(c.dir,sizeof c.dir,"/mnt/usb");snprintf(c.message,sizeof c.message,"More than 64 subtitle files: showing folders");
+ ub_sub_cat_put(b,&c);on_topic(UB_SUB_T_CATALOGUE,b,sizeof b);
+ assert(w8_pages==2&&!w8_cursor&&w8_rev==2);   /* the walk asked; the old list, its kind and folder stay until it completes */
+ sub_link_view(v);assert(v->cat_rev==1&&v->count==2&&v->list_kind==UB_LIST_FOLDER&&!strcmp(v->dir,"/mnt/usb/sub"));
+ w8_answer(102,2,0,0,0);
+ sub_link_view(v);
+ assert(v->cat_rev==2&&!v->count&&v->list_kind==UB_LIST_FALLBACK&&!strcmp(v->dir,"/mnt/usb")&&
+        !strcmp(v->message,"More than 64 subtitle files: showing folders"));
+ m.active=0;
+ printf("  W9 passed\n");
+}
 int main(void){
- w1_red();w2_select();w3_gone();w4_sync();w5_enc();w6_list();w7_flat_words();w8_walk_new_engine();
- puts("subtitle_ui_wait_test passed: W1 RED, W2 SELECT and its own Preparing, W3 the engine gone, W4 the Synchronization link, W5 the encoding link, W6 listings, W7 the All view's words, W8 the page walk across a new engine and the relist's folder");
+ w1_red();w2_select();w3_gone();w4_sync();w5_enc();w6_list();w7_flat_words();w8_walk_new_engine();w9_empty_fallback();
+ puts("subtitle_ui_wait_test passed: W1 RED, W2 SELECT and its own Preparing, W3 the engine gone, W4 the Synchronization link, W5 the encoding link, W6 listings, W7 the All view's words, W8 the page walk across a new engine and the relist's folder, W9 an empty folder fallback through the link's own walk");
  return 0;
 }

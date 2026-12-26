@@ -1,4 +1,4 @@
-/* The step-4 contract's headers and the UI model as payload code (tests/run_tests.py, job
+/* The SYSTEM and STYLE headers and the UI model as payload code (tests/run_tests.py, job
  * system_headers): every SYSTEM and STYLE codec and platform/ui/helper_model.c in one freestanding
  * PIC object; nothing beyond memcpy/memset/memmove may be imported and no division helper used. */
 #include "platform/ui/helper_model.c"

@@ -285,8 +285,8 @@ def scenario_gate_switch(t):
 
 
 def scenario_firmware(t):
-    """m3: regen needs both firmware directories absolute; unset ones come from the workspace's
-    analysis/ (buildkit.firmware_analysis, shared with run_tests.py); otherwise one clear refusal."""
+    """Regen needs absolute paths to both firmware directories. Use buildkit.firmware_analysis
+    to supply missing paths as run_tests.py does, or report a single error."""
     r = Repo(t / 'firmware')
     r.branch('left', a='two')
     r.branch('right', b='two')
@@ -300,7 +300,7 @@ def scenario_firmware(t):
         f.parent.mkdir(parents=True)
         f.write_bytes(b'')
     g = r.tool('regen', env=unset)
-    check(g.returncode == 0, f'm3: both directories found in analysis/: {g.stderr!r}')
+    check(g.returncode == 0, f'm3: both firmware directories should be found: {g.stderr!r}')
     check(r.conclude().returncode == 0 and r.outputs() == expect('two', 'two', 'x'), 'm3: commits the merged build')
 
 
@@ -359,7 +359,7 @@ def scenario_refusals(t):
     refused(r, 'A7 source conflict', needle='source/a.txt')
     r.write(a='four')
     r.git('add', 'source/a.txt')
-    refused(r, 'A7 experiments', env={'UB820_EXPERIMENTS': 'pgs_b1'}, needle='UB820_EXPERIMENTS')
+    refused(r, 'A7 experiments', env={'UB820_EXPERIMENTS': 'demo'}, needle='UB820_EXPERIMENTS')
     refused(r, 'A7 build failure', env={'FAKE_BUILD_FAIL': '1'}, needle='full build failed')
     check(r.tool('regen').returncode == 0 and r.conclude().returncode == 0, 'A7: settles once the tree is settled')
     check(r.outputs() == expect('four', 'one', 'x'), 'A7: every generated file of the resolution')

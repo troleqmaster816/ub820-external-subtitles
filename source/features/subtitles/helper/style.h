@@ -1,7 +1,7 @@
-/* The player's subtitle settings Helper starts a playback with (position and size: the start-up hint's
- * start_position and start_size, which bdplay's controller writes to play_dat at the natural Open) and the
- * Classic look's options (font_percent, bottom_align: TEXT's handoff). Included after engage_core.h and ub.h.
- * No firmware-file writes.
+/* Helper's startup subtitle settings. The hint supplies position and size. At Open, the BD host
+ * writes size to play_dat and preserves native position. The DVD host keeps both in memory.
+ * TEXT receives Classic's font_percent and bottom_align in the handoff.
+ * Included after engage_core.h and ub.h. No firmware-file writes.
  */
 #ifndef UB_DISC_STYLE_H
 #define UB_DISC_STYLE_H

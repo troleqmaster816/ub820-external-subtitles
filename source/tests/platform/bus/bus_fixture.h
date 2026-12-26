@@ -65,7 +65,9 @@ static void (*session_end)(uint32_t session, int end);
 static const struct ub_bus_peer *fx_peer;   /* the peer of the SESSION event being handled */
 /* the second server's requests, when a test runs two (not counted in fx_calls) */
 static void (*fx_handler1)(struct ub_bus_call *c);
+static struct ub_bus_server_event fx_source;
 static void fx_server_event(struct ub_bus_server *s, const struct ub_bus_server_event *ev) {
+ if (ev->kind==UB_BUS_SEV_LANE) { fx_source=*ev; return; }
  if (ev->kind == UB_BUS_SEV_REQUEST && fx_handler1 && s == fx_servers[1]) { fx_handler1(ev->call); return; }
  if (ev->kind == UB_BUS_SEV_REQUEST) {
   fx_calls++; fx_last_op = ub_bus_call_op(ev->call)->op; fx_last_session = ub_bus_call_session(ev->call);
@@ -154,6 +156,7 @@ struct fx_out { struct ub_bus_outcome o; uint8_t body[128]; };
 struct fx_client {
  struct ub_bus_client c;   /* first: a registered struct ub_bus_client is an fx_client */
  int link, resumed, links;
+ uint32_t server_role;     /* the role the last READY named */
  unsigned nout, nevent, nquery;
  struct fx_out out[FX_OUT];
  struct { uint16_t topic; uint32_t rev; } event[FX_OUT];
@@ -165,6 +168,7 @@ static void fx_client_event(struct fx_client *f, const struct ub_bus_client_even
  switch (ev->kind) {
  case UB_BUS_CEV_LINK:
   f->link = ev->u.link.state; f->resumed = ev->u.link.resumed; f->links++;
+  if (ev->u.link.state == UB_BUS_LINK_READY) f->server_role = ev->u.link.server.role;
   return;
  case UB_BUS_CEV_EVENT:
   if (f->nevent < FX_OUT) { f->event[f->nevent].topic = ev->u.event.topic; f->event[f->nevent].rev = ev->u.event.rev; f->nevent++; }
@@ -244,7 +248,7 @@ static int raw_recv(int fd, struct ub_bus_hdr *h, uint8_t *body) {
  return (int)n;
 }
 static int raw_hello(int fd, uint32_t role, uint32_t topics, struct ub_bus_hello_ack *ack) {
- struct ub_bus_hello h = {role, ub_bus_build_id(), 0, 0, topics}; uint8_t b[UB_BUS_FRAME_MAX]; struct ub_bus_hdr hd;
+ struct ub_bus_hello h = {role, ub_bus_build_id(), UB_BUS_MINOR, 0, topics}; uint8_t b[UB_BUS_FRAME_MAX]; struct ub_bus_hdr hd;
  ub_bus_hello_put(b, &h);
  raw_send(fd, UB_BUS_K_HELLO, 0, 0, 0, 0, 0, b, 16);
  if (raw_recv(fd, &hd, b) <= 0 || hd.kind != UB_BUS_K_HELLO_ACK) return -100;

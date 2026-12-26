@@ -1,7 +1,7 @@
-/* The frozen bus headers (platform/bus/{wire,bus,keys,blob}.h): the golden bytes of a MUTATE frame
- * header (test W1), encode/decode round trip and the length check. The case is the
- * contract's own check (bus-header-proposal/check/golden_header.c); only the result line is the
- * suite's. Built by tests/run_tests.py on the host (sanitizers) and for ARM under qemu-arm. */
+/* Check the bus wire header against the golden bytes of a MUTATE frame.
+ * Verify the encoded bytes, decode the fields again and check the length.
+ * tests/run_tests.py builds this on the host with sanitizers and for ARM
+ * under qemu-arm. */
 #include "platform/bus/wire.h"
 #include "platform/bus/bus.h"
 #include "platform/bus/keys.h"

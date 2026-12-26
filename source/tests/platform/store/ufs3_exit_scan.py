@@ -9,8 +9,7 @@ ends through op_end() (the post-check, then P_END). This scan fails on any other
   E3  ufs3_main returns only `return UB_UFS_USAGE;`, and only before the run's grammar is set up
       (ub_ufs_gram_init: no provider call and no record can precede it); its body ends with
       `leave(LEAVE_RUN);`;
-  E4  the op functions (op_read, op_write, op_mkdir, unstage) return only op_end(...) or
-      unstage(...), and each body ends with such a return;
+  E4  the op functions (op_read, op_write, op_mkdir, op_list) return only op_end(...), and each body ends with such a return;
   E5  P_END is recorded only in op_end;
   E6  leave() is called only with LEAVE_RUN (in ufs3_main alone), LEAVE_LOST (in record() alone: a
       record that cannot go out) or LEAVE_NO_LAYER (in provider() alone: UFS_Init failed);
@@ -21,7 +20,7 @@ ends through op_end() (the post-check, then P_END). This scan fails on any other
   E9  every provider call owes that check: owe() sets R.unchecked; every pv_* wrapper calls owe()
       first; a UFS_ call appears only in its pv_* wrapper, UFS_Init only in provider(),
       UFS_GetMediaInfo only in check(), and the tie's mount_read (UFS_Open/Read/Close) only under
-      check() (mount_read called by anchor_tie alone, anchor_tie by check alone).
+      check() (mount_read called by ub_raw_tie alone, ub_raw_tie by check alone).
 The scan guards the source's shape; the behaviour (a provider failure with a swap, at every edge)
 is tested in store_ufs3_test and store_grammar_test.
 
@@ -31,8 +30,8 @@ Usage: ufs3_exit_scan.py <source root>            scan tools/ufs/ufs3*.c
 import re
 import sys
 
-TOOL = ['tools/ufs/ufs3.c', 'tools/ufs/ufs3_disk.c', 'tools/ufs/ufs3_os.c']
-OPS = ['op_read', 'op_write', 'op_mkdir', 'unstage']
+TOOL = ['tools/ufs/ufs3.c', 'tools/ufs/ufs3_disk.c', 'tools/ufs/ufs3_os.c', 'platform/store/tie.c']
+OPS = ['op_read', 'op_write', 'op_mkdir', 'op_list']
 
 
 def strip(src):
@@ -126,6 +125,8 @@ def scan(files):
         for m in re.finditer(r'\bR\.unchecked\s*=\s*0\b', code):
             if owner(funcs, m.start()) not in ('check', 'op_end'):
                 bad.append(f'E8 {path}:{line(m.start())}: R.unchecked cleared outside check() and op_end()')
+        if callers(code, funcs, 'mount_read') - {'ub_raw_tie'} or callers(code, funcs, 'ub_raw_tie') - {'check'}:
+            bad.append(f'E9 {path}: mount tie outside check()')
         allowed = {'UFS_Init': ('provider',), 'UFS_GetMediaInfo': ('check',)}
         for m in re.finditer(r'\b(UFS_[A-Za-z]+)\s*\(', code):
             who, fn = owner(funcs, m.start()), m.group(1)
@@ -155,8 +156,6 @@ def scan(files):
         for name, (a, b) in funcs.items():
             if name.startswith('pv_') and not re.match(r'\s*owe\s*\(', code[a:b]):
                 bad.append(f'E9 {path}: {name} does not owe the check first')
-        if callers(code, funcs, 'mount_read') - {'anchor_tie'} or callers(code, funcs, 'anchor_tie') - {'check'}:
-            bad.append(f'E9 {path}: the tie\'s own provider reads run outside check()')
         if 'ufs3_main' in funcs:
             a, b = funcs['ufs3_main']
             body = code[a:b]
@@ -175,10 +174,10 @@ def scan(files):
             a, b = funcs[op]
             body = code[a:b]
             for m in re.finditer(r'\breturn\b([^;]*);', body):
-                if not re.match(r'\s*(op_end|unstage)\s*\(', m.group(1)):
+                if not re.match(r'\s*op_end\s*\(', m.group(1)):
                     bad.append(f'E4 {path}:{line(a + m.start())}: {op} returns {m.group(1).strip() or "nothing"} without op_end')
             last = [s.strip() for s in body.split(';') if s.strip()]
-            if not last or not re.match(r'return\s+(op_end|unstage)\s*\(', last[-1].split('}')[-1].strip()):
+            if not last or not re.match(r'return\s+op_end\s*\(', last[-1].split('}')[-1].strip()):
                 bad.append(f'E4 {path}: {op} does not end with a return through op_end')
     return bad
 
@@ -194,10 +193,10 @@ CONTROLS = [
     ('ufs3_exit in record', 'E1',
      '  leave(LEAVE_LOST);\n }\n}', '  ufs3_exit(14);\n }\n}'),
     ('a plain return in op_write', 'E4',
-     ' return op_end(UB_UFS_DONE, 0);                                          /* its post-check',
-     ' return UB_UFS_DONE;                                          /* its post-check'),
+     ' return op_end(UB_UFS_DONE,0);\nrefused:',
+     ' return UB_UFS_DONE;\nrefused:'),
     ('P_END recorded in op_read', 'E5',
-     ' if (rc || closed) return op_end(', ' if (rc || closed) record(UB_UFS_P_END, UB_UFS_C_NONE, 14, 0);\n if (rc || closed) return op_end('),
+     ' if (rc == 1) { cls = UB_UFS_TOO_LARGE; goto out; }', ' if (rc == 1) record(UB_UFS_P_END, UB_UFS_C_NONE, 9, 0);\n if (rc == 1) { cls = UB_UFS_TOO_LARGE; goto out; }'),
     ('abort in check', 'E2',
      'fail:\n R.check_failed = 1;', 'fail:\n abort();\n R.check_failed = 1;'),
     ('leave(LEAVE_RUN) in an op', 'E6',
@@ -207,13 +206,13 @@ CONTROLS = [
     ('the post-check guard disabled in op_end', 'E8',
      ' if (R.unchecked && !R.check_failed && !check(R.last_call)) {', ' if (0 && R.unchecked && !R.check_failed && !check(R.last_call)) {'),
     ('the owed check cleared in an op', 'E8',
-     ' if (rc || closed) return op_end(', ' R.unchecked = 0;\n if (rc || closed) return op_end('),
+     ' if (rc == 1) { cls = UB_UFS_TOO_LARGE; goto out; }', ' R.unchecked = 0;\n if (rc == 1) { cls = UB_UFS_TOO_LARGE; goto out; }'),
     ('a provider call around its wrapper', 'E9',
-     ' if ((rc = pv_unlink(UB_UFS_C_UNLINK_NEW, temp)) != 0)', ' if ((rc = UFS_Unlink(temp)) != 0)'),
+     ' int rc=pv_unlink(call,path);', ' int rc=UFS_Unlink(path);'),
     ('a Stat around its wrapper', 'E9',
      ' rc = pv_stat(path, stat_buf);', ' rc = UFS_Stat(path, stat_buf);'),
     ('a wrapper that owes nothing', 'E9',
-     '{ owe(UB_UFS_C_MKDIR); return UFS_MkDir(p, 0700u); }', '{ return UFS_MkDir(p, 0700u); }'),
+     '{ owe(UB_UFS_C_MKDIR); return UB_TRANSFER(UFS_MkDir(p, 0700u)); }', '{ return UFS_MkDir(p, 0700u); }'),
     ('owe() that marks nothing', 'E9',
      'static void owe(uint8_t call) { R.unchecked = 1; R.last_call = call; }', 'static void owe(uint8_t call) { R.last_call = call; }'),
 ]

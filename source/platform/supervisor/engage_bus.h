@@ -8,9 +8,9 @@
  * fork or touch the USB stick, and a store event handler never stages a domain: the
  * module pass and the modules' 1 s steps act on what they recorded.
  *
- * The server's op table is engage's own ops (SYSTEM: SET_OPTION and ACTION; STORE: GET) and the
- * ops the modules declare (struct ub_module_bus, ub.h), each op owned by one; its topic table is
- * platform/bus/ops.h's: RECEIPT, SYSTEM, STORE STATE, STYLE (a module's topic). The store is opened
+ * The server combines SYSTEM, STORE and audio operations with each module's operations
+ * (struct ub_module_bus, ub.h). Each has one owner. platform/bus/ops.h sets the topic order
+ * for RECEIPT, SYSTEM, STORE STATE, STYLE, AUDIO and PROTECTED. The store is opened
  * with engage.sock as its bus (STATE topic) and the write gate of platform/store/write_gate.h.
  * Its evidence lines ("store start: ...", "store ring: seq=...") go to
  * engage's log from here, the one place that writes them.

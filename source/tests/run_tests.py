@@ -1,11 +1,11 @@
 """Host tests (x86, in WSL Ubuntu): python tests/run_tests.py [--quick] [--only REGEX] [--list]
 
-The firmware extracts are part of the gate: UB820_FIRMWARE_DIR=<analysis>/v182/appfs/dtvrec/bin
-(with v185 next to v182) runs premain_loader_test (the pre-main loader in the real programs of
-both firmware) and lang_test (the real apl_lang.dat); UB820_V182=<analysis>/v182 the subtext
-firmware parts. Unset, they are found in the workspace's analysis/ (v182 and v185 extracts) when
-it is there. A full run (no --quick, no --only) that had to skip a gate test for a missing
-firmware tree or tool is not a pass: it ends "INCOMPLETE: skipped gate tests: ..." and exit 3.
+For premain_loader_test and lang_test, set UB820_FIRMWARE_DIR to v182/appfs/dtvrec/bin
+under the firmware extract directory, with v185 beside v182. These tests use both versions'
+programs and the original apl_lang.dat. Set UB820_V182 to the v182 directory for subtext.
+If unset, the runner looks for both extracts with buildkit.firmware_analysis.
+A full run (no --quick, no --only) that skips a required test for a missing firmware tree
+or tool reports "INCOMPLETE: skipped gate tests: ..." and exits with status 3.
 
 Every test and check is a job; jobs run at the same time (UB820_TEST_JOBS, default: the
 CPU count), the longest first (build/test-times.json keeps the last durations), and their
@@ -13,13 +13,13 @@ output is printed in the fixed order below, as a serial run prints it. Each WSL 
 in its own bubblewrap sandbox: a private /tmp (the player's fixed paths there belong to
 one test at a time), network, IPC and PID namespaces, and the run directory bound at the
 fixed path /tmp/ub820-run, so compiles are the same command in every run and ccache
-(compilers through /usr/lib/ccache, paths relative to source/) serves repeated and
-cross-worktree builds. Without bwrap the run is serial with the shared /tmp lock, as before.
+(compilers through /usr/lib/ccache, paths relative to source/) reuses objects
+across builds. Without bwrap the run is serial with the shared /tmp lock.
 The commands read a copy of source/ in the run directory (/tmp/ub820-run/src), made at the
 start from this tree's cache on WSL's file system (/tmp/ub820-src, brought up to date by
 rsync): /mnt/c is a 9p share where every header read is slow. Python parts read source/.
 
-  --quick         the agents' inner loop: every job, smaller fuzz and replay counts, no
+  --quick         shorter local run, smaller fuzz and replay counts, no
                   premain_loader_test (firmware replay); not a gate for commits or device builds
   --only REGEX    only the jobs whose name matches (--list prints the names)
   --mutate SPEC   the mutation runner (one for every proof): each mutant of the JSON spec in its own
@@ -65,7 +65,7 @@ STOPPED=threading.Event()
 # side): the mutation runner selects every member, and a failfast run ends at the first failure.
 # A member never prints "<name> BUILD FAILED" (a stopped member's output is not seen).
 JOB_GROUPS={'subtext':('subtext_lib','subtext_fw','subtitle_text'),
-            'mutation_selftest_pair':('sha256_test','sys_dir_test')}   # tests/mutation/selftest.json's group
+            'mutation_selftest_pair':('sha256_test','sys_dir_test')}
 # Gate tests a full run skipped (a missing firmware tree or tool): the verdict is INCOMPLETE.
 GATE_SKIPS=[];GATE_SKIPS_LOCK=threading.Lock()
 def gate_skip(name,why):
@@ -82,8 +82,8 @@ def verdict(ok,quick,only,skipped):
  if skipped:return 'INCOMPLETE: skipped gate tests: '+', '.join(sorted(set(skipped)))+' (set UB820_FIRMWARE_DIR / UB820_V182: see the notes at the top of tests/run_tests.py)',3
  return 'ALL PASSED',0
 def firmware_defaults():
- """UB820_FIRMWARE_DIR and UB820_V182 from the workspace's analysis/ (v182 and v185 extracts)
- when unset: the nearest analysis/ above source/ that has both."""
+ """Supply missing UB820_FIRMWARE_DIR and UB820_V182 values from the nearest
+ pair of firmware extracts located by buildkit.firmware_analysis."""
  a=K.firmware_analysis(ROOT)
  if a:
   os.environ.setdefault('UB820_FIRMWARE_DIR',str(a/'v182'/'appfs'/'dtvrec'/'bin'))
@@ -114,13 +114,26 @@ def linux(p):
 # tests/hosts/bdplay/bdplay_units.h (the units in one translation unit) links them
 ENGINE_UNITS=[l.split('"')[1] for l in (ROOT/'tests/hosts/bdplay/bdplay_units.h').read_text().splitlines() if l.startswith('#include "')]
 # (named, not derived: bdplay_payload_sources checks that the units and these are the payload's sources)
-ENGINE_REST=['hosts/bdplay/present/present.c','lib/pgs/pgs.c','platform/store/ident.c','platform/log/line.c','platform/bus/client.c','platform/bus/server.c','platform/bus/json.c','platform/bus/link.c','platform/bus/sys.c','platform/bus/blob.c']
+# engage's External Audio owner, which engage_bus.c always carries: its memory, the native LPCM rule and stand-ins for
+# the decoder child and the pre-main pair (a test that runs them links its own)
+ENGAGE_AUDIO=['platform/supervisor/audmem.c','features/audio/format/lpcm.c','features/audio/format/qual.c','tests/platform/supervisor/engage_audio_stubs.c']
+# engage sources for the public launch.cfg test
+LAUNCH_FLAGS_SOURCES=['platform/delivery/module.c','platform/supervisor/engage_bus.c',*ENGAGE_AUDIO,'platform/supervisor/system.c',
+     'platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c','platform/bus/server.c','platform/bus/client.c','platform/bus/dirs.c','platform/bus/blob_reap.c',
+     'platform/bus/blob.c','platform/bus/ctl.c','platform/bus/keys.c','platform/store/store.c','platform/store/ident.c','platform/store/engage_cfg.c',
+     'platform/store/storage_set.c','platform/supervisor/config.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c']
+# include optional diagnostic tests only when their registry is present
+PRIVATE_TESTS=json.loads((ROOT/K.PRIVATE_DIR/'tests.json').read_text(encoding='utf-8')) if (ROOT/K.PRIVATE_DIR/'tests.json').is_file() else {}
+ENGINE_REST=['platform/bus/report.c','features/subtitles/present/present.c','lib/pgs/pgs.c','platform/store/ident.c','platform/log/line.c','platform/bus/client.c','platform/bus/server.c','platform/bus/json.c','platform/bus/link.c','platform/bus/sys.c','platform/bus/blob.c']
 # every source of the engine payload, each its own translation unit (bdplay_seams_test)
 ENGINE_ALL=B.payload_sources('external_subtitles','engine')
 def include_flags():
  return f'-I{shlex.quote(linux(ROOT))} -I{shlex.quote(linux(ROOT/"generated"))}'
 INCLUDE=include_flags()   # set again when the run has its copy of source/ (use_source_copy)
 def sh(cmd,sandbox=True):
+ rc,out,err=sh_streams(cmd,sandbox)
+ return rc,out+err
+def sh_streams(cmd,sandbox=True):
  # -e: the command goes to bash as it is (wsl.exe -- would expand $ in a shell first);
  # from source/ (the run's copy at the same path in every run and tree: /tmp/ub820-run/src in the
  # sandbox), so ccache's base directory makes paths relative and keys match across runs and trees
@@ -128,11 +141,11 @@ def sh(cmd,sandbox=True):
  here=SRC_HOST if SRC and not (sandbox and SANDBOX) else linux(ROOT)   # outside the sandbox the copy has its real path
  pre=f'cd {shlex.quote(here)} && export CCACHE_BASEDIR={shlex.quote(here)} {K.JOBS_ENV}={max(2,JOBS//4)}{case_export()}; {K.ccache_prefix()}'
  if len(pre+cmd)>LONG_COMMAND:return sh_file(pre+cmd,sandbox)
- if STOPPED.is_set():return 125,'UB820 STOPPED'
+ if STOPPED.is_set():return 125,'','UB820 STOPPED'
  cut=deadline_cut()
- if cut is None:return 124,'UB820 TIMEOUT before the command started'
+ if cut is None:return 124,'','UB820 TIMEOUT before the command started'
  r=subprocess.run(['wsl.exe','-d','Ubuntu','-e',*(SANDBOX if sandbox else []),*cut,'bash','-lc',pre+cmd],capture_output=True,text=True,encoding='utf-8',errors='replace')
- return timed(r.returncode,cut),r.stdout+r.stderr
+ return timed(r.returncode,cut),r.stdout,r.stderr
 def case_export():
  """The test-case variables of this run for every WSL command (ub_test_case.h): UB820_TEST_CASE (a
  mutant's run names its cases) and UB820_TEST_CASE_TIMES (each case's duration); '' without them."""
@@ -155,14 +168,14 @@ def timed(rc,cut):
 LONG_COMMAND=12000
 def sh_file(cmd,sandbox):
  import tempfile
- if STOPPED.is_set():return 125,'UB820 STOPPED'
+ if STOPPED.is_set():return 125,'','UB820 STOPPED'
  cut=deadline_cut()
- if cut is None:return 124,'UB820 TIMEOUT before the command started'
+ if cut is None:return 124,'','UB820 TIMEOUT before the command started'
  fd,path=tempfile.mkstemp(suffix='.sh',prefix='ub820-')
  try:
   with os.fdopen(fd,'w',encoding='utf-8',newline='\n') as f:f.write(cmd+chr(10))
   r=subprocess.run(['wsl.exe','-d','Ubuntu','-e',*(SANDBOX if sandbox else []),*cut,'bash','-l',linux(path)],capture_output=True,text=True,encoding='utf-8',errors='replace')
-  return timed(r.returncode,cut),r.stdout+r.stderr
+  return timed(r.returncode,cut),r.stdout,r.stderr
  finally:os.unlink(path)
 def sh_script(script):
  """A script too long for one Windows command line, run from a temporary file."""
@@ -175,12 +188,14 @@ def sh_script(script):
 def build(name,sources,defines):
  sources=list(dict.fromkeys(sources))   # a shared list (ENGAGE_STUB, UI_SLOT) may name a file the test lists too
  flags='-std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -DUB_HOST_TEST -pthread -fsanitize=alignment -fno-sanitize-recover=alignment'
- if name in ('subtitle_startup_test','submem_owner_test','initial_on_test','style_owner_test','green_two_hop_test','ssh_runtime_test','settings_tile_test','settings_bus_test','cpu_backend_test','hook_transfer_test','elf_alignment_test'):flags+=' -ffunction-sections -fdata-sections -Wl,--gc-sections'
- if name in ('settings_tile_test','settings_bus_test','premain_test'):flags+=' -no-pie'
+ if name in ('audio_owner_test','subtitle_startup_test','submem_owner_test','initial_on_test','precision_plan_test','style_owner_test','user_fonts_test','green_two_hop_test','ssh_runtime_test','settings_tile_test','settings_bus_test','settings_scroll_test','cpu_backend_test','hook_transfer_test','elf_alignment_test'):flags+=' -ffunction-sections -fdata-sections -Wl,--gc-sections'
+ if name in ('settings_tile_test','settings_bus_test','settings_scroll_test','premain_test'):flags+=' -no-pie'
  if name=='store_abi_check':flags+=' -Wconversion -Wno-sign-conversion'   # as the store contract checks its codecs
+ if name=='user_fonts_test':flags+=' -Wl,--wrap=read -Wl,--wrap=unlink'   # engage never reads a staged font; no handler unlinks
  if name=='launch_flags_test':flags+=' -Wl,--wrap=ub_bus_done'   # every DONE checked against launch.cfg when it is given
  # stock ESL_Open reads 0x400 bytes of every path the controller hands it
- if name in ('pgs_asan_test','subtitle_pgs_asan_test','plan_test','image_test','premain_helper_test','text_sched_test','bus_header_golden_test','bus_header_validator_test','key_route_check','schema_check','presenter_check','lifecycle_check','store_abi_check','system_wire_check','style_wire_check','bdplay_wire_check','subtitle_wire_check','helper_model_test','presenter_test','davex_rt_test','bdplay_seams_test','lifecycle_test','io_test','ufs_gate_test','policy_test','engage_bus_test','events_test','log_lines_test','log_snapshot_test','live_edit_test','pal_moc_test','pal_gate_test','dvd_pal_test','dvd_pal_private_test','uop_test'):flags+=' -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+ if name in ('audio_owner_test','pgs_asan_test','subtitle_pgs_asan_test','plan_test','image_test','premain_helper_test','text_sched_test','bus_header_golden_test','bus_header_validator_test','key_route_check','schema_check','presenter_check','lifecycle_check','store_abi_check','system_wire_check','style_wire_check','font_index_check','bdplay_wire_check','subtitle_wire_check','helper_model_test','presenter_test','davex_rt_test','bdplay_seams_test','lifecycle_test','io_test','ufs_gate_test','policy_test','engage_bus_test','events_test','log_lines_test','log_snapshot_test','live_edit_test','pal_moc_test','dvd_life_test','dvd_clock_test','pal_gate_test','dvd_pal_test','uop_test','subtitle_precision_source_test','mm_gate_test','precision_plan_test'):flags+=' -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+ if name in ('audio_catalogue_test','audio_ui_test','sftp_module_test','sftp_server_test','dark_test','theme_test','settings_plan_test','settings_scroll_test'):flags+=' -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
  inc=INCLUDE
  defs=' '.join(f"'-D{k}=\"{v}\"'" if isinstance(v,str) else f"-D{k}={v}" for k,v in defines.items())
  return sh(cc_link('gcc',f'{flags} {inc} {defs}',[linux(ROOT/s) for s in sources],f'{TMP}/{name}',flags))
@@ -207,11 +222,12 @@ import linux44_check as L44
 # the bus's own jobs (platform/bus/, its harnesses H, Q, T and F): tests/platform/bus/bus_jobs.py
 sys.path.insert(0,str(ROOT/'tests'/'platform'/'bus'))
 import bus_jobs
+bus_jobs.private_tests(PRIVATE_TESTS)
 # the menu payload's sources the menu tests link as objects; its own come through tests/hosts/dispsrv/menu_payload.h
 # engage's loop without a store, with the real SYSTEM owner and what it links (tests that link the real modules)
 ENGAGE_STUB=['tests/platform/supervisor/engage_stub.c','platform/supervisor/system.c','platform/bus/server.c','platform/bus/link.c','platform/bus/json.c','platform/bus/blob.c','platform/bus/sys.c']
 # the settings payload's other sources (platform/ui/module.json, payload "settings"), linked to the tests that include settings.c
-SETTINGS_REST=['platform/ui/ui_loop.c','platform/ui/ui_bus.c','platform/ui/helper_model.c','platform/ui/helper_link.c','platform/bus/client.c','platform/bus/link.c','platform/bus/sys.c','platform/log/line.c']
+SETTINGS_REST=['platform/ui/theme.c','platform/ui/skins.c','platform/ui/vscroll.c','platform/ui/ui_loop.c','platform/ui/ui_bus.c','platform/ui/helper_model.c','platform/ui/helper_link.c','platform/bus/client.c','platform/bus/link.c','platform/bus/sys.c','platform/log/line.c']
 UI_SLOT=['hosts/dispsrv/overlay_mgr.c','platform/ui/ui_loop.c','platform/bus/sys.c','platform/bus/keys.c','platform/bus/client.c','platform/bus/link.c',
          'platform/bus/blob.c','platform/ui/ui_bus.c','platform/ui/helper_model.c','platform/ui/helper_link.c','platform/log/line.c']
 # the overlay and key jobs (hosts/mgr, hosts/dispsrv, platform/ui): tests/hosts/{mgr,dispsrv}/*_jobs.py
@@ -222,6 +238,11 @@ import dispsrv_jobs
 # the store's jobs (platform/store/, tools/ufs/ v3): tests/platform/store/store_jobs.py
 sys.path.insert(0,str(ROOT/'tests'/'platform'/'store'))
 import store_jobs
+sys.path.insert(0,str(ROOT/'tests'/'tools'))
+import fontcheck_jobs
+# external audio's virtual clip (features/audio/clip): tests/features/audio/audio_jobs.py
+sys.path.insert(0,str(ROOT/'tests'/'features'/'audio'))
+import audio_jobs
 FORBIDDEN=re.compile(r'\b('+'|'.join(sorted(set(L44.NAMES.values()),key=len,reverse=True))+r')\(|Unknown syscall (\d+)')
 NUMBERS={name:nr for nr,name in L44.NAMES.items()}
 def forbidden(trace):
@@ -235,13 +256,23 @@ LINUX44_LDFLAGS=' '.join(K.LINUX44_LDFLAGS)
 def linked_check(binary,label):
  """linux44_check.py on a static ARM test program (with its symbols): (rc, summary or findings)."""
  return sh(f'arm-linux-gnueabihf-objdump -d --no-show-raw-insn {binary} > {binary}.dis && python3 linux44_check.py {binary}.dis {binary} {label}')
+def ffmpeg_prefix(arch,recipe=('python3','third_party/ffmpeg/build.py')):
+ """The recipe prints one absolute prefix on stdout. A cold build also writes progress to stderr."""
+ rc,out,err=sh_streams(shlex.join([*recipe,arch]),sandbox=False)
+ lines=out.splitlines()
+ if rc or len(lines)!=1 or not lines[0].startswith('/') or '\0' in out:
+  raise RuntimeError(f'FFmpeg {arch} prefix failed (exit {rc})\n{out}{err}')
+ return shlex.quote(lines[0])
 def sys_check():
  """The ARM helper code under qemu-arm -strace: no syscall Linux 4.4 lacks, and none linked."""
  srcs=[ROOT/'tests/platform/os/sys_check.c',*B.helper_sources()]
  flags=ARM_STATIC+' -DUB_HOST_TEST'
- inc=INCLUDE
+ # engage links External Audio's decoder child with the pinned FFmpeg subset: the same here
+ ff=ffmpeg_prefix('arm')
+ inc=INCLUDE+' -I'+ff+'/include'
+ ffl='-Wl,--wrap=av_usleep -L'+ff+'/lib -lavformat -lavcodec -lswresample -lavutil -lm'
  defs=f"'-DUB_CONFIG_DIR=\"{TMP}/syscfg\"' '-DUB_LOG_FILE=\"{TMP}/sys.log\"'"
- rc,out=sh(f'mkdir -p {TMP}/syscfg && '+cc_link('arm-linux-gnueabihf-gcc',f'{flags} {inc} {defs}',[linux(s) for s in srcs],f'{TMP}/sys_check',flags+' '+LINUX44_LDFLAGS))
+ rc,out=sh(f'mkdir -p {TMP}/syscfg && '+cc_link('arm-linux-gnueabihf-gcc',f'{flags} {inc} {defs}',[linux(s) for s in srcs],f'{TMP}/sys_check',flags+' '+LINUX44_LDFLAGS,libs=ffl))
  if rc:print('sys_check BUILD FAILED'+chr(10)+out);return False
  # the helper sends stderr, and with it the trace, to its log
  rc,out=sh(f'cd {TMP} && rm -f sys.log && {FIXTURE_LOCK} qemu-arm -E GLIBC_TUNABLES=glibc.pthread.rseq=1 -strace ./sys_check 2>&1; s=$?; cat sys.log; exit $s')
@@ -320,10 +351,10 @@ CONTRACT_HEADERS={
                        'lib/subtext/include/ub_subtext_schema.h'],
             'arm':[('tests/contracts/overlay/key_route_check.c',[],''),('tests/contracts/overlay/schema_check.c',SUBTEXT_STYLE,'')],
             'pic':('tests/contracts/overlay/headers_pic.c','-fno-builtin')},
- 'presenter':{'headers':['features/subtitles/model/sub_present.h','hosts/bdplay/present/present.h'],
+ 'presenter':{'headers':['features/subtitles/model/sub_present.h','features/subtitles/present/present.h'],
               'arm':[('tests/contracts/presenter/presenter_check.c',[],'')],
               'pic':('tests/contracts/presenter/presenter_check.c','-DUB_FREESTANDING')},
- 'lifecycle':{'headers':['hosts/bdplay/lifecycle.h','features/subtitles/model/subtitle_ops.h'],
+ 'lifecycle':{'headers':['features/subtitles/host/lifecycle.h','features/subtitles/model/subtitle_ops.h'],
               'arm':[('tests/contracts/lifecycle/lifecycle_check.c',[],'')],
               'pic':('tests/contracts/lifecycle/lifecycle_check.c','-DUB_FREESTANDING')},
  'store':{'headers':['platform/store/ufs_abi.h','platform/store/ufs_grammar.h','platform/store/store_wire.h','platform/store/store.h','platform/store/ident.h','platform/store/write_gate.h','platform/store/storage_sets.h'],
@@ -368,16 +399,21 @@ def contract_headers_check(name):
 # Each entry: the sources (the test first), the builds, and for a real source the define of its cycle
 # count with the line that proves the count ran, and whether it links libubsubtext with FreeType.
 THREADED={'presenter_test':(['tests/hosts/bdplay/presenter_test.c'],('tsan','arm'),None),
+          'mm_gate_test':(['tests/hosts/bdv/mm_gate_test.c'],('tsan','arm'),None),
+          'subtitle_precision_source_test':(['tests/hosts/bdv/subtitle_precision_source_test.c','platform/log/line.c'],('tsan','arm'),('UB_PRECISION_STRESS_CLOSES','precision close stress: %u closes',False)),
           'bdplay_seams_test':(['tests/hosts/bdplay/bdplay_seams_test.c',*ENGINE_ALL],('arm',),None),
           'lifecycle_test':(['tests/hosts/bdplay/lifecycle_test.c',*ENGINE_REST],('tsan','arm'),None),
+          'audio_catalogue_test':(['tests/hosts/bdplay/audio_catalogue_test.c',*ENGINE_REST],('arm',),None),
           'io_test':(['tests/hosts/bdplay/io_test.c',*ENGINE_REST],('tsan','arm'),None),
           'ufs_gate_test':(['tests/hosts/bdplay/ufs_gate_test.c','platform/log/line.c'],('tsan','arm'),None),
           'hint_test':(['tests/hosts/bdplay/hint_test.c',*ENGINE_REST,'platform/bus/dirs.c'],('tsan',),None),
           'seqlock_test':(['tests/platform/os/seqlock_test.c'],('tsan','arm'),None),
+          'dvd_life_test':(['tests/hosts/dvdv/dvd_life_test.c','platform/log/line.c'],('tsan',),None),
+          'dvd_clock_test':(['tests/hosts/dvdv/dvd_clock_test.c','hosts/dvdv/playdat_mem.c','platform/log/line.c'],('tsan','arm'),None),
           'davex_rt_test':(['tests/hosts/bdplay/davex_rt_test.c'],('tsan','arm'),None),
           'subtitle_pgs_test':(['tests/hosts/bdplay/subtitle_pgs_test.c',*ENGINE_REST],('tsan',),('PR16_CYCLES','pgs timing pr16 threads: %u starts',False)),
           'subtitle_text_test':(['tests/hosts/bdplay/subtitle_text_test.c',*ENGINE_REST],('tsan',),('PR15_CYCLES','subtitle_text_test pr15: %u starts',True))}
-# the player's fonts the TEXT tests draw with (analysis/v182/romfs/local/fonts)
+# the player's fonts the TEXT tests draw with (romfs/local/fonts in the 1.82 extract)
 FIRMWARE_FONTS=('f015003t.ttf','f015006t.ttf','n019th3g.ttf','l021014m.ttf','Iwata-ChuuButo-Gothic.otf','ZYXiHei_GB18030_c.ttf')
 
 def threaded_check(test,mode):
@@ -392,10 +428,12 @@ def threaded_check(test,mode):
  cycles=count(1000,200)
  srcs,libs,prep,cflags=[linux(ROOT/s) for s in sources],'','',flags
  if test=='hint_test':cflags+=f" '-DUB_BUS_ROOT=\"{TMP}/{name}-bus\"'"   # its fake engage's bus directory
+ if test=='dvd_life_test':cflags+=f" '-DUB_LOG_FILE=\"{TMP}/{name}.log\"' '-DUB_DVD_REPLAY_FIXTURE=\"{linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_replay_synthetic.log')}\"' '-DUB_DVD_RUN1_FIXTURE=\"{linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_run1.log')}\"'"   # its log (the replay reads it) and the fixtures
+ if test=='dvd_clock_test':cflags+=f" '-DUB_LOG_FILE=\"{TMP}/{name}.log\"' '-DUB_DVD_RUN1_FIXTURE=\"{linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_run1.log')}\"'"   # its log and the player's records
  if real:
   cflags+=f' -D{real[0]}={cycles}'
   if real[2]:   # libubsubtext and FreeType 2.13.3 statically, built for TSan, and the player's fonts
-   v182=Path(os.environ.get('UB820_V182',ROOT.parents[3]/'analysis'/'v182'));fonts=v182/'romfs'/'local'/'fonts'
+   v182=Path(os.environ.get('UB820_V182','missing'));fonts=v182/'romfs'/'local'/'fonts'
    if not all((fonts/f).is_file() for f in FIRMWARE_FONTS):gate_skip(name,'no firmware 1.82 fonts; set UB820_V182');return True
    lroot=linux(ROOT);fw=f'{TMP}/{name}-fw'
    script,objs=SB.host_objects_script(lroot,f'{TMP}/{name}-ft','-O1 -g -fsanitize=thread',par=K.parallel)
@@ -403,10 +441,15 @@ def threaded_check(test,mode):
    prep=f'{script} && mkdir -p {fw} && cp '+' '.join(shlex.quote(linux(fonts/f)) for f in FIRMWARE_FONTS)+f' {fw}/ && '
    run+=f' {fw}'
  rc,out=sh_script(prep+cc_link(cc,f'{cflags} {INCLUDE}',srcs,f'{TMP}/{name}',flags,libs=libs))
- if not rc:rc,out=sh(run)
+ phase='build'
+ if not rc:
+  phase='run'
+  # Keep bash as the parent to report a signal even when a test
+  # exits before flushing stdout. Preserve the command's status.
+  rc,out=sh(run+'; rc=$?; exit "$rc"')
  line=[l for l in out.splitlines() if l.startswith(test+' ')]
  ran=not real or real[1]%cycles in out
- if rc or not line or ' passed' not in line[-1] or not ran:print(f'{name} FAILED'+('' if ran else f' (no line "{real[1]%cycles}")')+chr(10)+out[-3000:]);return False
+ if rc or not line or ' passed' not in line[-1] or not ran:print(f'{name} FAILED ({phase} exit {rc})'+('' if ran else f' (no line "{real[1]%cycles}")')+chr(10)+out[-3000:]);return False
  how='ThreadSanitizer, no report' if mode=='tsan' else 'under qemu-arm'
  print(f'{name} passed ({how}): '+line[-1][len(test+' passed: '):].split(';')[0]+(f'; {real[0][:4]} {cycles} cycles with real threads' if real else ''))
  return True
@@ -414,7 +457,7 @@ def threaded_check(test,mode):
 def plan_arm_check():
  """The launch plan parser and builder on ARMv7 Thumb under qemu-arm (the ARM
  parser test): the same mutation corpus as the sanitized host plan_test."""
- sources=['tests/platform/delivery/plan_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c','generated/payloads.c']
+ sources=['tests/platform/delivery/plan_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c','generated/payloads.c']
  flags='-std=gnu11 -static -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror -Wno-unused-function -fno-strict-aliasing -DUB_HOST_TEST -ffunction-sections -fdata-sections -Wl,--gc-sections'
  inc=INCLUDE
  defs=f"'-DUB_LOG_FILE=\"{TMP}/plan_arm.log\"'"
@@ -426,12 +469,11 @@ def plan_arm_check():
  return rc==0
 
 def device_maps():
- """apl_mgr and apl_dispsrv maps captured on the player, when the
- research tree is next to this checkout; image_test uses a synthetic map else."""
- for up in [ROOT.parent,*ROOT.parents]:
-  d=up/'analysis'/'eintr-hardening-20261119'/'live-audit'/'20261119_210753_340460Z'
-  if (d/'2496-apl_mgr-maps.txt').is_file():return ' '+shlex.quote(linux(d/'2496-apl_mgr-maps.txt'))+' '+shlex.quote(linux(d/'2554-apl_dispsrv-maps.txt'))
- return ''
+ """Copies of /proc/<pid>/maps of apl_mgr and apl_dispsrv from a player
+ (UB820_DEVICE_MAPS, the two files separated by ';').
+ Without them image_test supplies a synthetic layout."""
+ maps=[p for p in os.environ.get('UB820_DEVICE_MAPS','').split(';') if p.strip()]
+ return ''.join(' '+shlex.quote(linux(p)) for p in maps) if len(maps)==2 else ''
 
 def pgs_samples():
  """Real-disc .sup samples kept outside the repository (UB820_PGS_SAMPLES,
@@ -443,16 +485,6 @@ def pgs_samples():
  # player logs (/tmp/ub820_pgs.log copies) whose commit timings are replayed
  logs=[linux(p) for p in os.environ.get('UB820_PGS_DEVICE_LOGS','').split(';') if p.strip()]
  return env+(('UB820_PGS_DEVICE_LOGS='+shlex.quote(':'.join(logs))+' ') if logs else '')
-
-def vpts_logs():
- """Player runs for the VPTS offset guard, kept outside the repository
- (UB820_VPTS_DEVICE_LOGS: '<ubvsync log>,<stage-1 PGS log>' pairs separated
- by ';'), as the environment prefix of vpts_map_test."""
- runs=[]
- for pair in os.environ.get('UB820_VPTS_DEVICE_LOGS','').split(';'):
-  parts=[p.strip() for p in pair.split(',')]
-  if len(parts)==2 and all(parts):runs.append(linux(parts[0])+','+linux(parts[1]))
- return ('UB820_VPTS_DEVICE_LOGS='+shlex.quote(':'.join(runs))+' ') if runs else ''
 
 sys.path.insert(0,str(ROOT/'lib'/'subtext'))
 import subtext_build as SB
@@ -504,7 +536,7 @@ def subtext_firmware(job,skipped):
  player's FreeType 2.3.11 maps its fonts, which fails on the Windows drive under qemu): (v182, the
  folder); None when there is no tree (the gate tests named in skipped are skipped); False when the
  copy failed (said)."""
- v182=Path(os.environ.get('UB820_V182',ROOT.parents[3]/'analysis'/'v182'))
+ v182=Path(os.environ.get('UB820_V182','missing'))
  ft=v182/'rootfs'/'usr_root'/'lib'/'libfreetype.so.6.3.22'
  if not ft.exists():gate_skip(skipped,'no firmware 1.82 tree; set UB820_V182');return None
  fw=f'{TMP}/{job}-fw';fonts=v182/'romfs'/'local'/'fonts'
@@ -514,8 +546,8 @@ def subtext_firmware(job,skipped):
  return v182,fw
 
 def subtext_fw():
- """libubsubtext with the firmware 1.82 tree (UB820_V182 = analysis/v182; default: the main
- checkout's): the API test on the host (static, FreeType included, ASan/UBSan), the shared object
+ """libubsubtext with the firmware 1.82 tree (UB820_V182, see firmware_defaults).
+ Run the API test on the host (static, FreeType included, ASan/UBSan), the shared object
  with its link gates, the Classic parity tests against the player's own FreeType 2.3.11, and the
  API/isolation test through the .so next to the player's FreeType loaded RTLD_GLOBAL, with a
  negative control; the styled path (ABI 1.1) on the host and through the .so on ARM, whose frames
@@ -588,7 +620,7 @@ def subtext_fw():
  return ok
 
 def subtitle_text():
- """TEXT mode through the controller (backend.c + text_mode.h) with the engine and libubsubtext
+ """TEXT mode through the controller (controller.c + text_mode.h) with the engine and libubsubtext
  (FreeType included) linked statically, on the host with ASan/UBSan/alignment, drawing with the
  player's fonts (its ThreadSanitizer build: subtitle_text_tsan_test)."""
  got=subtext_firmware('subtitle_text','subtitle_text_test')
@@ -604,7 +636,7 @@ def subtitle_text():
  return not rc
 
 def text_arm_check():
- """TEXT mode's pure parts (text_sched.h, sub_clock.h against stage 1's
+ """TEXT mode's pure parts (text_sched.h, sub_clock.h against the PGS
  estimator) built with the payload's ARM flags (Thumb, -Os) and run under qemu-arm."""
  armf='-mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror -Wno-unused-function -fno-strict-aliasing'
  inc=INCLUDE
@@ -647,7 +679,7 @@ def pgs_check():
  print(chr(10).join(line) if line else 'pgs_arm FAILED')
  if rc:print(out[-3000:])
  good&=not rc
- # PGS mode of the subtitle payload (backend.c + pgs_mode.h) with the payload's
+ # PGS mode of the subtitle payload (controller.c + pgs_mode.h) with the payload's
  # ARM flags under qemu: correctness and the emulated cost per display set.
  inc=INCLUDE
  rc,out=sh(cc_link('arm-linux-gnueabihf-gcc',f'-std=gnu11 -static -pthread {armf} -Wno-unused-function -fno-strict-aliasing -DUB_HOST_TEST -DPGS_BENCH_SETS={count(200,50)} {inc}',[linux(ROOT/'tests/hosts/bdplay/subtitle_pgs_test.c'),*[linux(ROOT/s) for s in ENGINE_REST]],f'{TMP}/subtitle_pgs_arm')+f' && cd {TMP} && {FIXTURE_LOCK} qemu-arm -cpu cortex-a9 ./subtitle_pgs_arm')
@@ -785,6 +817,10 @@ def suite_jobs():
  def seqlock_gate():
   r=subprocess.run([sys.executable,str(ROOT/'tests/platform/os/seqlock_gate_test.py')],capture_output=True,text=True)
   print((r.stdout+r.stderr).strip());return not r.returncode
+ def session_parts():
+  # no part of a per-session process (apl_bdv, apl_meda_bdplay, apl_meda_dvdv) is guarded by the breaker
+  r=subprocess.run([sys.executable,str(ROOT/'tests/platform/supervisor/session_parts_test.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
+  print((r.stdout+r.stderr).strip());return not r.returncode
  def state_owner():
   # build.py's one-owner rule for stateful headers on ARM fixtures and on the real engine payload
   r=subprocess.run([sys.executable,str(ROOT/'tests/state_owner_test.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
@@ -798,7 +834,7 @@ def suite_jobs():
         'bdplay_payload_sources FAILED'+chr(10)+f'  payload "engine": {want}'+chr(10)+f'  units {ENGINE_UNITS}, linked {ENGINE_REST}')
   return good
  def bdplay_ufs_imports():
-  # the engine payload reaches libufs only through hosts/bdplay/ufs_gate.c: each source compiled alone for ARM with
+  # the engine payload reaches libufs only through features/subtitles/host/ufs_gate.c: each source compiled alone for ARM with
   # the payload's flags, then nm -u of every object; UFS_* may be undefined in ufs_gate.o alone. The two
   # negative controls (a direct call, one spelled through a macro) must be reported, or the check proves nothing
   srcs=list(ENGINE_ALL);fix=['tests/hosts/bdplay/ufs_imports/direct.c','tests/hosts/bdplay/ufs_imports/macro.c']
@@ -813,25 +849,31 @@ def suite_jobs():
    if line.startswith('@@'):cur=line[2:];continue
    m=re.search(r'^U (UFS_\w+)$',line.strip())
    if cur and m:users.setdefault(cur,set()).add(m.group(1))
-  inside=sorted(u for u in users if u in srcs);ok=inside==['hosts/bdplay/ufs_gate.c'] and all(f in users for f in fix)
+  inside=sorted(u for u in users if u in srcs);ok=inside==['features/subtitles/host/ufs_gate.c'] and all(f in users for f in fix)
   print(f'bdplay_ufs_imports passed: {len(srcs)} engine objects, UFS_* undefined only in ufs_gate.o ({len(users[inside[0]])} symbols); both negative controls reported' if ok else
         'bdplay_ufs_imports FAILED: UFS_* undefined in '+', '.join(f'{u} ({sorted(v)})' for u,v in sorted(users.items())))
   return ok
  def live_edit_model():
-  # The live-edit owner's rules as an exhaustive model (pure Python): the code before the owner
-  # fails, each mutant is caught by its invariant, each twin holds
+  # The live-edit owner's rules as an exhaustive model (pure Python): the negative control
+  # fails, each mutant is caught by its invariant and each paired case holds
   r=subprocess.run([sys.executable,str(ROOT/'tests/features/subtitles/ui/live_edit_model_test.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
   out=(r.stdout+r.stderr).strip()
   print(out.splitlines()[-1] if not r.returncode and out else 'live_edit_model_test FAILED'+chr(10)+out[-4000:]);return not r.returncode and bool(out)
  def admission_model():
   # The controller's admission primitive as an exhaustive model (pure Python, bounded: a cut run
-  # fails): the proposed checks clean with every goal, the code before them shows exactly its gaps, each mutant caught
+  # fails): all checks meet every goal, the negative control shows its expected gaps and each mutant is caught
   r=subprocess.run([sys.executable,str(ROOT/'tests/hosts/bdplay/admission_model_test.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
   out=(r.stdout+r.stderr).strip()
   print(out.splitlines()[-1] if not r.returncode and out else 'admission_model_test FAILED'+chr(10)+out[-4000:]);return not r.returncode and bool(out)
+ def dvd_life_model():
+  # apl_meda_dvdv's life adapter as a bounded model (pure Python, nav configuration, 3 disc changes):
+  # the adapter's rules clean with every goal, each nav mutant caught by its invariant
+  r=subprocess.run([sys.executable,str(ROOT/'tests/hosts/dvdv/dvd_life_model_test.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
+  out=(r.stdout+r.stderr).strip()
+  print(out.splitlines()[-1] if not r.returncode and out else 'dvd_life_model_test FAILED'+chr(10)+out[-4000:]);return not r.returncode and bool(out)
  def style_save_model():
   # A look save as an exhaustive model (pure Python, small configurations, a cut run
-  # fails): rules S hold, the code before them fails, each rule's mutant caught by its invariant
+  # fails): the save rules hold, the negative control fails and each invariant catches its mutant
   r=subprocess.run([sys.executable,str(ROOT/'tests/features/subtitles/helper/style_save_model_check.py')],capture_output=True,text=True,encoding='utf-8',errors='replace')
   out=(r.stdout+r.stderr).strip()
   print(out.splitlines()[-1] if not r.returncode and out else 'style_save_model_check FAILED'+chr(10)+out[-4000:]);return not r.returncode and bool(out)
@@ -841,6 +883,25 @@ def suite_jobs():
  def build_info():
   r=subprocess.run([sys.executable,str(ROOT/'tests/platform/log/build_info_test.py')],capture_output=True,text=True)
   print((r.stdout+r.stderr).strip());return not r.returncode
+ def release_cut():
+  # Copy source/ without PRIVATE_DIR, decisions/, build output or Python caches.
+  # The release copy must support the default build and pass boundaries --build on its own.
+  import shutil,tempfile
+  tmp=Path(tempfile.mkdtemp(prefix='ub820-cut-'))
+  top={K.PRIVATE_DIR,'decisions','build','__pycache__'}
+  try:
+   dst=tmp/'source'
+   shutil.copytree(ROOT,dst,ignore=lambda d,names:[n for n in names if (Path(d)==ROOT and n in top) or n=='__pycache__'])
+   env={**os.environ,'UB820_EXPERIMENTS':''}
+   r=subprocess.run([sys.executable,str(dst/'build.py')],cwd=dst,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace')
+   b=subprocess.run([sys.executable,str(dst/'boundaries.py'),'--build'],cwd=dst,env=env,capture_output=True,text=True,encoding='utf-8',errors='replace') if not r.returncode else None
+   left=[p.relative_to(dst).as_posix() for p in dst.rglob('*') if p.is_file() and K.PRIVATE_DIR+'/' in p.relative_to(dst).as_posix()]
+  finally:shutil.rmtree(tmp,ignore_errors=True)
+  good=not r.returncode and b is not None and not b.returncode and not left
+  last=(b.stdout.strip().splitlines() or ['?'])[-1] if b else ''
+  print('release_cut '+('passed: the tree without the private folder and decisions/ builds by default; '+last if good else
+        'FAILED'+chr(10)+(r.stdout+r.stderr)[-3000:]+((b.stdout+b.stderr)[-3000:] if b else '')+(' left: %s'%left[:5] if left else '')))
+  return good
  def boundaries():
   # the rules on hand-written text, then the tree against boundaries.json (source mode)
   good=True
@@ -850,36 +911,66 @@ def suite_jobs():
   return good
  def hook_codegen():
   prefix=subprocess.run([sys.executable,str(ROOT/'tests/platform/delivery/hook_codegen_test.py')],capture_output=True,text=True)
-  print('hook_codegen_test '+('passed (8 cases)' if not prefix.returncode else 'FAILED\n'+prefix.stdout+prefix.stderr))
-  return not prefix.returncode
+  ran=re.findall(r'^Ran (\d+) tests?',prefix.stderr,re.M)
+  good=not prefix.returncode and bool(ran)
+  print('hook_codegen_test '+(f'passed ({ran[0]} cases)' if good else 'FAILED\n'+prefix.stdout+prefix.stderr))
+  return good
+ # the MM guard patch (hosts/bdv/mm_guard_patches.json) decoded against both extracts: site, target, skipped span
+ def mm_guard_manifest():
+  f185=os.environ.get('UB820_FIRMWARE_DIR_185') or (str(Path(fw).parents[3]/'v185'/'appfs'/'dtvrec'/'bin') if fw else '')
+  if not(fw and (Path(fw)/'apl_bdv').is_file() and f185 and (Path(f185)/'apl_bdv').is_file()):
+   gate_skip('mm_guard_patch_manifest','set UB820_FIRMWARE_DIR to v182/appfs/dtvrec/bin with v185 beside v182');return True
+  r=subprocess.run([sys.executable,str(ROOT/'tests/hosts/bdv/mm_guard_manifest_test.py'),fw,f185],capture_output=True,text=True,encoding='utf-8',errors='replace')
+  out=(r.stdout+r.stderr).strip()
+  good=not r.returncode and out.splitlines()[-1].startswith('mm_guard_patch_manifest passed') if out else False
+  print(out.splitlines()[-1] if good else 'mm_guard_patch_manifest FAILED'+chr(10)+out[-4000:]);return good
+ # the trampolines hook_codegen makes, run on ARMv7 Thumb under qemu-arm: every conditional branch of
+ # the unit test's table in each prefix shape under all 16 flag states, and the stock getter at 0x101170 in
+ # 1.82 and 1.85 through its relocated prefix, against the same calls through its original entry
+ def hook_codegen_arm():
+  f185=os.environ.get('UB820_FIRMWARE_DIR_185') or (str(Path(fw).parents[3]/'v185'/'appfs'/'dtvrec'/'bin') if fw else '')
+  if not(fw and (Path(fw)/'apl_bdv').is_file() and f185 and (Path(f185)/'apl_bdv').is_file()):
+   gate_skip('hook_codegen_arm','set UB820_FIRMWARE_DIR to v182/appfs/dtvrec/bin with v185 beside v182');return True
+  import tempfile
+  fd,cases=tempfile.mkstemp(suffix='.txt',prefix='ub820-hook-cases-');os.close(fd)
+  try:
+   r=subprocess.run([sys.executable,str(ROOT/'tests/platform/delivery/hook_codegen_test.py'),'--arm-cases',cases,fw,f185],capture_output=True,text=True,encoding='utf-8',errors='replace')
+   if r.returncode:print('hook_codegen_arm FAILED (cases)\n'+r.stdout[-2000:]+r.stderr[-2000:]);return False
+   # linked away from the low addresses the cases map at fixed places (0x101000, 0x300000 ...)
+   flags='-std=gnu11 -static -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror -Wl,-Ttext-segment=0x10000000'
+   rc,out=sh(cc_link('arm-linux-gnueabihf-gcc',flags,[linux(ROOT/'tests/platform/delivery/hook_trampoline_arm.c')],f'{TMP}/hook_trampoline_arm',flags))
+   if not rc:rc,out=sh(f'qemu-arm -cpu cortex-a9 {TMP}/hook_trampoline_arm {shlex.quote(linux(cases))}')
+  finally:os.unlink(cases)
+  line=[l for l in out.splitlines() if l.startswith('hook_trampoline_arm passed')]
+  good=not rc and bool(line)
+  print('hook_codegen_arm '+('passed: '+line[0][len('hook_trampoline_arm passed: '):] if good else 'FAILED\n'+out[-3000:]))
+  return good
  tests=[
   ('elf_alignment_test',['tests/platform/delivery/elf_alignment_test.c','generated/payloads.c'],{}),
-  ('plan_test',['tests/platform/delivery/plan_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],{'UB_LOG_FILE':TMP+'/plan.log'}),
+  ('plan_test',['tests/platform/delivery/plan_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],{'UB_LOG_FILE':TMP+'/plan.log'}),
   ('image_test',['tests/platform/delivery/image_test.c','generated/payloads.c'],{}),
-  ('premain_helper_test',['tests/platform/delivery/premain_helper_test.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],
+  ('settings_plan_test',['tests/platform/ui/settings_plan_test.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],
+   {'UB_PREMAIN_DIR':TMP+'/dark-plan','UB_PREMAIN_BIN_DIR':TMP+'/dark-bin','UB_LOG_FILE':TMP+'/dark-plan.log'}),
+  ('premain_helper_test',['tests/platform/delivery/premain_helper_test.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],
    {'UB_PREMAIN_DIR':TMP+'/premain-helper','UB_PREMAIN_BIN_DIR':TMP+'/premain-bin','UB_LOG_FILE':TMP+'/premain-helper.log'}),
-  ('premain_test',['tests/platform/delivery/loader/premain_test.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],
+  ('premain_test',['tests/platform/delivery/loader/premain_test.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c','generated/payloads.c'],
    {'UB_PREMAIN_DIR':TMP+'/premain','UB_PREMAIN_LOG':TMP+'/premain-sub.log','UB_LOG_FILE':TMP+'/premain.log','UB_NATIVE_WAIT_DIR':TMP+'/premain-nw'}),
   ('poke_test',['tests/platform/delivery/poke_test.c'],{}),
-  ('power_test',['tests/features/power/power_test.c','platform/os/sys.c','platform/bus/json.c','platform/bus/sys.c'],{}),
+  ('power_test',['tests/features/power/power_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c'],{}),
   ('policy_test',['tests/hosts/mgr/policy_test.c','platform/log/line.c'],{}),
   ('events_test',['tests/tools/events_test.c'],{}),
-  ('engage_bus_test',['tests/platform/supervisor/engage_bus_test.c','platform/supervisor/engage_bus.c','platform/supervisor/system.c','platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c',
+  ('audio_owner_test',['tests/platform/supervisor/audio_owner_test.c','platform/supervisor/audmem.c','features/audio/format/lpcm.c','features/audio/format/qual.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','generated/payloads.c'],{'UB_PREMAIN_DIR':TMP+'/audio-receipt'}),
+  ('engage_bus_test',['tests/platform/supervisor/engage_bus_test.c','platform/supervisor/engage_bus.c',*ENGAGE_AUDIO,'platform/supervisor/system.c','platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c',
    'platform/bus/server.c','platform/bus/client.c','platform/bus/report.c','platform/bus/dirs.c','platform/bus/blob_reap.c','platform/bus/blob.c','platform/store/store.c','platform/store/ident.c','platform/store/engage_cfg.c','platform/store/storage_set.c','platform/supervisor/config.c',
-   'platform/os/sys.c','platform/log/log.c','platform/log/line.c'],
+   'platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c'],
    {'UB_BUS_ROOT':TMP+'/engage-bus','UB_LOG_FILE':TMP+'/engage-bus.log','UB_KERNEL_NOTES':TMP+'/engage-bus.notes'}),
-  # the native EV debug request through engage.sock into launch.cfg v3, as a private
-  # build (UB_CTL_MUTATIONS) and as a public one
-  *[(name,['tests/platform/delivery/launch_flags_test.c','platform/delivery/module.c','platform/supervisor/engage_bus.c','platform/supervisor/system.c',
-     'platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c','platform/bus/server.c','platform/bus/client.c','platform/bus/dirs.c','platform/bus/blob_reap.c',
-     'platform/bus/blob.c','platform/bus/ctl.c','platform/bus/keys.c','platform/store/store.c','platform/store/ident.c','platform/store/engage_cfg.c',
-     'platform/store/storage_set.c','platform/supervisor/config.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c'],
-    {'UB_BUS_ROOT':TMP+'/'+tag+'-bus','UB_LOG_FILE':TMP+'/'+tag+'.log','UB_KERNEL_NOTES':TMP+'/'+tag+'.notes','UB_PREMAIN_DIR':TMP+'/'+tag+'-ram',
-     'UB_BD_RAM_DIR':TMP+'/'+tag+'-ram',**extra})
-    for name,tag,extra in (('launch_flags_test','launch-flags',{'UB_CTL_MUTATIONS':1}),('launch_flags_public_test','launch-flags-public',{}))],
+  # launch.cfg v3 through engage.sock in the public build
+  ('launch_flags_public_test',['tests/platform/delivery/launch_flags_test.c',*LAUNCH_FLAGS_SOURCES],
+   {'UB_BUS_ROOT':TMP+'/launch-flags-public-bus','UB_LOG_FILE':TMP+'/launch-flags-public.log','UB_KERNEL_NOTES':TMP+'/launch-flags-public.notes',
+    'UB_PREMAIN_DIR':TMP+'/launch-flags-public-ram','UB_BD_RAM_DIR':TMP+'/launch-flags-public-ram'}),
   ('cpu_backend_test',['tests/features/cpu/cpu_backend_test.c'],{}),
-  ('native_popup_test',[*['tests/hosts/dispsrv/native_popup_test.c','platform/os/sys.c'],*UI_SLOT],{}),
-  ('button_policy_test',[*['tests/hosts/dispsrv/button_policy_test.c','platform/os/sys.c'],*UI_SLOT],{}),
+  ('native_popup_test',[*['tests/hosts/dispsrv/native_popup_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
+  ('button_policy_test',[*['tests/hosts/dispsrv/button_policy_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
   ('hook_transfer_test',['tests/platform/delivery/hook_transfer_test.c'],{}),
   ('payload_thread_test',['tests/platform/os/payload_thread_test.c'],{}),
   ('precision_clock_test',['tests/platform/bus/clock/precision_clock_test.c'],{}),
@@ -888,8 +979,10 @@ def suite_jobs():
   ('bdplay_seams_test',['tests/hosts/bdplay/bdplay_seams_test.c',*ENGINE_ALL],{}),
   ('precision_transport_test',['tests/platform/bus/clock/precision_transport_test.c'],{}),
   ('subtitle_precision_source_test',['tests/hosts/bdv/subtitle_precision_source_test.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/bdv.log'}),
+  # the MM gate in front of every MM request in apl_bdv (THREADED: also under TSan and on ARM)
+  ('mm_gate_test',['tests/hosts/bdv/mm_gate_test.c'],{}),
   # disc controls: the module's plans, receipts and row with the real plan builder
-  ('uop_test',['tests/features/uop/uop_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c'],{}),
+  ('uop_test',['tests/features/uop/uop_test.c','platform/delivery/plan_build.c','platform/delivery/injector.c','platform/os/sys.c','platform/os/fs.c'],{}),
   # TEXT mode (text_sched.h, sub_clock.h; the controller with the engine runs in the job subtitle_text)
   ('text_sched_test',['tests/features/subtitles/engines/text_sched_test.c'],{}),
   # the one presenter's core and its DAVEX runtime (THREADED: also under TSan and on ARM)
@@ -899,10 +992,11 @@ def suite_jobs():
   ('seqlock_test',['tests/platform/os/seqlock_test.c'],{}),
   ('sub_sync_test',['tests/features/subtitles/model/sub_sync_test.c'],{'UB_SYNC_EXHAUSTIVE':1}),
   ('style_brightness_test',['tests/features/subtitles/helper/style_brightness_test.c'],{}),
-  ('text_publish_test',['tests/features/subtitles/helper/text_publish_test.c','platform/os/sys.c'],{'UB_TEXT_PUBLISH_TEST_DIR':TMP+'/text-publish'}),
-  ('subtitle_brightness_ui_test',[*['tests/hosts/dispsrv/subtitle_brightness_ui_test.c','platform/os/sys.c'],*UI_SLOT],{}),
-  ('room_ui_test',[*['tests/hosts/dispsrv/room_ui_test.c','platform/os/sys.c'],*UI_SLOT],{}),
+  ('text_publish_test',['tests/features/subtitles/helper/text_publish_test.c','platform/os/sys.c','platform/os/fs.c'],{'UB_TEXT_PUBLISH_TEST_DIR':TMP+'/text-publish'}),
+  ('subtitle_brightness_ui_test',[*['tests/hosts/dispsrv/subtitle_brightness_ui_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
+  ('room_ui_test',[*['tests/hosts/dispsrv/room_ui_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
   ('room_model_test',['tests/features/subtitles/model/room_model_test.c',*SUBTEXT_STYLE],{}),
+  ('font_index_check',['tests/features/subtitles/model/font_index_check.c'],{}),
   # the frozen contracts' check programs (their ARM runs: jobs <contract>_headers)
   ('key_route_check',['tests/contracts/overlay/key_route_check.c'],{}),
   ('schema_check',['tests/contracts/overlay/schema_check.c',*SUBTEXT_STYLE],{}),
@@ -914,14 +1008,21 @@ def suite_jobs():
   ('bdplay_wire_check',['tests/contracts/system/bdplay_wire_check.c'],{}),
   ('subtitle_wire_check',['tests/contracts/system/subtitle_wire_check.c'],{}),
   ('helper_model_test',['tests/contracts/system/helper_model_test.c','platform/ui/helper_model.c'],{}),
+  ('sftp_words_test',['tests/contracts/system/sftp_words_test.c','platform/ui/helper_model.c'],{}),
+  ('sftp_doc_test',['tests/features/sftp/sftp_doc_test.c'],{}),
+  ('sftp_module_test',['tests/features/sftp/sftp_module_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c',*sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('tools.c'))],{'UB_LOG_FILE':TMP+'/sftpm.log'}),
+  ('vscroll_test',['tests/platform/ui/vscroll_test.c'],{}),
+  ('theme_test',['tests/platform/ui/theme_test.c'],{}),
   # engage's SYSTEM owner, the CONFIG domain owner, the style owner
   ('system_ops_test',['tests/platform/supervisor/system_ops_test.c','platform/supervisor/system.c'],{}),
+  ('prot_mirror_test',['tests/platform/supervisor/prot_mirror_test.c'],{}),
   ('subtitle_brightness_test',['tests/hosts/bdplay/subtitle_brightness_test.c',*ENGINE_REST],{}),
   ('subtitle_memory_test',['tests/features/subtitles/helper/subtitle_memory_test.c'],{}),
   ('sync_offset_test',['tests/features/subtitles/model/sync_offset_test.c'],{}),
-  ('disc_id_test',['tests/features/subtitles/helper/disc_id_test.c','platform/os/sys.c'],{}),
+  ('disc_id_test',['tests/features/subtitles/helper/disc_id_test.c','platform/os/sys.c','platform/os/fs.c'],{}),
   ('settings_tile_test',['tests/hosts/setting/settings_tile_test.c',*SETTINGS_REST],{}),
   ('settings_bus_test',['tests/hosts/setting/settings_bus_test.c',*SETTINGS_REST],{}),
+  ('settings_scroll_test',['tests/hosts/setting/settings_scroll_test.c',*SETTINGS_REST],{'UB_LOG_FILE':TMP+'/settings-scroll.log'}),
   ('bd_launch_test',['tests/platform/delivery/launcher/bd_launch_test.c'],{}),
   ('native_wait_test',['tests/platform/delivery/native_wait_test.c'],{}),
   ('native_wait_api_test',['tests/platform/delivery/loader/native_wait_api_test.c'],{}),
@@ -931,23 +1032,32 @@ def suite_jobs():
   ('wire_vocab_test',[*['tests/hosts/dispsrv/wire_vocab_test.c'],*UI_SLOT],{}),
   # apl_dispsrv's one live-edit owner (features/subtitles/ui/live_edit.c) over the fake link
   ('live_edit_test',[*['tests/hosts/dispsrv/live_edit_test.c'],*UI_SLOT],{}),
-  ('ssh_runtime_test',['tests/features/ssh/ssh_runtime_test.c','platform/os/sys.c'],{'UB_TEST_DROPBEARKEY':linux(ROOT/'tools'/'ssh'/'bin'/'dropbearkey')}),
-  ('hostkey_job_test',['tests/features/ssh/hostkey_job_test.c','platform/os/sys.c','platform/bus/json.c','platform/bus/sys.c'],{}),
-  ('subtitle_startup_test',['tests/features/subtitles/subtitle_startup_test.c','platform/os/sys.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c'],{}),
+  ('ssh_runtime_test',['tests/features/ssh/ssh_runtime_test.c','platform/os/sys.c','platform/os/fs.c'],{'UB_TEST_DROPBEARKEY':linux(ROOT/'tools'/'ssh'/'bin'/'dropbearkey')}),
+  ('hostkey_job_test',['tests/features/ssh/hostkey_job_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c'],{}),
+  # [sftp]: the session server against a fake libufs (policy, lock scope, identity, gate) and engage's real bus server; the SFTP document
+  ('sftp_server_test',['tests/tools/sftp/sftp_server_test.c','tools/sftp/ub-sftp-ufs.c','platform/store/raw.c','platform/store/volume.c','platform/store/ident.c','platform/bus/client.c','platform/bus/link.c','platform/bus/sys.c','platform/bus/server.c','platform/bus/json.c','platform/bus/report.c'],{'UB_SFTP_TEST':'1','UB_LOG_FILE':TMP+'/sftp.log','UB_BUS_ROOT':TMP+'/sftp-bus'}),
+  ('subtitle_startup_test',['tests/features/subtitles/subtitle_startup_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
   # engage's SUBMEM and ENCODINGS owners with bdplay's deltas
-  ('submem_owner_test',['tests/features/subtitles/submem_owner_test.c','platform/os/sys.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c'],{}),
-  ('initial_on_test',['tests/features/subtitles/initial_on_test.c','platform/os/sys.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c'],{}),
-  ('style_owner_test',['tests/features/subtitles/helper/style_owner_test.c','platform/os/sys.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c'],{}),
+  ('submem_owner_test',['tests/features/subtitles/submem_owner_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
+  ('disc_test',['tests/hosts/bdv/disc_test.c'],{}),
+  ('initial_on_test',['tests/features/subtitles/initial_on_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
+  # the precise clock's plan: its payload with the MM guard unit, through the real plan builder
+  ('precision_plan_test',['tests/features/subtitles/precision_plan_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{'UB_TEXT_DIR':TMP+'/precision-plan-text'}),
+  ('style_owner_test',['tests/features/subtitles/helper/style_owner_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
+  ('user_fonts_test',['tests/features/subtitles/helper/user_fonts_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
   # GREEN's save on engage (STYLE_GREEN_COMMIT)
-  ('green_two_hop_test',['tests/features/subtitles/helper/green_two_hop_test.c','platform/os/sys.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c'],{}),
+  ('green_two_hop_test',['tests/features/subtitles/helper/green_two_hop_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/blob.c','platform/bus/json.c','platform/bus/sys.c','platform/delivery/plan_build.c'],{}),
   ('native_text_test',['tests/hosts/dispsrv/native_text_test.c'],{}),
   ('panel_rows_test',['tests/features/subtitles/ui/panel_rows_test.c'],{}),
   ('native_text_supervisor_test',['tests/features/subtitles/helper/native_text_supervisor_test.c'],{}),
-  ('injector_test',['tests/platform/delivery/injector_test.c','platform/os/sys.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/injector.log'}),
+  ('injector_test',['tests/platform/delivery/injector_test.c','platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/injector.log'}),
   ('subtitle_backend_test',['tests/hosts/bdplay/subtitle_backend_test.c',*ENGINE_REST],{}),
   ('subtitle_model_test',['tests/hosts/bdplay/subtitle_model_test.c',*ENGINE_REST],{}),
   ('admission_test',['tests/hosts/bdplay/admission_test.c',*ENGINE_REST],{}),
   ('lifecycle_test',['tests/hosts/bdplay/lifecycle_test.c',*ENGINE_REST],{}),
+  ('audio_catalogue_test',['tests/hosts/bdplay/audio_catalogue_test.c',*ENGINE_REST],{}),
+  ('audio_ui_test',['tests/hosts/dispsrv/audio_ui_test.c',*UI_SLOT],{}),
+  ('dark_test',['tests/hosts/dispsrv/dark_test.c',*UI_SLOT],{}),
   ('io_test',['tests/hosts/bdplay/io_test.c',*ENGINE_REST],{}),
   ('ufs_gate_test',['tests/hosts/bdplay/ufs_gate_test.c','platform/log/line.c'],{}),
   ('hint_test',['tests/hosts/bdplay/hint_test.c',*ENGINE_REST,'platform/bus/dirs.c'],{'UB_BUS_ROOT':TMP+'/hint-bus'}),
@@ -955,27 +1065,31 @@ def suite_jobs():
   ('controller_commit_test',['tests/hosts/bdplay/controller_commit_test.c',*ENGINE_REST,'platform/bus/dirs.c'],{'UB_BUS_ROOT':TMP+'/commit-bus'}),
   ('text_style_pair_test',['tests/hosts/bdplay/text_style_pair_test.c',*ENGINE_REST,'platform/bus/dirs.c'],{'UB_BUS_ROOT':TMP+'/style-pair-bus'}),
   ('encoding_memory_test',['tests/features/subtitles/helper/encoding_memory_test.c'],{}),
-  ('core_test',['tests/platform/supervisor/core_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
+  ('core_test',['tests/platform/supervisor/core_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
    'platform/bus/sys.c','platform/bus/dirs.c',*ENGAGE_STUB],
-   {'UB_CONFIG_DIR':TMP+'/cfg','UB_LOG_FILE':TMP+'/core.log','UB_PREMAIN_DIR':TMP+'/premain-core','UB_BATCH_WAIT_MS':300,'UB_KMSG':TMP+'/kmsg','UB_BUS_ROOT':TMP+'/core-bus','UB_EVK_PATH':TMP+'/core-evk'}),
-  ('region_test',['tests/features/region/region_test.c','platform/delivery/module.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/supervisor/config.c','platform/delivery/premain.c','platform/delivery/plan_build.c',*ENGAGE_STUB],
+   {'UB_CONFIG_DIR':TMP+'/cfg','UB_LOG_FILE':TMP+'/core.log','UB_PREMAIN_DIR':TMP+'/premain-core','UB_BATCH_WAIT_MS':300,'UB_KMSG':TMP+'/kmsg','UB_BUS_ROOT':TMP+'/core-bus','UB_EVK_PATH':TMP+'/core-evk','UB_FIRMWARE_BIN_DIR':TMP+'/core-bin'}),
+  ('region_test',['tests/features/region/region_test.c','platform/delivery/module.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/supervisor/config.c','platform/delivery/premain.c','platform/delivery/plan_build.c',*ENGAGE_STUB],
    {'UB_TEST_DIR':TMP+'/disc','UB_BD_RAM_DIR':TMP+'/disc/region-ram','UB_PREMAIN_DIR':TMP+'/disc/region-ram','UB_NATIVE_WAIT_DIR':TMP+'/disc/native-ready','UB_NATIVE_WAIT_LIBRARY':TMP+'/disc/region-ram/libub_premain.so','UB_LOG_FILE':TMP+'/region.log','UB_CONFIG_DIR':TMP+'/regioncfg'}),
-  # PAL DVD on NTSC-only units: the translation in apl_meda_dvdv, apl_medm's admission, the engage module (public and private)
+  # PAL DVD on NTSC-only units: the translation in apl_meda_dvdv, apl_medm's admission, the engage module and its options
   ('pal_moc_test',['tests/hosts/dvdv/pal_moc_test.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/pal-moc.log'}),
+  # apl_meda_dvdv's subtitle life adapter (scripted stock, fake record) and the replay of its lines
+  ('dvd_life_test',['tests/hosts/dvdv/dvd_life_test.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/dvd-life.log','UB_DVD_REPLAY_FIXTURE':linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_replay_synthetic.log'),'UB_DVD_RUN1_FIXTURE':linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_run1.log')}),
+  # apl_meda_dvdv's subtitle clock: the stock-checked NTSC/PAL vectors, output modes, the VOBU ring, the AVCC handle, a player's records
+  ('dvd_clock_test',['tests/hosts/dvdv/dvd_clock_test.c','hosts/dvdv/playdat_mem.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/dvd-clock.log','UB_DVD_RUN1_FIXTURE':linux(ROOT/'tests'/'hosts'/'dvdv'/'dvd_run1.log')}),
   ('pal_gate_test',['tests/hosts/medm/pal_gate_test.c','platform/log/line.c'],{'UB_BD_RAM_DIR':TMP+'/pal-gate-ram','UB_LOG_FILE':TMP+'/pal-gate.log'}),
   *[(name,['tests/features/dvd_pal/dvd_pal_test.c'],{'UB_DVD_PAL_ENVIRON':TMP+'/'+name+'-env-%d',**extra})
-    for name,extra in (('dvd_pal_test',{}),('dvd_pal_private_test',{'UB_CTL_MUTATIONS':1}))],
-  ('remote_test',['tests/features/remote/remote_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/supervisor/config.c',*ENGAGE_STUB],
+    for name,extra in (('dvd_pal_test',{}),)],
+  ('remote_test',['tests/features/remote/remote_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c','platform/supervisor/config.c',*ENGAGE_STUB],
    {'UB_LOG_FILE':TMP+'/remote.log','UB_CONFIG_DIR':TMP+'/remotecfg'}),
-  ('log_test',['tests/features/log/log_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c'],
+  ('log_test',['tests/features/log/log_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c'],
    {'UB_LOG_FILE':TMP+'/log.log'}),
   ('log_rotate_test',['tests/platform/log/log_rotate_test.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/rot.log','UB_LOG_SEGMENT':1572864}),
   ('log_lines_test',['tests/platform/log/log_lines_test.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/lines.log'}),
   ('log_snapshot_test',['tests/platform/log/log_snapshot_test.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/snap.log'}),
-  ('ssh_test',['tests/features/ssh/ssh_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/bus/json.c','platform/bus/sys.c',*sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('tools.c'))],{'UB_LOG_FILE':TMP+'/ssh.log'}),
-  ('config_test',['tests/platform/supervisor/config_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'features/subtitles/helper/disc_id.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
+  ('ssh_test',['tests/features/ssh/ssh_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c',*sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('tools.c'))],{'UB_LOG_FILE':TMP+'/ssh.log'}),
+  ('config_test',['tests/platform/supervisor/config_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'features/subtitles/helper/disc_id.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
                   'platform/bus/sys.c','platform/bus/dirs.c',
-                  *B.module_sources(),
+                  *[s for s in B.module_sources() if s!='features/audio/decoder/decoder.c'],'tests/platform/supervisor/engage_audio_stubs.c',
                   *sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('*.c'))],
    {'UB_CONFIG_DIR':linux(ROOT.parent/'USB-CONTENTS'/'sub'),'UB_LOG_FILE':TMP+'/config.log'}),
   ('subtitle_catalogue_utf8_test',['tests/hosts/bdplay/subtitle_catalogue_utf8_test.c',*ENGINE_REST],{}),
@@ -983,11 +1097,15 @@ def suite_jobs():
   ('subtitle_picker_test',['tests/hosts/bdplay/subtitle_picker_test.c',*ENGINE_REST],{}),
   ('subtitle_precision_option_test',['tests/hosts/bdplay/subtitle_precision_option_test.c',*ENGINE_REST],{}),
   ('precision_seek_race_test',['tests/platform/bus/clock/precision_seek_race_test.c'],{}),
-  ('ui_fixes_test',[*['tests/hosts/dispsrv/ui_fixes_test.c','platform/os/sys.c'],*UI_SLOT],{}),
+  ('ui_fixes_test',[*['tests/hosts/dispsrv/ui_fixes_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
+  ('page_scroll_test',[*['tests/hosts/dispsrv/page_scroll_test.c','platform/os/sys.c','platform/os/fs.c'],*UI_SLOT],{}),
   # apl_dispsrv's subtitle link and picker against bdplay's controller over a real bdplay.sock (two processes)
-  ('dispsrv_bdplay_e2e',['tests/integration/dispsrv_bdplay_e2e.c','tests/integration/dispsrv_bdplay_e2e_bdplay.c','platform/os/sys.c','platform/bus/dirs.c',
+  ('dispsrv_bdplay_e2e',['tests/integration/dispsrv_bdplay_e2e.c','tests/integration/dispsrv_bdplay_e2e_bdplay.c','platform/os/sys.c','platform/os/fs.c','platform/bus/dirs.c',
     *ENGINE_REST,*[f for f in UI_SLOT if f not in ENGINE_REST]],{'UB_BUS_ROOT':TMP+'/e2e-bus'}),
-  ('sys_dir_test',['tests/platform/os/sys_dir_test.c','platform/os/sys.c'],{}),
+  # the same with External Audio's catalogue half (E13)
+  ('dispsrv_bdplay_audio_e2e',['tests/integration/dispsrv_bdplay_e2e.c','tests/integration/dispsrv_bdplay_e2e_bdplay.c','platform/os/sys.c','platform/os/fs.c','platform/bus/dirs.c',
+    *ENGINE_REST,*[f for f in UI_SLOT if f not in ENGINE_REST]],{'UB_BUS_ROOT':TMP+'/e2e-audio-bus'}),
+  ('sys_dir_test',['tests/platform/os/sys_dir_test.c','platform/os/sys.c','platform/os/fs.c'],{}),
   ('bus_header_golden_test',['tests/platform/bus/bus_header_golden_test.c'],{}),
   ('bus_header_validator_test',['tests/platform/bus/bus_header_validator_test.c'],{}),
   ('sha256_test',['tests/platform/os/sha256_test.c'],{}),
@@ -999,14 +1117,18 @@ def suite_jobs():
   ('subtitle_pgs_asan_test',['tests/hosts/bdplay/subtitle_pgs_test.c',*ENGINE_REST],{}),
   ('pgs_sample_test',['tests/lib/pgs/pgs_sample_test.c','lib/pgs/pgs.c'],{}),
  ]
+ private=PRIVATE_TESTS.get('c',[])
+ tests+=[(n,[x.replace('@ENGAGE_AUDIO',' '.join(ENGAGE_AUDIO)).replace('@LAUNCH_FLAGS_SOURCES',' '.join(LAUNCH_FLAGS_SOURCES)) for x in src],
+          {k:(v.replace('{TMP}',TMP) if isinstance(v,str) else v) for k,v in d.items()}) for n,src,d in private]
+ tests=[(n,[y for x in src for y in x.split(' ')],d) for n,src,d in tests]
  def unit(name,sources,defines):
   rc,out=build(name,sources,defines)
   if rc:print(name,'BUILD FAILED\n'+out);return False
-  env=pgs_samples() if name in ('subtitle_pgs_test','subtitle_pgs_asan_test','pgs_sample_test') else vpts_logs() if name=='vpts_map_test' else ''
+  env=pgs_samples() if name in ('subtitle_pgs_test','subtitle_pgs_asan_test','pgs_sample_test') else ''
   args=device_maps() if name=='image_test' else ''
   rc,out=sh(f'{env}{FIXTURE_LOCK} {TMP}/{name}{args}');summary=[line for line in out.splitlines() if line.startswith(name+' passed') or line.startswith(name+' FAILED')];print(summary[-1] if summary else (out.strip().splitlines()[-1] if out.strip() else name+': no output'))
-  extra=[l for l in out.splitlines() if l.startswith(('sample ','pgs timing','pgs vsync','  decode','  objects','  rle_short','vpts_map_test device'))]
-  if extra and name in ('subtitle_pgs_test','subtitle_pgs_asan_test','pgs_sample_test','vpts_map_test'):print(chr(10).join(extra))
+  extra=[l for l in out.splitlines() if l.startswith(('sample ','pgs timing','pgs vsync','  decode','  objects','  rle_short'))]
+  if extra and name in ('subtitle_pgs_test','subtitle_pgs_asan_test','pgs_sample_test'):print(chr(10).join(extra))
   if rc:print(out);return False
   return True
  fw=os.environ.get('UB820_FIRMWARE_DIR')
@@ -1016,7 +1138,7 @@ def suite_jobs():
    if QUICK:print('lang_test skipped (--quick, no firmware tree)')
    else:gate_skip('lang_test','set UB820_FIRMWARE_DIR')
    return True
-  rc,out=build('lang_test',['tests/features/subtitles/helper/lang_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'platform/delivery/premain.c','platform/delivery/plan_build.c','platform/bus/sys.c','platform/bus/dirs.c'],{'UB_LOG_FILE':TMP+'/lang.log'})
+  rc,out=build('lang_test',['tests/features/subtitles/helper/lang_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'platform/delivery/premain.c','platform/delivery/plan_build.c','platform/bus/sys.c','platform/bus/dirs.c'],{'UB_LOG_FILE':TMP+'/lang.log'})
   if rc:print('lang_test BUILD FAILED\n'+out);return False
   rc,out=sh(f"{TMP}/lang_test '{linux(dat)}' {TMP}/pages.bin")
   if rc:print(out);return False
@@ -1028,7 +1150,7 @@ def suite_jobs():
  def premain_loader():
   if QUICK:print('premain_loader_test skipped (--quick)');return True
   if not(fw and (Path(fw).parents[3]/'v185'/'appfs'/'dtvrec'/'bin'/'apl_bdv').is_file()):
-   gate_skip('premain_loader_test','set UB820_FIRMWARE_DIR to analysis/v182/appfs/dtvrec/bin with v185 next to it');return True
+   gate_skip('premain_loader_test','set UB820_FIRMWARE_DIR to v182/appfs/dtvrec/bin with v185 beside v182');return True
   r=subprocess.run([sys.executable,str(ROOT/'tests/platform/delivery/loader/premain_loader_test.py'),str(Path(fw).parents[3])],capture_output=True,text=True,encoding='utf-8',errors='replace')
   last=r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
   if not r.returncode and ' skipped' in last:gate_skip('premain_loader_test',last);return True
@@ -1043,6 +1165,32 @@ def suite_jobs():
   print(last or 'uop_emulation_test FAILED (no output)')
   if r.returncode:print(r.stdout[-3000:]+r.stderr[-2000:]);return False
   return True
+ def runner_prefix():
+  # Exercise both WSL command paths without invoking the real recipe or touching its cache.
+  want=os.environ.get('UB820_TEST_CASE','').split(',')
+  good=True;ran=0
+  for case,noise,code in [('warm',False,0),('noisy',True,0),('long',True,0),('failure',True,17),('empty',True,0),('multiple',False,0)]:
+   if want!=[''] and case not in want:continue
+   ran+=1
+   path="/fixture/decoder's prefix"
+   script='import sys\n'
+   if noise:script+='print("build progress",file=sys.stderr)\n'
+   if case!='empty':script+=f'print({path!r})\n'
+   if case=='multiple':script+='print("/second")\n'
+   if case=='long':script+='#'+'x'*LONG_COMMAND+'\n'
+   script+=f'sys.exit({code})'
+   try:
+    result=ffmpeg_prefix('host',['python3','-c',script])
+    ok=case in ('warm','noisy','long') and result==shlex.quote(path)
+   except RuntimeError as e:
+    ok=case in ('failure','empty','multiple') and f'exit {code}' in str(e) and (not noise or 'build progress' in str(e))
+   if not ok:
+    print(f'FAIL runner_prefix_test: case {case}: wrong prefix or diagnostics')
+    good=False
+    if FAILFAST:break
+  if not ran:print('FAIL runner_prefix_test: no matching case');return False
+  if good:print(f'runner_prefix_test passed: {ran} cases')
+  return good
  # the runner's own verdict (a full run with a skipped gate test is not a pass)
  def runner_verdict():
   cases=[((True,False,None,[]),('ALL PASSED',0)),((False,False,None,[]),('FAILURES',1)),
@@ -1081,10 +1229,10 @@ def suite_jobs():
  # the fonts that come with Helper: the pinned files and the compiled-in list agree
  def fonts():
   r=subprocess.run([sys.executable,str(ROOT/'third_party'/'fonts'/'vendor_fonts.py'),'--check'],capture_output=True,text=True);print(r.stdout.strip() or r.stderr.strip());return not r.returncode
- return [('genmerge_test',genmerge_check),('runner_verdict_test',runner_verdict),('hook_codegen_test',hook_codegen),*[(n,lambda n=n,s=s,d=d:unit(n,s,d)) for n,s,d in tests],('lang_test',lang),
+ return [('genmerge_test',genmerge_check),('runner_verdict_test',runner_verdict),('runner_prefix_test',runner_prefix),('hook_codegen_test',hook_codegen),('hook_codegen_arm',hook_codegen_arm),('mm_guard_patch_manifest',mm_guard_manifest),*[(n,lambda n=n,s=s,d=d:unit(n,s,d)) for n,s,d in tests],('lang_test',lang),
          ('elf_alignment_arm',elf_arm_check),('plan_arm',plan_arm_check),*[(n+'_headers',lambda n=n:contract_headers_check(n)) for n in CONTRACT_HEADERS],('premain_loader_test',premain_loader),('uop_emulation_test',uop_emulation),('pgs',pgs_check),
-         ('text_arm',text_arm_check),('model_arm',model_arm_check),('subtext_lib',subtext_lib),('subtext_fw',subtext_fw),('subtitle_text',subtitle_text),('helper_fonts',fonts),('system_values',system_values),('sys_check',sys_check),('linux44_guard',linux44_guard),('boundaries',boundaries),('bus_build_id_test',bus_build_id),('build_info_test',build_info),('seqlock_gate_test',seqlock_gate),('live_edit_model_test',live_edit_model),('admission_model_test',admission_model),('style_save_model_check',style_save_model),('state_owner_test',state_owner),('bdplay_payload_sources',bdplay_payload_sources),('bdplay_ufs_imports',bdplay_ufs_imports),('mutation_runner_test',mutation_runner),*[(t[:-len('_test')]+('_tsan_test' if m=='tsan' else '_arm'),lambda t=t,m=m:threaded_check(t,m)) for t in THREADED for m in THREADED[t][1]],
-         *bus_jobs.jobs(sys.modules[__name__]),*mgr_jobs.jobs(sys.modules[__name__]),*dispsrv_jobs.jobs(sys.modules[__name__]),*store_jobs.jobs(sys.modules[__name__])]
+         ('text_arm',text_arm_check),('model_arm',model_arm_check),('subtext_lib',subtext_lib),('subtext_fw',subtext_fw),('subtitle_text',subtitle_text),('helper_fonts',fonts),('system_values',system_values),('sys_check',sys_check),('linux44_guard',linux44_guard),('boundaries',boundaries),('release_cut',release_cut),('bus_build_id_test',bus_build_id),('build_info_test',build_info),('seqlock_gate_test',seqlock_gate),('live_edit_model_test',live_edit_model),('admission_model_test',admission_model),('dvd_life_model_test',dvd_life_model),('style_save_model_check',style_save_model),('state_owner_test',state_owner),('session_parts_test',session_parts),('bdplay_payload_sources',bdplay_payload_sources),('bdplay_ufs_imports',bdplay_ufs_imports),('mutation_runner_test',mutation_runner),*[(t[:-len('_test')]+('_tsan_test' if m=='tsan' else '_arm'),lambda t=t,m=m:threaded_check(t,m)) for t in THREADED for m in THREADED[t][1]],
+         *bus_jobs.jobs(sys.modules[__name__]),*mgr_jobs.jobs(sys.modules[__name__]),*dispsrv_jobs.jobs(sys.modules[__name__]),*store_jobs.jobs(sys.modules[__name__]),*fontcheck_jobs.jobs(sys.modules[__name__]),*audio_jobs.jobs(sys.modules[__name__])]
 
 def select_jobs(jobs,only):
  """The jobs (name, ...) --only REGEX selects: by a job's name or by its group's (--only subtext and
@@ -1126,8 +1274,8 @@ def _job(name,fn):
 FIRST_RUN_WEIGHT={'subtext_fw':60,'subtitle_text':40,'subtext_lib':20,'premain_loader_test':25,'sys_check':15,'linux44_guard':6,'subtitle_precision_source_test':12,'pgs':12,'config_test':8}
 # jobs whose checks depend on wall-clock time, which a fully loaded machine stretches. TIMED:
 # precision_transport_test (a sample 20-75 ms old, a reply within 180 ms); it runs once the
-# other jobs ended (premain_loader_test, one qemu process, may still run). (ssh_test was here
-# until its fixture waited for conditions instead of times; see tests/features/ssh/ssh_test.c.)
+# other jobs have finished. premain_loader_test may still be running because it uses only
+# one qemu process.
 # MEASURED: subtext_fw with UB820_BUDGET_GUARD=1 (qemu times against the player's budgets),
 # alone at the very end.
 TIMED={'precision_transport_test'}
@@ -1202,7 +1350,7 @@ def mutate_main(opts):
  (3 x + 10 s, at least 20 s; UB820_TEST_TIMEOUT). Verdicts: caught (the job failed), caught (hang)
  (the deadline cut it), SURVIVED (it passed), NOT BUILT (the mutant does not compile: no proof),
  NOT RUN (the run did not run exactly the selected jobs, for example none matched: no proof). At
- most UB820_TEST_JOBS mutants run at once (heavy_slot.py sets it; default half the CPUs). Exit 0
+ most UB820_TEST_JOBS mutants run at once (the caller's share; default half the CPUs). Exit 0
  when every mutant meets its expectation, 1 otherwise, 2 for a spec or baseline problem. The report
  is printed and appended to <spec>.log next to the spec (build/<spec>.log for a spec inside
  source/)."""
@@ -1219,7 +1367,7 @@ def mutate_main(opts):
  bad=[m['name'] for m in muts if not m.get('job') or not set(members(m['job']))<=names or not m.get('edits')]
  if len({m['name'] for m in muts})!=len(muts):bad.append('(duplicate names)')
  if bad:print('spec error (unknown job, no edits or a duplicate name):',', '.join(bad));return 2
- budget=int(os.environ.get('UB820_TEST_JOBS') or 0) or max(2,(os.cpu_count() or 2)//2)   # heavy_slot.py's share
+ budget=int(os.environ.get('UB820_TEST_JOBS') or 0) or max(2,(os.cpu_count() or 2)//2)   # the caller's share
  par=opts.mutate_jobs or budget
  # the WSL side: <wsl>/clean, a copy of this tree's source/ (its cache), and one copy per mutant
  rc,out=sh('mktemp -d /tmp/ub820-mutants.XXXXXX',sandbox=False);wsl=out.strip()

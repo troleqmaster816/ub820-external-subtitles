@@ -1,0 +1,26 @@
+{
+ "mutants": [
+  {"name": "wav_fact_dropped", "what": "WAV: the pick ignores engage's fact, so a 44.1 kHz or float WAV is granted the native route (refused)", "job": "audio_owner_test", "cases": ["wav_decoded_route"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " if (wave_pcm(a,&t->edit)) { t->pcm=1;", "new": " if (0) { t->pcm=1;"}]},
+  {
+   "name": "wav_edit_native",
+   "what": "WAV: a Sync edit (pcm 0) takes such a WAV back to the native route",
+   "job": "audio_owner_test",
+   "cases": ["wav_decoded_route"],
+   "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "   if (wave_pcm(a,&m.edit)) m.pcm=1;", "new": "   if (0) m.pcm=1;"}]
+  },
+  {
+   "name": "wav_rule_without_qual",
+   "what": "WAV: the native rule forgets the qualified tuples (192 kHz 5.1 and mono would stay native and be refused)",
+   "job": "wav_test",
+   "cases": ["wav_decoded"],
+   "edits": [{"file": "features/audio/format/lpcm.c", "old": " return ub_aud_qual_find(&t, NULL) != NULL;", "new": " return 1;"}]
+  },
+  {
+   "name": "wav_fact_for_any_suffix",
+   "what": "WAV: engage reads a RIFF head of any suffix (a RIFF-wrapped .ac3 would go to the decoder as PCM)",
+   "job": "audio_owner_test",
+   "cases": ["wav_decoded_route"],
+   "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "a->wave=k && k->plain==1;", "new": "a->wave=k!=NULL;"}]
+  }
+ ]
+}

@@ -339,8 +339,8 @@ static int subs_cue(const struct ub_st_subs *s, uint32_t i, struct ub_st_cue_vie
 
 /* ---------------------------------------------------------------- layout */
 /* Classic draws a style only when every value it would show differently is the Classic
- * preset's: anything else is not implemented and refused, never approximated.
- * Rule per key, so a key added later is refused until someone decides otherwise:
+ * preset's. Other styles go through the styled renderer.
+ * Check each key so new options default to requiring the preset value here.
  * - what Classic draws may differ: font family, text colour, brightness, outline colour,
  *   the backend;
  * - settings of a feature that is off cannot show: shadow.* and box.* while disabled,
@@ -664,7 +664,7 @@ static int layout_styled(struct ub_st_engine *e, const struct ub_st_style *s, st
 }
 /* Cues with style s on canvas c: Classic when Classic draws the style (screen canvas only),
  * else the styled path. On the screen a styled layout that cannot be made (no bundled
- * font, a character no font of the list has, the memory or cache limits) is shown as
+ * font, a backend error, heap or cache limits) is shown as
  * Classic with the player's own settings: counted, and each reason logged once. */
 static int layout_text(struct ub_st_engine *e, const struct ub_st_style *s, const struct cue_list *q, const struct st_canvas *c,
                        struct ub_st_layout **out) {

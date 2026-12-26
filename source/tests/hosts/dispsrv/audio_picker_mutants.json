@@ -1,0 +1,1072 @@
+{
+ "title": "audio_picker",
+ "mutants": [
+  {
+   "name": "discard_high_size",
+   "what": "Truncate a catalogue stat to 32 bits",
+   "job": "audio_catalogue_test",
+   "cases": [
+    "audio_listing_rows"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/host/io.c",
+     "old": "|((uint64_t)ub_ufs_get32(p+4)<<32)",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "skip_container",
+   "what": "Fail to offer Matroska files in the fake catalogue",
+   "job": "audio_catalogue_test",
+   "cases": [
+    "audio_listing_rows"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/host/io.c",
+     "old": " && ub_audio_filename(name)?",
+     "new": " && !ext_name(name,'m','k','a') && ub_audio_filename(name)?"
+    }
+   ]
+  },
+  {
+   "name": "broken_stat",
+   "what": "Accept a positive failure from the stat operation",
+   "job": "audio_catalogue_test",
+   "cases": [
+    "audio_listing_rows"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/host/io.c",
+     "old": "if(rc){pick_saw(ps,rc,0);return 0;}",
+     "new": "if(rc<0){pick_saw(ps,rc,0);return 0;}"
+    }
+   ]
+  },
+  {
+   "name": "audio_wire_high",
+   "what": "Drop the high word on wire decode",
+   "job": "audio_catalogue_test",
+   "cases": [
+    "audio_item_wire"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/model/subtitle_wire.h",
+     "old": " | ((uint64_t)ub_bus_get32(b+6+n)<<32)",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "zero_size",
+   "what": "Accept an empty file in the decoded row",
+   "job": "audio_catalogue_arm",
+   "cases": [
+    "audio_item_wire"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/model/subtitle_wire.h",
+     "old": "if (!it->size) return 0;",
+     "new": "if (0 && !it->size) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "subtitle_kind",
+   "what": "Change the original subtitle file byte",
+   "job": "audio_catalogue_test",
+   "cases": [
+    "subtitle_golden"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/model/subtitle_wire.h",
+     "old": "o[0] = kind; o[1] = (uint8_t)n;",
+     "new": "o[0] = kind+1; o[1] = (uint8_t)n;"
+    }
+   ]
+  },
+  {
+   "name": "wrong_mount_prefix",
+   "what": "Include a leading slash in a PICK",
+   "job": "audio_ui_test",
+   "cases": [
+    "picker_scope"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_pick(it->path+9,it->size,0,0,0);",
+     "new": "ea_pick(it->path+8,it->size,0,0,0);"
+    }
+   ]
+  },
+  {
+   "name": "stale_playback",
+   "what": "Allow the previous playback to supply a row",
+   "job": "audio_ui_test",
+   "cases": [
+    "picker_scope"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "!sub_link_up() || EA.epoch!=sub_link_status()->play_gen)return NULL;",
+     "new": "!sub_link_up())return NULL;"
+    }
+   ]
+  },
+  {
+   "name": "lost_choice",
+   "what": "Drop a question after OPTION",
+   "job": "audio_ui_test",
+   "cases": [
+    "late_cancel"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(own && !EA.ticket && EA.cancelled!=EA.own.rev){",
+     "new": "if(own && !EA.ticket && m.active && EA.cancelled!=EA.own.rev){"
+    }
+   ]
+  },
+  {
+   "name": "other_pick",
+   "what": "Cancel an unacknowledged caller’s question",
+   "job": "audio_ui_test",
+   "cases": [
+    "late_cancel"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(state==UB_BUS_M_DONE){",
+     "new": "if(state==UB_BUS_M_DONE || state==UB_BUS_M_REFUSED){"
+    }
+   ]
+  },
+  {
+   "name": "wrong_token",
+   "what": "Take the first track regardless of default",
+   "job": "audio_ui_test",
+   "cases": [
+    "track_answer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": ".action=UB_AI_CHOOSE,.pick=AUD.pick,.token=ub_ai_token(AUD.tracks.row[choice])",
+     "new": ".action=UB_AI_CHOOSE,.pick=AUD.pick,.token=ub_ai_token(AUD.tracks.row[0])"
+    }
+   ]
+  },
+  {
+   "name": "language_code",
+   "what": "Show the language code instead of its name",
+   "job": "audio_ui_test",
+   "cases": [
+    "card_texts"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(!memcmp(code,table[i][0],3))return table[i][1];",
+     "new": "if(0)return table[i][1];"
+    }
+   ]
+  },
+  {
+   "name": "pitch_always",
+   "what": "Show Pitch at the film's own speed",
+   "job": "audio_ui_test",
+   "cases": [
+    "card_texts"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(r==R_PITCH && (!AUD.disc_rate || AUD.disc_rate>3 || !ea_source(c) ||",
+     "new": "if(r==R_PITCH && (!AUD.disc_rate || AUD.disc_rate>3 ||"
+    }
+   ]
+  },
+  {
+   "name": "view_no_name",
+   "what": "Leave an old remembered row's track blank",
+   "job": "audio_ui_test",
+   "cases": [
+    "card_texts"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(!c->track)return \"Track\";",
+     "new": "if(!c->track)return \"\";"
+    }
+   ]
+  },
+  {
+   "name": "no_recall_as_loss",
+   "what": "Say a read failure when nothing could be recalled",
+   "job": "audio_ui_test",
+   "cases": [
+    "card_texts"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "case UB_AI_NO_RECALL:return AUD.h.media?\"The remembered audio is not available.\":\"USB stick removed.\";",
+     "new": "case UB_AI_NO_RECALL:return \"Cannot read the file.\";"
+    }
+   ]
+  },
+  {
+   "name": "held_by_timing",
+   "what": "Accelerate on tap timing instead of the repeat class",
+   "job": "audio_ui_test",
+   "cases": [
+    "bar_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "unsigned cls=key_class();",
+     "new": "unsigned cls=key_class();(void)cls;"
+    },
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(cls!=3 || key!=EA.press_key)",
+     "new": "if(key!=EA.press_key)"
+    },
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "step=cls==3 && now-EA.press_ms>=1000?100:10;",
+     "new": "step=now-EA.press_ms>=1000?100:10;"
+    }
+   ]
+  },
+  {"name": "applying_not_held", "what": "Send a list change while the previous one is Applying", "job": "audio_ui_test", "cases": ["list_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "return AUD.path && !AUD.failed.path && AUD.pick && AUD.route && AUD.state.active==AUD.h.rev && !AUD.state.pending;}", "new": "return AUD.path && AUD.pick;}"}]},
+  {
+   "name": "return_closes",
+   "what": "RETURN closes the bar with a draft pending",
+   "job": "audio_ui_test",
+   "cases": [
+    "bar_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(EA.draft!=applied && !ea_applying())EA.draft=applied;else ea_close_bar();",
+     "new": "ea_close_bar();"
+    }
+   ]
+  },
+  {
+   "name": "pcm_silent",
+   "what": "Open the Level bar on the original route",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(bar==BAR_LEVEL && !ea_pcm_out(&c)){",
+     "new": "if(0){"
+    }
+   ]
+  },
+  {
+   "name": "loss_without_fact",
+   "what": "Say 'if any' although the objects are known",
+   "job": "audio_ui_test",
+   "cases": [
+    "pcm_question"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "AUD.objects&UB_AI_OBJECTS_KNOWN?",
+     "new": "0?"
+    }
+   ]
+  },
+  {
+   "name": "track_change_unnamed",
+   "what": "Re-pick the file without naming the track",
+   "job": "audio_ui_test",
+   "cases": [
+    "now_actions"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_pick(c.path,c.size,ub_ai_token(AUD.tracks.row[choice]),",
+     "new": "ea_pick(c.path,c.size,0,"
+    }
+   ]
+  },
+  {
+   "name": "forget_first",
+   "what": "Focus Forget instead of Cancel",
+   "job": "audio_ui_test",
+   "cases": [
+    "now_actions"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "else if(r==R_FORGET){EA.dialog=EA_FORGET;EA.choice=EA.top=0;",
+     "new": "else if(r==R_FORGET){EA.dialog=EA_FORGET;EA.choice=1;EA.top=0;"
+    }
+   ]
+  },
+  {
+   "name": "ignore_as_edit",
+   "what": "Send Ignore of a refused pick as an edit",
+   "job": "audio_ui_test",
+   "cases": [
+    "now_actions"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(EA.list_row==R_MAP && c.failed){",
+     "new": "if(0){"
+    }
+   ]
+  },
+  {
+   "name": "notice_holds_keys",
+   "what": "Publish a notice as a lease with its kind",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": "int none = ov->state == UB_OV_S_NONE || ov->state == UB_OV_S_NOTICE;",
+     "new": "int none = ov->state == UB_OV_S_NONE;"
+    }
+   ]
+  },
+  {
+   "name": "notice_no_deadline",
+   "what": "Keep a notice past its 3.5 s",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": "if (ov->state == UB_OV_S_NOTICE && (int32_t)(ov_now() - ov->notice_until) >= 0) close_notice(ov, UB_OV_END_SELF);",
+     "new": ";"
+    }
+   ]
+  },
+  {
+   "name": "notice_over_options",
+   "what": "Keep a notice over stock OPTIONS and a page",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": "  if (f || opts) close_notice(ov, UB_OV_END_LOST);",
+     "new": "  (void)opts;"
+    }
+   ]
+  },
+  {
+   "name": "notice_blocks_open",
+   "what": "Let a notice stand in the way of an open",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": " if (ov->state == UB_OV_S_NOTICE) close_notice(ov, UB_OV_END_REPLACED);   /* any open, the encoding question too */",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "notice_from_any",
+   "what": "Admit a notice over a modal or a page",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": " if (!ov->open || ov->state != UB_OV_S_NONE) return 0;",
+     "new": " if (!ov->open) return 0;"
+    }
+   ]
+  },
+  {
+   "name": "notice_options_ignored",
+   "what": "Admit a notice with stock OPTIONS shown",
+   "job": "overlay_mgr_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/overlay_mgr.c",
+     "old": " if (!opts) {",
+     "new": " if (!opts || 1) {"
+    }
+   ]
+  },
+  {
+   "name": "notice_departed",
+   "what": "Show a notice for the viewer's own AUDIO",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " default:break;\n }\n}",
+     "new": " default:EA.note=\"External audio ended\";break;\n }\n}"
+    }
+   ],
+   "cases": [
+    "notice_rule"
+   ]
+  },
+  {
+   "name": "notice_media",
+   "what": "Tell a removed stick from an unreadable file the wrong way round",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "EA.note=now->h.media?",
+     "new": "EA.note=!now->h.media?"
+    }
+   ],
+   "cases": [
+    "notice_rule"
+   ]
+  },
+  {
+   "name": "drop_shows_stock",
+   "what": "Show stock's OPTIONS windows again while the page is dropped with its bar",
+   "job": "audio_ui_test",
+   "cases": [
+    "bar_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_close_dialog();ea_kill(&EA.barw);EA.bar=0;}",
+     "new": "ea_close_dialog();ea_close_bar();}"
+    }
+   ]
+  },
+  {
+   "name": "f1_bar_left_open",
+   "what": "Hand a playback key to stock with the bar still hiding its column",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "{ea_close_bar();return PK_OTHER;}",
+     "new": "{return PK_OTHER;}"
+    }
+   ],
+   "cases": [
+    "bar_review"
+   ]
+  },
+  {
+   "name": "applying_ok_closes",
+   "what": "A second OK while Applying closes the bar",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "  if(ea_applying())return PK_DONE;   /* engage took the value already",
+     "new": "  if(0)return PK_DONE;   /* engage took the value already"
+    }
+   ],
+   "cases": [
+    "bar_review"
+   ]
+  },
+  {
+   "name": "dead_ok_silent",
+   "what": "A SET that cannot go says nothing",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "{EA.error=\"Not possible right now.\";return 0;}",
+     "new": "return 0;"
+    }
+   ],
+   "cases": [
+    "bar_review"
+   ]
+  },
+  {
+   "name": "same_asks_again",
+   "what": "Taking the shown Film speed again sends a change",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "  if((s==4?0:s)==ea_source(&c))return;   /* the shown value again */",
+     "new": "  ;"
+    }
+   ],
+   "cases": [
+    "list_review"
+   ]
+  },
+  {
+   "name": "speed_no_pcm",
+   "what": "Send a Film speed on the original route without the PCM question",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "((EA.list_row==R_SPEED && v[5]!=4) || ",
+     "new": "((0) || "
+    }
+   ],
+   "cases": [
+    "list_review"
+   ]
+  },
+  {
+   "name": "level_step_lost",
+   "what": "Lose the arrow's step that asked for PCM",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "  if(key==KEY_LEFT && level>-24)level--;",
+     "new": "  ;"
+    }
+   ],
+   "cases": [
+    "list_review"
+   ]
+  },
+  {
+   "name": "failed_dead_lists",
+   "what": "Open any list on a refused pick's card",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "}else if((c.failed && r==R_MAP) || ea_editable())ea_open_list(r,&c);",
+     "new": "}else if(c.failed || ea_editable())ea_open_list(r,&c);"
+    }
+   ],
+   "cases": [
+    "list_review"
+   ]
+  },
+  {
+   "name": "parent_row_shown",
+   "what": "Show bdplay's synthetic parent row as a row",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " if(*parent){(*rows)++;n--;}",
+     "new": " ;"
+    }
+   ],
+   "cases": [
+    "files_review"
+   ]
+  },
+  {
+   "name": "prefix_pick",
+   "what": "Pick a row outside the stick's mount",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "else if(it->kind==UB_KIND_AUDIO && !strncmp(it->path,\"/mnt/usb/\",9))",
+     "new": "else if(it->kind==UB_KIND_AUDIO)"
+    }
+   ],
+   "cases": [
+    "files_review"
+   ]
+  },
+  {
+   "name": "listing_error_file",
+   "what": "Call a failed listing a file that cannot be read",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "c->message:\"Cannot read the USB stick.\";",
+     "new": "c->message:\"Cannot read the file.\";"
+    }
+   ],
+   "cases": [
+    "files_review"
+   ]
+  },
+  {
+   "name": "chooser_over_now",
+   "what": "Leave FILES at the pick's acknowledgement (the chooser over NOW)",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "EA.own=EA.sent;EA.own.rev++;EA.go_now=1;EA.cancelled=0;}",
+     "new": "EA.own=EA.sent;EA.own.rev++;EA.go_now=1;EA.view=EA_NOW;}"
+    }
+   ],
+   "cases": [
+    "chooser_view"
+   ]
+  },
+  {
+   "name": "now_never",
+   "what": "Stay in FILES after a pick of a format without tracks",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " || (AUD.path && !AUD.pcm && !ub_ai_decode(AUD.path,AUD.length))",
+     "new": " || 0"
+    }
+   ],
+   "cases": [
+    "chooser_view"
+   ]
+  },
+  {
+   "name": "cancel_spam",
+   "what": "Send CANCEL again at every tick after a refusal",
+   "job": "audio_ui_test",
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "if(own && !EA.ticket && EA.cancelled!=EA.own.rev){",
+     "new": "if(own && !EA.ticket){"
+    }
+   ],
+   "cases": [
+    "cancel_once"
+   ]
+  },
+  {
+   "name": "walk_subtitle_op",
+   "what": "Walk an audio catalogue's pages with the subtitle op",
+   "job": "dispsrv_bdplay_audio_e2e",
+   "edits": [
+    {
+     "file": "features/subtitles/ui/sub_link.c",
+     "old": "sl.cat.kind>=UB_LIST_AUDIO_FOLDER?UB_SUB_Q_LIST_AUDIO:UB_SUB_Q_LIST",
+     "new": "UB_SUB_Q_LIST"
+    }
+   ]
+  },
+  {
+   "name": "walk_drops_audio",
+   "what": "Drop the audio rows of an audio catalogue",
+   "job": "dispsrv_bdplay_audio_e2e",
+   "edits": [
+    {
+     "file": "features/subtitles/ui/sub_link.c",
+     "old": "(sl.walk[sl.walk_n].kind==UB_KIND_AUDIO)!=(sl.cat.kind>=UB_LIST_AUDIO_FOLDER)",
+     "new": "(sl.walk[sl.walk_n].kind==UB_KIND_AUDIO)==(sl.cat.kind>=UB_LIST_AUDIO_FOLDER)"
+    }
+   ]
+  },
+  {
+   "name": "page_guard_inverted",
+   "what": "Answer an audio page query as another domain",
+   "job": "dispsrv_bdplay_audio_e2e",
+   "edits": [
+    {
+     "file": "features/subtitles/host/controller.c",
+     "old": "if((op==UB_SUB_Q_LIST_AUDIO||op==UB_SUB_Q_LIST_FLAT_AUDIO)!=(bd.state.cat_kind>=UB_LIST_AUDIO_FOLDER)){",
+     "new": "if((op==UB_SUB_Q_LIST_AUDIO||op==UB_SUB_Q_LIST_FLAT_AUDIO)==(bd.state.cat_kind>=UB_LIST_AUDIO_FOLDER)){"
+    }
+   ]
+  },
+  {
+   "name": "sr_tile_kept",
+   "what": "Keep the Sound Settings tile in the column",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_tile"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "static int sr_hidden(unsigned type,int page){return m.sound_on&&page==-1&&type==SR_SOUND;}",
+     "new": "static int sr_hidden(unsigned type,int page){(void)type;(void)page;return 0;}"
+    }
+   ]
+  },
+  {
+   "name": "sr_no_park",
+   "what": "Leave the category unparked",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_tile",
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " root[n]=(struct descriptor){SR_SOUND,0,0,0,(int32_t)SR_SOUND_PAGE};",
+     "new": " root[n]=(struct descriptor){0,0,0,0,0};"
+    }
+   ]
+  },
+  {
+   "name": "sr_page3_unbuilt",
+   "what": "Park the category without building its page",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_tile"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " ub_page_enter((int)SR_SOUND_PAGE);ub_page_hide((int)SR_SOUND_PAGE);",
+     "new": " ub_page_hide((int)SR_SOUND_PAGE);"
+    }
+   ]
+  },
+  {
+   "name": "sr_appended",
+   "what": "Append the row last instead of under Soundtrack",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_place"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " at=at<n?at+1:0;",
+     "new": " at=n;"
+    }
+   ]
+  },
+  {
+   "name": "sr_first_kept",
+   "what": "Keep stock's first selectable index after the insertion",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_place"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "*field(ctx,ENABLED_OFF+4u*SR_OPERATION)+=1u;*field(ctx,SELECT_OFF+4u*SR_OPERATION)=first;",
+     "new": "*field(ctx,ENABLED_OFF+4u*SR_OPERATION)+=1u;(void)first;"
+    }
+   ]
+  },
+  {
+   "name": "sr_enabled_kept",
+   "what": "Leave the live row count unchanged",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_place"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "*field(ctx,ENABLED_OFF+4u*SR_OPERATION)+=1u;",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sr_label_const",
+   "what": "Write the label as a constant text id",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_place"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "ub_row_text[SR_SOUND]",
+     "new": "0xb2au"
+    }
+   ]
+  },
+  {
+   "name": "sr_tail_kept",
+   "what": "Leave stale states after the last row",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_place"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " for(i=n;i<SR_SLOTS;i++)r[i].state=0;   /* ▲▼ scans all 15 */",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sr_stored_index",
+   "what": "Focus a stored row number on the way back",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " if(i<count&&i<SR_SLOTS)*field(ctx,SELECT_OFF+4u*SR_OPERATION)=i;",
+     "new": " *field(ctx,SELECT_OFF+4u*SR_OPERATION)=1;"
+    }
+   ]
+  },
+  {
+   "name": "sr_ok_unselected",
+   "what": "Enter the sound page with Operation Menu still selected",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "sr_opener(&sr_rows(ctx,SR_OPERATION)[row]))*field(ctx,SELECT_OFF)=park;",
+     "new": "sr_opener(&sr_rows(ctx,SR_OPERATION)[row]))(void)park;"
+    }
+   ]
+  },
+  {
+   "name": "sr_return_no_ok",
+   "what": "Hand stock RETURN only, not the OK into Operation Menu",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "  *slot=KEY_OK;rc=ub_original_key_router();*slot=was;",
+     "new": "  (void)was;"
+    }
+   ]
+  },
+  {
+   "name": "sr_event_kept",
+   "what": "Leave the event rewritten to OK",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "rc=ub_original_key_router();*slot=was;",
+     "new": "rc=ub_original_key_router();(void)was;"
+    }
+   ]
+  },
+  {
+   "name": "sr_left_on_volume",
+   "what": "Take the left key on Analogue Volume too",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "&&!(row<SR_SLOTS&&sr_rows(ctx,SR_SOUND_PAGE)[row].id==SR_ANALOGUE_VOLUME)",
+     "new": "&&(row|1u)"
+    }
+   ]
+  },
+  {
+   "name": "sr_park_left",
+   "what": "Leave the column focus on the parked entry",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " *field(ctx,SELECT_OFF)=om;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sr_preflight_off",
+   "what": "Hide the tile without room for the row",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " return i<64u&&n<SR_SLOTS;",
+     "new": " return 1;"
+    }
+   ]
+  },
+  {
+   "name": "sr_offer_ignored",
+   "what": "Move Sound Settings without the External Audio tile",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "&&audio_ui_offer(ctx)&&",
+     "new": "&&"
+    }
+   ]
+  },
+  {
+   "name": "sr_operation_ignored",
+   "what": "Move Sound Settings where Operation Menu is hidden",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": "ub_original_row_state(0,-1,0,0)==3u&&",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "sr_fourteen",
+   "what": "Refuse the row when it would be the fifteenth",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/sound_row.h",
+     "old": " return i<64u&&n<SR_SLOTS;",
+     "new": " return i<64u&&n<SR_SLOTS-1u;"
+    }
+   ]
+  },
+  {
+   "name": "sr_latched",
+   "what": "Keep the hidden tile after OPTIONS went away",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_off"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/options_page.c",
+     "old": " m.sound_on=m.sound_park=0;   /* stock",
+     "new": "(void)0;   /* stock"
+    }
+   ]
+  },
+  {
+   "name": "sr_passthrough_parked",
+   "what": "Hand stock RETURN with the parked entry selected under an overlay",
+   "job": "audio_ui_test",
+   "cases": [
+    "sound_keys"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/hooks.c",
+     "old": "  (void)sr_back(ctx,key);   /* never",
+     "new": "  (void)0;   /* never"
+    }
+   ]
+  },
+  {
+   "name": "cancel_goes_now",
+   "what": "Move to NOW after the viewer cancelled the track question",
+   "job": "audio_ui_test",
+   "cases": [
+    "cancel_recorded"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "   EA.leave=1;EA.go_now=0;   /* RETURN",
+     "new": "   EA.leave=1;   /* RETURN"
+    }
+   ]
+  },
+  {"name": "notice_pairwise", "what": "Notice only when the topic before played (the adjacent-topic rule)", "job": "audio_ui_test", "cases": ["notice_recorded"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " if(now->state.pending==UB_AI_PICK){if(now->state.reason==UB_AI_STALLED)EA.played=now->h;else if(EA.told!=now->h.rev)EA.played.rev=0;return;}\n if(now->keep && now->state.actual==UB_AI_EXTERNAL && now->state.reason && (EA.played.rev!=now->h.rev || EA.told==now->h.rev)){\n  EA.told=0;\n  EA.note=\"The new audio file can't be played. The previous track plays on.\";\n }\n if(now->state.active && now->state.active==now->h.rev && !now->state.pending){EA.played=now->h;return;}\n if(!EA.played.rev || !ub_ai_same_load(&EA.played,&now->h) || now->h.rev!=EA.played.rev ||\n    now->state.actual!=UB_AI_DISC || now->state.pending)return;", "new": " const struct ub_ai_topic *was=&AUD;\n if(!EA.known || !ub_ai_same_load(&was->h,&now->h) || !was->state.active || was->state.active!=was->h.rev ||\n    was->state.pending==UB_AI_PICK || now->state.actual!=UB_AI_DISC || now->state.pending)return;"}]},
+  {
+   "name": "notice_repeats",
+   "what": "Notice again on a repeated disc topic",
+   "job": "audio_ui_test",
+   "cases": [
+    "notice_recorded"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " EA.played.rev=0;\n switch(now->state.reason){",
+     "new": "\n switch(now->state.reason){"
+    }
+   ]
+  },
+  {"name": "notice_after_pick", "what": "Call an end after a pending pick (a refused pick past the end) ours", "job": "audio_ui_test", "cases": ["notice_rule"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "{if(now->state.reason==UB_AI_STALLED)EA.played=now->h;else if(EA.told!=now->h.rev)EA.played.rev=0;return;}", "new": "return;"}]},
+  {
+   "name": "notice_any_revision",
+   "what": "Notice an end of another revision than the one that played",
+   "job": "audio_ui_test",
+   "cases": [
+    "notice_rule"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": " || now->h.rev!=EA.played.rev ||",
+     "new": " ||"
+    }
+   ]
+  },
+  {
+   "name": "track_keeps_route",
+   "what": "Send the playing track's PCM route with another track",
+   "job": "audio_ui_test",
+   "cases": [
+    "track_route"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_pick(c.path,c.size,ub_ai_token(AUD.tracks.row[choice]),0,c.v[8]);",
+     "new": "ea_pick(c.path,c.size,ub_ai_token(AUD.tracks.row[choice]),c.pcm,c.v[8]);"
+    }
+   ]
+  },
+  {
+   "name": "track_drops_sync_choice",
+   "what": "Drop the file's ignored .sync on a track change",
+   "job": "audio_ui_test",
+   "cases": [
+    "track_route"
+   ],
+   "edits": [
+    {
+     "file": "hosts/dispsrv/audio_page.c",
+     "old": "ea_pick(c.path,c.size,ub_ai_token(AUD.tracks.row[choice]),0,c.v[8]);",
+     "new": "ea_pick(c.path,c.size,ub_ai_token(AUD.tracks.row[choice]),0,0);"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,441 @@
+{
+ "mutants": [
+  {
+   "name": "core_every_caller",
+   "what": "every caller hears that stock mixes",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_mixing"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&",
+     "new": " if ((1 || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&"
+    }
+   ]
+  },
+  {
+   "name": "core_others_not_asked",
+   "what": "the other callers hear that nothing is mixed, and the original is not asked",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_mixing"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "     ub_aud_starts(&aud, *ub_aud_bind_record_audio)) return 0;\n return ub_original_aud_unmixed();\n",
+     "new": "     ub_aud_starts(&aud, *ub_aud_bind_record_audio)) return 0;\n return 1;\n"
+    }
+   ]
+  },
+  {
+   "name": "core_not_at_a_start",
+   "what": "a START still gets the decoder",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_start"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&",
+     "new": " if (called_from(ra, ub_aud_bind_core_change_ra) && ready() &&"
+    }
+   ]
+  },
+  {
+   "name": "core_not_at_a_change",
+   "what": "a change still gets the decoder",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_reserves"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&",
+     "new": " if (called_from(ra, ub_aud_bind_core_start_ra) && ready() &&"
+    }
+   ]
+  },
+  {
+   "name": "core_any_track",
+   "what": "the disc's TrueHD loses its decoder",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_start"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = rec == a->last_start_index;"
+    }
+   ]
+  },
+  {
+   "name": "core_old_start_call",
+   "what": "the record is not asked whose track starts",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_slide_show"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " rec = a->last_start_index;\n int ours = reserve_of(a, rec) != UB_AUD_NONE;"
+    }
+   ]
+  },
+  {
+   "name": "core_feature_off",
+   "what": "the feature is off, and the answer changes all the same",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_unknown"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&",
+     "new": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) &&"
+    },
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = rec >= a->load[a->cur].n_d;"
+    }
+   ]
+  },
+  {
+   "name": "core_lock_first",
+   "what": "the lock is taken before the caller is known",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_mixing"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if ((called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&",
+     "new": " if (ub_aud_starts(&aud, *ub_aud_bind_record_audio) + 1 && (called_from(ra, ub_aud_bind_core_change_ra) || called_from(ra, ub_aud_bind_core_start_ra)) && ready() &&"
+    }
+   ]
+  },
+  {
+   "name": "thumb_bit_kept",
+   "what": "the return address is compared with its Thumb bit",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer",
+    "s_start"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "return ((uintptr_t)ra & ~(uintptr_t)1) == (uintptr_t)site;",
+     "new": "return (uintptr_t)ra == (uintptr_t)site;"
+    }
+   ]
+  },
+  {
+   "name": "left_not_said",
+   "what": "a return stops the layer again",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " return ours && sub == 0xffffu;",
+     "new": " return 0 && ours && sub == 0xffffu;"
+    }
+   ]
+  },
+  {
+   "name": "left_writer_forgotten",
+   "what": "only Loader 1 counts as not in use, not its writer",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": "  *ub_aud_bind_writer1_use = 2u;\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "left_every_caller",
+   "what": "a START marks Loader 1 as not in use too",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_other_calls"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if (called_from(__builtin_return_address(0), ub_aud_bind_left_ra) && ready()",
+     "new": " if (ready()"
+    }
+   ]
+  },
+  {
+   "name": "left_lock_first",
+   "what": "the lock is taken at every caller",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_other_calls"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_hooks.c",
+     "old": " if (called_from(__builtin_return_address(0), ub_aud_bind_left_ra) && ready() && ub_aud_leaves(&aud, *ub_aud_bind_sub_path))",
+     "new": " if (ub_aud_leaves(&aud, *ub_aud_bind_sub_path) && called_from(__builtin_return_address(0), ub_aud_bind_left_ra) && ready())"
+    }
+   ]
+  },
+  {
+   "name": "left_any_track",
+   "what": "the disc's own SubPath ends, and stock's way is changed",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_disc_sub_path"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " return ours && sub == 0xffffu;",
+     "new": " return (ours || 1) && sub == 0xffffu;"
+    }
+   ]
+  },
+  {
+   "name": "left_any_sub_path",
+   "what": "the next SubPath counts as none",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_next_sub_path"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " return ours && sub == 0xffffu;",
+     "new": " return ours && (sub || 1);"
+    }
+   ]
+  },
+  {
+   "name": "left_feature_off",
+   "what": "no start call yet, and the return is changed all the same",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_unknown"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = reserve_of(a, a->last_start_index) != UB_AUD_NONE;\n",
+     "new": " int ours = reserve_of(a, a->last_start_index) != UB_AUD_NONE || a->last_start_index == UB_AUD_NONE;\n"
+    }
+   ]
+  },
+  {
+   "name": "wrong_change_address",
+   "what": "one return address is off by an instruction",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_reserves"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"value\": \"0x10bda8\"",
+     "new": "\"value\": \"0x10bdaa\""
+    }
+   ]
+  },
+  {
+   "name": "wrong_start_address",
+   "what": "the return address of the START is off by an instruction",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_start"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"value\": \"0x10d030\"",
+     "new": "\"value\": \"0x10d032\""
+    }
+   ]
+  },
+  {
+   "name": "wrong_left_address",
+   "what": "the other one too",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"value\": \"0x115fa0\"",
+     "new": "\"value\": \"0x115fa4\""
+    }
+   ]
+  },
+  {
+   "name": "record_185_from_182",
+   "what": "1.85 reads the record at 1.82's address",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_start"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"ub_aud_bind_record_audio\": \"0xb3b786\"",
+     "new": "\"ub_aud_bind_record_audio\": \"0xb3b696\""
+    }
+   ]
+  },
+  {
+   "name": "sub_path_185_from_182",
+   "what": "1.85 reads the SubPath at 1.82's address",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer",
+    "s_next_sub_path"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"ub_aud_bind_sub_path\": \"0xb3b75c\"",
+     "new": "\"ub_aud_bind_sub_path\": \"0xb3b66c\""
+    }
+   ]
+  },
+  {
+   "name": "loader_185_from_182",
+   "what": "1.85 marks Loader 1 at 1.82's address",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"ub_aud_bind_loader1_use\": \"0xb3a870\"",
+     "new": "\"ub_aud_bind_loader1_use\": \"0xb3a780\""
+    }
+   ]
+  },
+  {
+   "name": "writer_185_from_182",
+   "what": "1.85 marks the writer at 1.82's address",
+   "job": "clip_stock_parse",
+   "cases": [
+    "s_return_layer"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/precision_source_hooks.json",
+     "old": "\"ub_aud_bind_writer1_use\": \"0xb3a644\"",
+     "new": "\"ub_aud_bind_writer1_use\": \"0xb3a554\""
+    }
+   ]
+  },
+  {
+   "name": "walk_core",
+   "what": "the second decoder starts for our TrueHD: a jump stops the film",
+   "job": "audio_walk",
+   "cases": [
+    "layer_jump"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = 0 && rec == a->last_start_index;"
+    }
+   ]
+  },
+  {
+   "name": "walk_core_pause",
+   "what": "and so does a pause",
+   "job": "audio_walk",
+   "cases": [
+    "layer_pause"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = 0 && rec == a->last_start_index;"
+    }
+   ]
+  },
+  {
+   "name": "walk_left",
+   "what": "a return stops the film",
+   "job": "audio_walk",
+   "cases": [
+    "layer_return"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " return ours && sub == 0xffffu;",
+     "new": " return 0 && ours && sub == 0xffffu;"
+    }
+   ]
+  },
+  {
+   "name": "walk_core_watched",
+   "what": "the same, if stock watched it from a change on: the walk without a jump sees it",
+   "job": "audio_walk",
+   "cases": [
+    "layer_change"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = 0 && rec == a->last_start_index;"
+    },
+    {
+     "file": "tests/features/audio/walk/walk.c",
+     "old": "? start ? 2 : 1 : 0;",
+     "new": "? 2 : 0;"
+    }
+   ]
+  },
+  {
+   "name": "walk_core_others",
+   "what": "the same, if stock started it for every coding: the walk with the other formats sees it",
+   "job": "audio_walk",
+   "cases": [
+    "layer_others"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio.c",
+     "old": " int ours = rec == a->last_start_index && reserve_of(a, rec) != UB_AUD_NONE;",
+     "new": " int ours = 0 && rec == a->last_start_index;"
+    },
+    {
+     "file": "tests/features/audio/walk/walk.c",
+     "old": "aud.ans[idx - DISC].f.coding == 0x83; }",
+     "new": "aud.ans[idx - DISC].f.coding; }"
+    }
+   ]
+  }
+ ]
+}

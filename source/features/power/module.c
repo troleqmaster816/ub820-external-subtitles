@@ -223,18 +223,24 @@ static void prepare(struct ub_part *part,struct ub_target *target){
  if(!available){target->failed=1;return;}
  if(target->state[0])return;
  snprintf(program_path,sizeof program_path,"/proc/%d/exe",target->pid);
- if(ub_hash_file(program_path,program_sha)||(variant=ub_payload_variant(part->payload,program_sha))==0){target->failed=1;ub_log(ID,UB_ALWAYS,"native power control unavailable: manager build differs");return;}
+ if(ub_hash_file(program_path,program_sha))program_sha[0]=0;   /* unreadable: no hash to name */
+ variant=program_sha[0]?ub_payload_variant(part->payload,program_sha):0;
+ if(!variant){
+  char seen[256];const char *a,*b;
+  ub_firmware_pins(part->payload,0,&a,&b);ub_firmware_describe(seen,sizeof seen,program_path,program_sha,a,b);
+  target->failed=1;ub_log(ID,UB_ALWAYS,"native power control unavailable: manager build differs (%s)",seen);return;}
  firmware185=!strcmp(variant->firmware,"1.85");
  for(unsigned i=0;i<UB_POWER_LIBRARY_GUARD_COUNT;i++){
-  const struct ub_power_library_guard *guard=&ub_power_library_guards[i];char suffix[64],mapped[256],sha[65],allowed[256];uint32_t base;
+  const struct ub_power_library_guard *guard=&ub_power_library_guards[i];char suffix[64],mapped[256],sha[65],allowed[256],seen[256];uint32_t base;
   snprintf(suffix,sizeof suffix,"/%s",guard->name);base=ub_map_base(target->pid,suffix,mapped,sizeof mapped);
-  if(base!=guard->base)goto rejected;
+  if(base!=guard->base){snprintf(seen,sizeof seen,"mapped at %08x, expected %08x",(unsigned)base,(unsigned)guard->base);goto rejected;}
   snprintf(allowed,sizeof allowed,"/usr2/dtvrec/lib/%s",guard->name);
-  if(strcmp(mapped,allowed)){snprintf(allowed,sizeof allowed,"/usr/dtvrec/lib/%s",guard->name);if(strcmp(mapped,allowed))goto rejected;}
-  if(ub_hash_file(mapped,sha)||strcmp(sha,firmware185?guard->sha185:guard->sha182))goto rejected;
+  if(strcmp(mapped,allowed)){snprintf(allowed,sizeof allowed,"/usr/dtvrec/lib/%s",guard->name);if(strcmp(mapped,allowed)){snprintf(seen,sizeof seen,"mapped from %.200s",mapped);goto rejected;}}
+  if(ub_hash_file(mapped,sha))sha[0]=0;
+  if(!sha[0]||strcmp(sha,firmware185?guard->sha185:guard->sha182)){ub_firmware_describe(seen,sizeof seen,mapped,sha,firmware185?0:guard->sha182,firmware185?guard->sha185:0);goto rejected;}   /* only the pin this manager needs */
   continue;
  rejected:
-  target->failed=1;ub_log(ID,UB_ALWAYS,"native power control unavailable: %s mapping or exact library hash differs",guard->name);return;
+  target->failed=1;ub_log(ID,UB_ALWAYS,"native power control unavailable: %s mapping or exact library hash differs (%s)",guard->name,seen);return;
  }
  target->state[0]=1;
 }

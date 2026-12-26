@@ -48,6 +48,7 @@
  */
 #include "platform/bus/sys.h"
 #include "platform/bus/frame.h"
+#include "platform/bus/ops.h"
 
 #define S_SESSIONS 16u
 #define S_CONNS (S_SESSIONS + 2u)
@@ -161,9 +162,19 @@ static void trace(struct s_server *s, const struct s_conn *c, const uint8_t *fra
 /* ---- the op table ----------------------------------------------------------------------- */
 static const struct ub_bus_op *find_op(const struct s_server *s, uint16_t op, uint8_t kind) {
  unsigned fam = (unsigned)op >> 8;
- if (fam == 5u || fam == 6u || fam > 6u) return 0;   /* audio and the apl_bdv plane: refused in v1 */
- for (unsigned i = 0; i < s->cfg.op_count; i++)
-  if (s->cfg.ops[i].op == op && s->cfg.ops[i].kind == kind) return &s->cfg.ops[i];
+ if (fam >= UB_BUS_FAMILY_STAGE2) return 0;
+ for (unsigned i = 0; i < s->cfg.op_count; i++) {
+  const struct ub_bus_op *row = &s->cfg.ops[i];
+  if (row->op != op || row->kind != kind) continue;
+  if (fam != UB_BUS_FAMILY_AUDIO) return row;
+  if (s->cfg.role != UB_BUS_ROLE_ENGAGE || strcmp(s->cfg.service, UB_BUS_SVC_ENGAGE)) return 0;
+  unsigned count;
+  const struct ub_bus_op *audio = ub_bus_audio_ops(&count);
+  for (unsigned k = 0; k < count; k++)
+   if (audio[k].op == op && audio[k].kind == kind && !row->family && row->roles == audio[k].roles &&
+       row->body_min == audio[k].body_min && row->body_max == audio[k].body_max) return row;
+  return 0;
+ }
  return 0;
 }
 
@@ -346,8 +357,11 @@ static void hello(struct s_server *s, struct s_conn *c, const uint8_t *body) {
   ub_bus_log("peer pid %u is another Helper build (%x): clean player reboot required", c->peer.pid, in.build_id, 0);
   refuse_hello(s, c, UB_BUS_E_BUILD); return;
  }
- if (in.role > UB_BUS_ROLE_CTL || !(c->roles & UB_BUS_ROLE_BIT(in.role))) { refuse_hello(s, c, UB_BUS_E_ROLE); return; }
+ if (in.role > UB_BUS_ROLE_LAST || !(c->roles & UB_BUS_ROLE_BIT(in.role))) { refuse_hello(s, c, UB_BUS_E_ROLE); return; }
+ if (in.role == UB_BUS_ROLE_BDV && !in.minor_max) { refuse_hello(s, c, UB_BUS_E_VERSION); return; }
  ss = session_find(s, &c->peer);
+ /* A stored mutation answer must never cross roles on resume. */
+ if (ss && ss->peer.role != in.role) { refuse_hello(s, c, UB_BUS_E_ROLE); return; }
  if (ss) {
   resumed = 1;
   /* the same incarnation again on a new socket: the old connection goes, its unsent answer
@@ -360,8 +374,13 @@ static void hello(struct s_server *s, struct s_conn *c, const uint8_t *body) {
  ss->conn = (uint8_t)(c - s->c);
  ss->minor = min16(in.minor_max, UB_BUS_MINOR);   /* the session's minor: the lower of both */
  uint32_t granted = 1u;   /* topic 0, RECEIPT: every session */
- for (unsigned i = 1; i < s->cfg.topic_count && i < 32u; i++)
-  if ((in.topics & (1u << i)) && (s->cfg.topics[i].roles & UB_BUS_ROLE_BIT(in.role))) granted |= 1u << i;
+ for (unsigned i = 1; i < s->cfg.topic_count && i < 32u; i++) {
+  const struct ub_bus_topic *t = &s->cfg.topics[i];
+  if (UB_BUS_FAMILY(t->topic) >= UB_BUS_FAMILY_AUDIO &&
+      (!ss->minor || s->cfg.role != UB_BUS_ROLE_ENGAGE || strcmp(s->cfg.service, UB_BUS_SVC_ENGAGE) ||
+       !(ub_bus_audio_topic_roles(t->topic, i) & UB_BUS_ROLE_BIT(in.role)))) continue;
+  if ((in.topics & (1u << i)) && (t->roles & UB_BUS_ROLE_BIT(in.role))) granted |= 1u << i;
+ }
  ss->topics = granted;
  ss->dirty = granted & ~1u;   /* every subscribed topic once after READY */
  for (unsigned f = 0; f < S_FAMILIES; f++)
@@ -382,13 +401,15 @@ static int report(struct s_server *s, struct s_conn *c, const struct ub_bus_hdr 
  c->state = C_REPORT;   /* no answer, no session; anything but EOF now closes it, and so does 1000 ms */
  c->due = now_ms(s) + S_FIRST_MS;
  if (h->aux != ub_bus_build_id()) { ub_bus_log("report %x dropped: another Helper build (%x)", h->op, h->aux, 0); return 0; }
- if (!op || !(op->roles & c->roles & UB_BUS_ROLE_BIT(UB_BUS_ROLE_MGR)) || h->body_len < op->body_min || h->body_len > op->body_max) {
+ /* REPORT has no HELLO. Only the authenticated intersection may identify its producer. */
+ uint32_t roles = op ? op->roles & c->roles : 0;
+ if (!roles || (roles & (roles - 1u)) || h->body_len < op->body_min || h->body_len > op->body_max) {
   ub_bus_log("report %x dropped: unknown, not permitted or of a wrong length", h->op, 0, 0); return 0;
  }
  struct ub_bus_call *k = &s->call;
  memset(k, 0, sizeof *k);
  k->s = s; k->c = c; k->op = op; k->h = *h; k->body = body; k->peer = c->peer;
- k->peer.role = UB_BUS_ROLE_MGR;   /* the only role a REPORT is taken from */
+ k->peer.role = ub_bus_role_first(roles);
  k->answered = 1;
  memset(ev, 0, sizeof *ev);
  ev->kind = UB_BUS_SEV_REQUEST; ev->call = k;
@@ -397,14 +418,9 @@ static int report(struct s_server *s, struct s_conn *c, const struct ub_bus_hdr 
 }
 
 /* ---- MUTATE ------------------------------------------------------------------------------- */
-/* engage ctl is read-only in public builds, whatever an op table says */
-static int ctl_may_mutate(uint32_t role) {
-#ifdef UB_CTL_MUTATIONS
- (void)role; return 1;
-#else
- return role != UB_BUS_ROLE_CTL;
-#endif
-}
+/* engage ctl is read-only, whatever an op table says; only a diagnostic build's diag module (engage) sets this */
+int ub_bus_ctl_mutations;
+static int ctl_may_mutate(uint32_t role) { return role != UB_BUS_ROLE_CTL || ub_bus_ctl_mutations; }
 static void ack_receipts(struct s_session *ss, const struct s_conn *c, uint8_t idx) {
  for (unsigned f = 0; f < S_FAMILIES; f++)
   for (unsigned i = 0; i < 2u; i++) {
@@ -562,11 +578,26 @@ static int frame_in(struct s_server *s, struct s_conn *c, ssize_t n, struct ub_b
   if (rc) { conn_close(s, c, 0); return 0; }
   trace(s, c, s->rx, 0);
   if (h.kind == UB_BUS_K_HELLO) { hello(s, c, body); return 0; }
+  if (h.kind==UB_BUS_K_LANE_HELLO && s->cfg.role==UB_BUS_ROLE_ENGAGE &&
+      !strcmp(s->cfg.service,UB_BUS_SVC_ENGAGE) && !c->wr_dead && now_ms(s)<c->due &&
+      (c->roles & UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDV)) && ub_bus_get32(body)==ub_bus_build_id()) {
+   struct s_session *ss=session_find(s,&c->peer);
+   if (ss && ss->state==SS_LIVE && ss->peer.role==UB_BUS_ROLE_BDV && ss->minor>=1) {
+    memset(ev,0,sizeof *ev);
+    ev->kind=UB_BUS_SEV_LANE; ev->peer=ss->peer;
+    ev->lane.fd=c->fd; ev->lane.pick=ub_bus_get32(body+4);
+    ev->lane.boot=ub_bus_get32(body+8) | (uint64_t)ub_bus_get32(body+12)<<32;
+    ev->lane.load=ub_bus_get32(body+16); ev->lane.media=ub_bus_get32(body+20);
+    c->fd=-1;
+    conn_close(s,c,NULL);
+    return 1;
+   }
+  }
   if (h.kind == UB_BUS_K_REPORT) return report(s, c, &h, body, ev);
   conn_close(s, c, 0);
   return 0;
  }
- if (rc || h.minor > s->s[c->session].minor) return conn_close(s, c, ev);
+ if (rc || h.minor > s->s[c->session].minor || h.minor < ub_bus_min_minor(h.op)) return conn_close(s, c, ev);
  trace(s, c, s->rx, 0);
  if (h.kind == UB_BUS_K_MUTATE) return mutate(s, c, &h, body, ev);
  if (h.kind == UB_BUS_K_QUERY) return query(s, c, &h, body, ev);
@@ -622,6 +653,7 @@ static void conn_flush(struct s_server *s, struct s_conn *c) {
   uint32_t rev = 0, bit = 1u << i;
   if (!(ss->dirty & bit)) continue;
   ss->dirty &= ~bit;
+  if (s->cfg.topics[i].topic == UB_AUD_TOPIC && !s->cfg.topics[i].render) continue;
   uint16_t len = render(s, i, &rev);
   uint16_t n = ub_bus_frame_put(s->tx, UB_BUS_K_EVENT, 0, s->cfg.topics[i].topic, 0, 0, rev, s->tx + UB_BUS_HDR_BYTES, len);
   int r = send_one(s, c, s->tx, n);

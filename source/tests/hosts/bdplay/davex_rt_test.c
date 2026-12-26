@@ -1,4 +1,4 @@
-/* The DAVEX runtime (hosts/bdplay/present/davex_rt.h) under the presenter core (present.c), over a fake
+/* The DAVEX runtime (features/subtitles/present/davex_rt.h) under the presenter core (present.c), over a fake
  * X11/Xdx/UCDD that keeps the window's state, records every call with its simulated time, completes an
  * XSync on a simulated vsync and delivers injected X protocol errors to the installed handler inside the
  * XSync, as Xlib does (_XReply -> _XError). One thread steps the presenter on a simulated clock.
@@ -14,10 +14,10 @@
 #define _GNU_SOURCE
 #define UB_HOST_TEST 1
 #include <stdarg.h>
-#include "hosts/bdplay/present/present.c"
+#include "features/subtitles/present/present.c"
 /* the grid's host is the runtime's (ub_drt_init binds it from struct ub_drt_host: no log, f_rate below) */
 static int rate_code;                            /* the observer's FrameRate (0 unknown) */
-#include "hosts/bdplay/present/davex_rt.h"
+#include "features/subtitles/present/davex_rt.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -253,7 +253,7 @@ static void hide_cases(void) {
 /* the planned send: on a locked grid a timed commit's updates go out at the plan's send time, after the
  * presenter waited for it; the landing teaches the kind's lead; a want change during the wait is seen by
  * the authorisation right before the first X call. A TEXT binding: the fake source names the frame of a
- * media time as TEXT's does (PGS keeps stage 1's schedule, subtitle_pgs_test) */
+ * media time as TEXT's does (see subtitle_pgs_test for the PGS schedule) */
 static void timing_cases(void) {
  struct ub_pres_source p;
  struct ub_vsg_view v;
@@ -393,7 +393,7 @@ static void phase_shift_case(void) {
 
 /* an idle unmap whose XSync counts an X error is not taken as done (the window is
  * still possibly mapped); an END right after it unmaps again in its confirmation, and the window is never
- * destroyed while the server still has it mapped. Finding 9: an X error delivered in the window's setup
+ * destroyed while the server still has it mapped. An X error delivered in the window's setup
  * XSync is a failed open (WINDOW_FAILED, nothing left open), not an open window. */
 static void sol_r1_cases(void) {
  int i, u0;

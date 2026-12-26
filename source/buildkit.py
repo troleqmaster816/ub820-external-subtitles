@@ -30,6 +30,10 @@ JOBS_ENV = 'UB820_JOBS'
 LINUX44_LDFLAGS = ['-Wl,--wrap=__tunables_init']
 
 
+# Release trees omit the optional diagnostics and their tests. The build, test runner
+# and boundary checks share this directory name.
+PRIVATE_DIR = 'experimental'
+
 def firmware_analysis(root):
     """The workspace's extracts folder holding both firmware extracts (v182 and v185, each with
     appfs/dtvrec/bin/apl_bdv): the nearest one at or above root, or None. One lookup for

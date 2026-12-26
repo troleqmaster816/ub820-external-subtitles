@@ -4,20 +4,22 @@
  * threaded (ub_io_main on its own thread, gates in the fakes): no wall-clock margin decides an outcome.
  *   LT21  a probe waits at most one directory slice, also while the listing waits for the lock; no hold
  *         between slices (a store LOCK_EX attempt during the probe succeeds)
- *   IO4   the legacy header names the previous request until the listing's answer is published with it
+ *   IO4   the listing header names the previous request until the listing's answer is published with it
  *   IO5   a newer request supersedes a running listing (cancelled before its next slice and on its last one,
  *         its descriptor closed, its receipt STALE); a READY cell nobody claims is freed on the next pass
  *   IO6   START's lock attempts end 10 s after the first, checked after a probe too
  *   IO9   bootstrap: io before the controller, a failed start tried again, concurrent callers, no eventfd
+ *   IO11  a store job holding the lock for 600 ms (a stick write is slower than 200 ms): the listing waits for it
+ *         and completes
  *   IO10  per-slice hold and bracket: a stick change between slices, the busy budget (probe time never
  *         charged), the restart from the first slice under new holds
  *   IO1   stale probe results (overtaken, the playback ended, across a reset) start nothing
- *   IO2   one candidate: overtaken at admission (STALE, its engine stopped, a committed file never), the previous
+ *   IO2   one candidate: overtaken at admission (PREEMPTED, its engine stopped, a committed file never), the previous
  *         file and its D back after a refusal (REFUSED, back = 1), a read file committed first
  *   IO3   visibility: the intent within the firmware's switch (fw_allowed) at every bind and refusal
  *   IO7   the natural Open: decided before the hint, a result past the job's deadline; a missing or broken
- *         remembered file (before or after the decision, or late): its notice, no subtitles, never sub.srt
- *         (the owner's rule); a disc without one still opens sub.srt
+ *         remembered file (before or after the decision, or late): its notice, no subtitles, never sub.srt.
+ *         A disc without a remembered file still opens sub.srt.
  *   IO8   the retry and the return through the probe, deadlines before outcomes, the committed retry's latch; the
  *         probe's one transient re-probe per file (D7), within the deadline */
 #define _GNU_SOURCE
@@ -31,6 +33,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
+#ifndef UB_CASE_TEST
+#define UB_CASE_TEST "io_test"   /* a test that embeds this one names itself first */
+#endif
+#include "tests/ub_test_case.h"
+static int failures;   /* the cases assert(); a failed one aborts the test */
 #include "platform/os/payload_time.h"
 static volatile uint64_t virt_ms=5000000u;   /* the units' clock (ms); stepped cases move it */
 static int io_now_ms(uint64_t *ms){*ms=__atomic_load_n(&virt_ms,__ATOMIC_ACQUIRE);return 0;}
@@ -184,7 +191,7 @@ static void lt21_lock_wait(unsigned *cases){
  (*cases)++;
 }
 
-/* ---- IO4: the legacy header and its answer ------------------------------------------------------------- */
+/* ---- IO4: the listing header and its answer ------------------------------------------------------------- */
 static void io4(unsigned *cases){
  uint32_t a,b;struct ub_sub_state st;
  setup();add("/mnt/usb/sub/");add("/mnt/usb/sub/a.srt");add("/mnt/usb/b.srt");
@@ -237,9 +244,9 @@ static void io5(unsigned *cases){
  run_steps();ub_io_test_seam=0;
  ub_test_refresh(&st);assert(ub_receipt_find(&st,b)!=0&&strcmp(st.dir,"/mnt/usb/B")&&fds()==f0&&ioq.cell.state==CELL_FREE);
  ub_test_ctl_lock();zero(&bd.list_q,sizeof bd.list_q);ub_test_ctl_unlock();
- /* a malformed request (a newer seq, a wrong magic) cancels nothing */
+ /* Start a listing with a ticket owned by the controller. */
  a=req_send(UB_SUB_Q_LIST,"/mnt/usb/B");
- /* (6d m1, a malformed request: the bus refuses it before the controller, subtitle_wire.h) */
+ /* Inject a result with an unrelated ticket directly into the I/O queue. */
  /* a READY cell nobody claims (a ticket list_q does not hold): freed on the next pass, a new listing runs */
  ub_test_ctl_lock();ub_io_list(4242,PICK_LIST,"/mnt/usb/B");ub_test_ctl_unlock();
  ub_test_ctl_lock();run_steps();assert(ioq.cell.state==CELL_READY);ub_test_ctl_unlock();   /* READY; the pass after the
@@ -319,6 +326,26 @@ static void io9(unsigned *cases){
  (*cases)++;
 }
 
+/* ---- IO11: a listing waits out a store job ----------------------------------------------------- */
+/* The store's job holds the lock for 600 ms from before the request: the flat listing waits for it (one attempt per
+ * 10 ms, no hold of its own) and completes with the list. */
+static void io11_one(unsigned op){
+ int w;unsigned attempts=0;uint32_t id;struct ub_sub_state st;
+ ub_test_io_mode(IO_STEPPED);counts_reset();
+ holder_take();
+ id=req_send(op,"/mnt/usb");
+ while(bd.list_q.ticket){
+  if(ub_io_step(&w)){if(++attempts==60)holder_release();continue;}
+  io_usleep((useconds_t)w*1000u);
+ }
+ holder_release();
+ ub_test_refresh(&st);assert(ub_receipt_find(&st,id)!=0&&st.result==UB_OK&&attempts>60);
+}
+static void io11(unsigned *cases){
+ setup();add("/mnt/usb/A/");add("/mnt/usb/A/x.srt");add("/mnt/usb/A/y.flac");add("/mnt/usb/top.srt");
+ io11_one(UB_SUB_Q_LIST_FLAT);(*cases)++;
+}
+
 /* ---- IO10: one hold and one bracket per slice --------------------------------------------------- */
 static void io10(unsigned *cases){
  int w;unsigned attempts=0;uint32_t id;struct ub_sub_state st;
@@ -331,7 +358,7 @@ static void io10(unsigned *cases){
  picker_disk(9);run_steps();picker_disk(0);
  ub_test_refresh(&st);assert(ub_receipt_find(&st,id)!=0&&st.result==UB_STALE&&strstr(st.message,"changed")&&st.count==2&&opendirs==1);
  (*cases)++;
- /* busy between slices: the budget is busy attempts only (20 x 10 ms), the list kept */
+ /* busy between slices: the budget is busy attempts only (UB_PICK_BUDGET_MS), the list kept */
  counts_reset();id=req_send(UB_SUB_Q_LIST_FLAT,"/mnt/usb");
  assert(ub_io_step(&w)&&opendirs==1);
  holder_take();
@@ -368,7 +395,7 @@ static void list_files(const char *a,const char *b,const char *c){
  for(unsigned i=0;i<3;i++)if(p[i]){bd.state.items[bd.state.count].kind=UB_KIND_FILE;copy(bd.state.items[bd.state.count].path,p[i],UB_PATH_BYTES);bd.state.count++;}
  ub_test_ctl_unlock();
 }
-/* a menu request of the current playback (no owner: the legacy mailbox's own test form) */
+/* a menu request of the current playback (the test calls process directly, without a bus owner) */
 static uint32_t ask(unsigned op,const char *path){
  struct ub_sub_req r;memset(&r,0,sizeof r);r.seq=++seqn;r.op=op;r.epoch=bd.state.epoch;
  if(path)snprintf(r.path,sizeof r.path,"%s",path);
@@ -408,7 +435,7 @@ static void io1(unsigned *cases){
  ub_test_io_thread_stop();
  {const struct ub_sub_receipt *r=rc0(b);assert(r&&r->outcome==UB_BUS_O_APPLIED&&!strcmp(fe.path,"/mnt/usb/B.srt")&&fe.starts==2);}
  (*cases)++;
- /* SessionEnd while B's probe is held: B dropped (STALE), its late result starts nothing */
+ /* SessionEnd while B's probe is held: B aborted (ABORTED), its late result starts nothing */
  playing_x();list_files("/mnt/usb/B.srt",0,0);
  fe.on_probe=on_probe_held;hold_name="B.srt";ph_hold=1;ph_in=0;
  io_thread_on();
@@ -444,7 +471,7 @@ static void io2(unsigned *cases){
  run_steps();ub_test_tick();
  {const struct ub_sub_receipt *r=rc0(b);assert(r&&r->outcome==UB_BUS_O_APPLIED&&fe.probes==2&&!strcmp(fe.path,"/mnt/usb/B.srt"));}   /* X's and B's: A's never ran */
  (*cases)++;
- /* (c) A LOADING not read yet, overtaken by a B that is refused: A STALE and its engine stopped at B's admission;
+ /* (c) A LOADING not read yet, overtaken by a B that is refused: A PREEMPTED and its engine stopped at B's admission;
   * X comes back with its D; B REFUSED(why, back = 1) once X is read */
  playing_x();list_files("/mnt/usb/A.srt","/mnt/usb/bad.srt",0);set_d(2500);
  fe.ready_at_start=0;
@@ -588,8 +615,8 @@ static void io7(unsigned *cases){
  ub_test_ctl_threaded(1);ub_test_ctl_turn();ub_test_ctl_threaded(0);   /* read at its start: committed on the next turn */
  assert(!bd.cand.phase&&!(bd.sm.pend&UB_SUBMEM_SEL)&&!bd.first_done);   /* committed before the start-up listing; sub.srt is no disc fact */
  (*cases)++;
- /* (b) the remembered file missing (its probe refused): the notice, no subtitles, sub.srt never probed (the owner's
-  * rule), decided before the job's deadline */
+ /* (b) the remembered file missing (its probe refused): the notice, no subtitles, sub.srt never probed.
+  * The controller decides before the job's deadline */
  setup();fe.ready_at_start=1;fe.cues=3;fe.refuse="remembered";
  hint_fixture(UB_HINT_D_AUTOLOAD,0,"/mnt/usb/remembered.srt",0);   /* the disc's remembered file, in its hint */
  assert(ub_hook_open(UB_DEFAULT_SRT)==3&&!eng_now()&&fe.starts==0&&bd.hint_failed&&!bd.hint_autoload[0]);
@@ -618,7 +645,7 @@ static void io7(unsigned *cases){
  pthread_join(t,0);ub_life_test_seam=0;
  assert(open_rc==3&&!eng_now());
  (*cases)++;
- /* R40b (the owner's rule): the remembered file passed its probe and started (the Open decided, rc 0),
+ /* The remembered file passed its probe and started (the Open decided, rc 0),
   * then failed: its notice, no subtitles, sub.srt never tried (it is there: fe.refuse names nothing) */
  /* (d) not a subtitle file */
  setup();fe.ready_at_start=0;fe.cues=3;
@@ -777,7 +804,7 @@ static void io8(unsigned *cases){
 static void io_d5(unsigned *cases){
  static const uint32_t bits[]={UB_LOST_SKIPPED,UB_LOST_CUT,UB_LOST_REPLACED,UB_LOST_NOFONT,UB_LOST_RTL,UB_LOST_SKIPPED|UB_LOST_RTL};
  uint32_t b,a;
- /* (a) nothing lost: 0, as before D5 */
+ /* (a) nothing lost: zero receipt value */
  playing_x();list_files("/mnt/usb/B.srt",0,0);fe.lost=0;
  b=ask(UB_SUB_SELECT,"/mnt/usb/B.srt");ub_test_tick();ub_test_tick();
  {const struct ub_sub_receipt *r=rc0(b);assert(r&&r->outcome==UB_BUS_O_APPLIED&&r->detail==UB_SUBTITLE_NORMAL&&r->value==0);}
@@ -837,10 +864,24 @@ static void g7b(unsigned *cases){
 int main(void){
  unsigned cases=0;
  picker_world();
- lt21_threaded(&cases);lt21_lock_wait(&cases);
- io4(&cases);io5(&cases);io6(&cases);io9(&cases);io10(&cases);
- io1(&cases);io2(&cases);io3(&cases);io4b(&cases);io7(&cases);io8(&cases);io_d5(&cases);g7b(&cases);
+ UB_CASE_ARG(0,lt21_threaded,&cases);
+ UB_CASE_ARG(0,lt21_lock_wait,&cases);
+ UB_CASE_ARG(0,io4,&cases);
+ UB_CASE_ARG(0,io5,&cases);
+ UB_CASE_ARG(0,io6,&cases);
+ UB_CASE_ARG(0,io9,&cases);
+ UB_CASE_ARG(0,io10,&cases);
+ UB_CASE_ARG(0,io11,&cases);
+ UB_CASE_ARG(0,io1,&cases);
+ UB_CASE_ARG(0,io2,&cases);
+ UB_CASE_ARG(0,io3,&cases);
+ UB_CASE_ARG(0,io4b,&cases);
+ UB_CASE_ARG(0,io7,&cases);
+ UB_CASE_ARG(0,io8,&cases);
+ UB_CASE_ARG(0,io_d5,&cases);
+ UB_CASE_ARG(0,g7b,&cases);
  ub_test_reset();
- printf("io_test passed: %u cases; LT21 (a probe waits one slice, also in a lock wait; no hold between slices), IO4 (the header with its answer), IO5 (supersede, cancel, the cell), IO6 (START's deadline), IO9 (bootstrap), IO10 (per-slice hold and bracket), G7b (a listing at the process exit: refused, closed, STALE)\n",cases);
+ if(ub_case_finish())return 1;
+ printf("io_test passed: %u cases; LT21 (a probe waits one slice, also in a lock wait; no hold between slices), IO4 (the header with its answer), IO5 (supersede, cancel, the cell), IO6 (START's deadline), IO9 (bootstrap), IO10 (per-slice hold and bracket), IO11 (a listing waits out a store job), G7b (a listing at the process exit: refused, closed, STALE)\n",cases);
  return 0;
 }

@@ -126,7 +126,7 @@ int main(void){
  bindings.clock=&clock_value;bindings.loaded=&loaded;
  ub_test_bind(&bindings);ub_test_reset();
  picker_world();
- /* B1: the lock held by a store job through the request's 200 ms: busy, the old list kept, no folder
+ /* B1: the lock held by a store job through the request's whole budget: busy, the old list kept, no folder
   * opened; one non-blocking poll every 10 ms, from the request's start to its budget, each with the gate
   * free */
  populate();

@@ -57,7 +57,7 @@ struct ub_part {
  struct ub_target target;
  const char *module;
  int tripped;
- /* Optional, for Class A programs (platform/delivery/premain.c): called while the
+ /* Optional, for programs started with the pre-main loader (platform/delivery/premain.h): called while the
   * program's launch plan is built (sha: its executable). Returns 1 to put
   * the part's pre-main payload in the plan, 0 to leave it out; may add
   * patch units of its own. NULL: the payload goes in when the part is on. */

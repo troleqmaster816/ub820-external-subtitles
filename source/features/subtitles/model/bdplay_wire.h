@@ -1,5 +1,5 @@
 /* SYS_BDPLAY_HINT (0x0120, platform/bus/ops.h): bdplay's start-up hint on engage.sock.
- * A QUERY of role BDPLAY (CTL for diagnostics), answered by engage's subtitles module from RAM.
+ * A QUERY from BDPLAY or DVDV (CTL for diagnostics), answered by engage's subtitles module from RAM.
  *
  * Request, 6 bytes (below the client's 8-byte paged-walk threshold):
  *   +0 u16 version_flags   bits 0-3 version (1); bit 15 Open evidence: the request is the claim of the natural

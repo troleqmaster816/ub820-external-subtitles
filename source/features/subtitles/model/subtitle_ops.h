@@ -26,6 +26,8 @@ enum ub_sub_family {UB_SUBF_NONE=0,UB_SUBF_PICK=1,UB_SUBF_EDIT=2,UB_SUBF_SAVE=3,
 #define UB_SUB_Q_LIST          0x0401u   /* paged; UB_SUB_R_LISTING (its id) while io lists */
 #define UB_SUB_Q_LIST_FLAT     0x0402u
 #define UB_SUB_Q_HINT          0x0403u   /* CTL only */
+#define UB_SUB_Q_LIST_AUDIO    0x0404u
+#define UB_SUB_Q_LIST_FLAT_AUDIO 0x0405u
 /* mutations */
 #define UB_SUB_SELECT          0x0410u   /* PICK, defer <= 14000 ms */
 #define UB_SUB_RELOAD          0x0411u   /* PICK */
@@ -70,7 +72,7 @@ enum ub_sub_room_subs {UB_SUB_RS_OFF=0,UB_SUB_RS_TEXT=1,UB_SUB_RS_PGS=2,UB_SUB_R
 #define UB_SUB_DEFER_ENC_MS    10000u
 #define UB_SUB_LINE_BUSY_RETRY_MS 50u  /* LINE pending + COMMIT: BUSY hint, never more */
 
-/* content of a source session (#7), carried in receipts' value and in STATUS */
+/* content of a source session, carried in receipts' value and in STATUS */
 enum ub_content {UB_CONTENT_UNKNOWN=0,UB_CONTENT_EMPTY=1,UB_CONTENT_COMPLETE=2,UB_CONTENT_TRUNCATED=3,UB_CONTENT_PARTIAL=4,UB_CONTENT_END};
 /* An APPLIED SELECT / RELOAD's value is the loaded file's content
  * (bits 0-7) and what of it will not show as written (bits 8-15, the engines' UB_LOST_* bits, sub_sync.h), taken at
@@ -107,11 +109,16 @@ enum ub_sub_lost {UB_SUB_LOST_SKIPPED=1u,UB_SUB_LOST_CUT=2u,UB_SUB_LOST_REPLACED
 #define UB_KIND_DIR 2u
 /* One entry, decoded: a file or a folder; the synthetic parent row is a folder named ".." whose path is the
  * parent. The name is the path's last part, cut at UB_NAME_BYTES (the wire carries the path only). */
-struct ub_item { uint32_t kind; char name[UB_NAME_BYTES]; char path[UB_PATH_BYTES]; };
+#define UB_KIND_AUDIO 4u
+struct ub_item {
+ uint32_t kind; char name[UB_NAME_BYTES]; char path[UB_PATH_BYTES];
+ uint64_t size;
+};
 /* What a catalogue's list is (CATALOGUE kind), bdplay's word, never inferred from its rows: one
  * folder's listing; every subtitle file of the stick (LIST_FLAT); the folder a LIST_FLAT gave instead when one list
  * could not hold the stick (its line says why). Values are appended only, right above the end. */
-enum ub_sub_list_kind { UB_LIST_FOLDER=0, UB_LIST_FLAT=1, UB_LIST_FALLBACK=2, UB_LIST_KIND_END };
+enum ub_sub_list_kind { UB_LIST_FOLDER=0, UB_LIST_FLAT=1, UB_LIST_FALLBACK=2,
+ UB_LIST_AUDIO_FOLDER, UB_LIST_AUDIO_FLAT, UB_LIST_AUDIO_FALLBACK, UB_LIST_KIND_END };
 
 /* ---- the live edit (EDIT_*): its parameter and phase (STATUS) ----
  * BRIGHTNESS: value percent 0..100. SYNC: value D in ms (sync_offset.h range); LINE: -1 last, +1 next line now. */

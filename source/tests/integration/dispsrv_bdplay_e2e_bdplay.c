@@ -11,6 +11,7 @@ static char play_path[160],lock_path[160];
 #define UB_PLAY_DAT play_path
 #define UB_PLAY_LOCK lock_path
 #include "tests/hosts/bdplay/bdplay_units.h"
+#define UB_PICKER_OWN_UFS_STAT   /* its own UFS_Stat below */
 #include "tests/hosts/bdplay/picker_world.h"
 #include "tests/hosts/bdplay/fake_engine.h"
 #include "tests/hosts/bdplay/engage_fake.h"
@@ -18,8 +19,16 @@ static char play_path[160],lock_path[160];
 void ub_test_srv(int on);
 void ub_test_link(int on);
 
-/* the stick: /mnt/usb/sub holds a.srt and b.srt (any folder lists the same two) */
-static const char *const dir_names[]={"a.srt","b.srt",0};
+/* the stick: /mnt/usb/sub holds a.srt and b.srt (any folder lists the same two); with External Audio also c.mka,
+ * whose stat says a regular file of 4 GiB + 5 bytes */
+static const char *const dir_names[]={"a.srt","b.srt","c.mka",0};
+#include "platform/store/ufs_abi.h"
+int UFS_Stat(const char *p,void *out){
+ unsigned char *s=out;(void)p;
+ memset(s,0,UB_UFS_STAT_BYTES);
+ ub_bus_put32(s+UB_UFS_STAT_MODE_OFF,UB_UFS_S_IFREG|0644u);ub_bus_put32(s+UB_UFS_STAT_SIZE_OFF,5);ub_bus_put32(s+UB_UFS_STAT_SIZE_OFF+4,1);
+ return 0;
+}
 static __thread unsigned dir_next;
 int UFS_OpenDir(const char *p,uint32_t *h){(void)p;*h=1;dir_next=0;return 0;}
 int UFS_ReadDir(uint32_t h,void *rec,void **res){
@@ -78,7 +87,7 @@ int e2e_bdplay_main(int cmd_fd,int ack_fd){
  play_reset();
  memset(&h,0,sizeof h);h.known=UB_HINT_K_DISC|UB_HINT_K_SUBMEM;h.disc_flags=UB_HINT_D_START_DIR|UB_HINT_D_MEMORY;
  memcpy(h.disc_id,"0123456789abcdef0123456789abcdef",33);strcpy(h.start_dir,"/mnt/usb/sub");h.start_on=-1;h.start_position=-8;h.precision_on=1;
- h.known|=UB_HINT_K_BRIGHTNESS;h.brightness_percent=100;   /* GREEN offered: the level engage keeps (4.2 bit3) */
+ h.known|=UB_HINT_K_BRIGHTNESS;h.brightness_percent=100;   /* GREEN offered: the level engage keeps (bit 3) */
  ef_on_birth=e2e_engage_in_child;ef_start(&h);   /* engage: a process of its own, before this one's threads */
  ub_test_link(1);ub_test_srv(1);
  ub_test_io_mode(IO_THREADED);if(pthread_create(&io_t,0,ub_io_main,0))return 2;ub_test_io_thread(io_t);

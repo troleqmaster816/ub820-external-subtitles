@@ -4,6 +4,7 @@
 #include "platform/store/store.h"
 #include "platform/store/write_gate.h"
 #include "platform/store/storage_sets.h"
+#include "lib/subtext/include/ub_subtext_looks.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -46,7 +47,12 @@ static void media_golden(void) {
        UB_STORE_M_READABLE == 3 && UB_STORE_M_VERIFIED == 4);
  g = m; g.flags = UB_UFS_ID_VOLUME; g.host_no = 0; CHECK(ub_ufs_media_readable(&g)); /* host link unparsable: still readable */
  g = m; g.fs = UB_UFS_FS_NONE; CHECK(!ub_ufs_media_readable(&g));           /* flag and fs must agree */
- g = m; g.fs = 2; CHECK(ub_ufs_media_verifiable(&g) && !ub_ufs_media_same(&m, &g)); /* a future fs value: additive */
+ /* exFAT is value 2 (additive, the layout unchanged): verifiable, never the same identity as FAT32 */
+ CHECK(UB_UFS_FS_NONE == 0 && UB_UFS_FS_FAT32 == 1 && UB_UFS_FS_EXFAT == 2);
+ g = m; g.fs = UB_UFS_FS_EXFAT; CHECK(ub_ufs_media_verifiable(&g) && !ub_ufs_media_same(&m, &g));
+ ub_ufs_media_put(b + 1, &g); ub_ufs_hex_put(hex, b + 1); hex[64] = 0;
+ CHECK(!strcmp(hex, "03000003" "07000000" "00080000" "04030201" "00c0290700000000" "02000000" "00000000"));
+ g = m; g.fs = 3; CHECK(ub_ufs_media_verifiable(&g));                        /* 3..255 reserved: carried, refused by the grammar */
  g = m; g.disk = 5; CHECK(!ub_ufs_media_readable(&g));
  g = m; g.reserved32 = 1; CHECK(!ub_ufs_media_readable(&g));
  g = m; g.reserved8[1] = 1; CHECK(!ub_ufs_media_readable(&g));
@@ -72,20 +78,25 @@ static void commit_header(void) {
 }
 
 static void state_golden(void) {
- struct ub_store_state_hdr h = {0x0a0b0c0du, 0x01u, 3u, UB_STORE_M_VERIFIED, 1, UB_STORE_S_OVERDUE, 1, 77u, 1500u, 0u, 0u}, gh;
+ struct ub_store_state_hdr h = {0x0a0b0c0du, 0x01u, 3u, UB_STORE_M_VERIFIED, 1, UB_STORE_S_OVERDUE, 1, 77u, 1500u, 0u, UB_HOLD_IO, {.version=3,.flags=2,.fs=1,.disk_sectors=1000,.vbr_digest=3}}, gh;
  struct ub_store_state_dom gd[UB_STORE_D_MAX];
  struct ub_store_state_dom d = {UB_STORE_D_CONFIG, UB_STORE_F_DIRTY | UB_STORE_F_CURRENT, 0, 12u};
- static const uint8_t want[40] = {0x0d,0x0c,0x0b,0x0a, 1,0,0,0, 3,0,0,0, 4,1,3,1, 77,0,0,0, 0xdc,5,0,0, 0,0,0,0, 0,0,0,0,
+ static const uint8_t want[72] = {0x0d,0x0c,0x0b,0x0a, 1,0,0,0, 3,0,0,0, 4,1,3,1, 77,0,0,0, 0xdc,5,0,0, 0,0,0,0, 1,0,0,0,
+                                  3,0,0,2, 0,0,0,0, 0,0,0,0, 3,0,0,0, 232,3,0,0, 0,0,0,0, 1,0,0,0, 0,0,0,0,
                                   1,3,0,0, 12,0,0,0};
- uint8_t b[40];
+ uint8_t b[72];
  ub_store_state_hdr_put(b, &h);
- ub_store_state_dom_put(b + 32, &d);
- CHECK(!memcmp(b, want, 40));
- CHECK(ub_store_state_get(b, 40, &gh, gd) == 0 && gh.job_id == 77u && gd[0].view_rev == 12u);
- CHECK(ub_store_state_get(b, 48, &gh, gd) == -1);                /* count says one entry */
- b[12] = 5; CHECK(ub_store_state_get(b, 40, &gh, gd) == -1);     /* media state out of range */
- b[12] = 4; b[32] = 0; CHECK(ub_store_state_get(b, 40, &gh, gd) == -1);   /* domain id 0 */
- b[32] = 1; memset(b, 0, 8); CHECK(ub_store_state_get(b, 40, &gh, gd) == -1); /* boot id none */
+ ub_store_state_dom_put(b + 64, &d);
+ CHECK(!memcmp(b, want, 72));
+ CHECK(ub_store_state_get(b, 72, &gh, gd) == 0 && gh.job_id == 77u && gd[0].view_rev == 12u);
+ CHECK(ub_store_state_get(b, 80, &gh, gd) == -1);                /* count says one entry */
+ CHECK(gh.write_hold == UB_HOLD_IO && gh.volume.disk_sectors == 1000);
+ b[28] = 3; CHECK(ub_store_state_get(b, 72, &gh, gd) == -1); b[28] = 0;
+ b[44] = 0; CHECK(ub_store_state_get(b, 72, &gh, gd) == -1); b[44] = 3;
+ b[12] = 3; CHECK(ub_store_state_get(b, 72, &gh, gd) == -1);
+ b[12] = 5; CHECK(ub_store_state_get(b, 72, &gh, gd) == -1);     /* media state out of range */
+ b[12] = 4; b[64] = 0; CHECK(ub_store_state_get(b, 72, &gh, gd) == -1);   /* domain id 0 */
+ b[64] = 1; memset(b, 0, 8); CHECK(ub_store_state_get(b, 72, &gh, gd) == -1); /* boot id none */
 }
 
 /* write_gate.h: sets unique in each list, every one a set storage_sets.h
@@ -136,14 +147,151 @@ static void get_answer(void) {
  CHECK(ub_store_get_hdr_get(qwant, 11, &q) == -1);
 }
 
+/* The leaf name rule over a corpus of bytes (no charset assumed: invalid UTF-8 is a leaf, 0x1a is not) */
+static void leaf_corpus(void) {
+ char s[300];
+ for (unsigned c = 0; c < 256; c++) {
+  int want = c >= 0x20 && c != 0x7f && c != '/' && c != '\\';
+  s[0] = (char)c;
+  CHECK(ub_ufs_leaf_ok(s, 1) == (want && c != '.'));                    /* alone ("." refused) */
+  s[0] = 'a'; s[1] = (char)c; s[2] = 'b';
+  CHECK(ub_ufs_leaf_ok(s, 3) == want);                                   /* inside a name */
+ }
+ CHECK(ub_ufs_leaf_ok("..", 2) == 0 && ub_ufs_leaf_ok("...", 3) == 1 && ub_ufs_leaf_ok("._x.ttf", 7) == 1);
+ CHECK(ub_ufs_leaf_ok("\xff\xfe\xc3.ttf", 7) == 1);                     /* not UTF-8: still a leaf */
+ CHECK(ub_ufs_leaf_ok("Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 g.ttf", 16) == 1);
+ CHECK(ub_ufs_leaf_ok("Za\x1a\x1a.ttf", 8) == 0);                       /* CP932's substitute */
+ memset(s, 'x', sizeof s);
+ CHECK(ub_ufs_leaf_ok(s, 254) == 1 && ub_ufs_leaf_ok(s, 255) == 0 && ub_ufs_leaf_ok(s, 256) == 0 && ub_ufs_leaf_ok(s, 0) == 0);
+}
+/* The stick-path rule per op (ufs_abi.h): user files only directly in a user folder, by the leaf rule;
+ * a list only of a user folder; every other path strict. */
+static void stick_paths(void) {
+ char p[300];
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/Za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87 g\xc4\x99\xc5\x9bl\xc4\x85.ttf"));
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/Open Sans, Bold.otf"));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/Open Sans.otf"));        /* a free leaf elsewhere */
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/ub820/a b.cfg"));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/x y/z.ttf"));       /* a free leaf not below one */
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/a\x1a.ttf"));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/"));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/fonts/.."));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_LOAD, "/mnt/usb/sub/fonts/a b.ttf"));          /* load: strict only */
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/fonts/a.ttf"));            /* never written */
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_MKDIR, "/mnt/usb/sub/fonts"));
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/ub820_menu.cfg") && ub_ufs_stick_path_ok(UB_UFS_OP_LOAD, "/mnt/usb/sub/ub820_menu.cfg"));
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/ub820_menu.cfg") && !ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/menu.cfg"));
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts"));
+ CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub") && !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts/") &&
+       !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/Fonts") && !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts/x") &&
+       !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/ub820") && !ub_ufs_stick_path_ok(UB_UFS_OP_PROBE, "/mnt/usb/sub/fonts"));
+ /* the length bound: the whole path within UB_UFS_PATH_MAX - 4 (a leaf ReadDir may have cut never passes) */
+ memset(p, 0, sizeof p);
+ strcpy(p, "/mnt/usb/sub/fonts/");
+ memset(p + 19, 'x', UB_UFS_PATH_MAX - 4 - 19);
+ CHECK(ub_ufs_user_file(p) && ub_ufs_read_max(p) == UB_UFS_USER_FILE_MAX);
+ p[UB_UFS_PATH_MAX - 4] = 'x';
+ CHECK(!ub_ufs_user_file(p) && !ub_ufs_stick_path_ok(UB_UFS_OP_READ, p));
+ CHECK(ub_ufs_read_max("/mnt/usb/sub/ub820_menu.cfg") == UB_UFS_FILE_MAX && ub_ufs_read_max("/mnt/usb/sub/fonts/a.ttf") == UB_UFS_USER_FILE_MAX);
+ CHECK(ub_ufs_ram_path_ok(UB_UFS_RAM_PREFIX "uf.1.0") && !ub_ufs_ram_path_ok(UB_UFS_RAM_PREFIX "a b") && !ub_ufs_ram_path_ok("/tmp/x"));
+ CHECK(ub_ufs_op_outputs(UB_UFS_OP_READ) && ub_ufs_op_outputs(UB_UFS_OP_LOAD) && ub_ufs_op_outputs(UB_UFS_OP_LIST) &&
+       !ub_ufs_op_outputs(UB_UFS_OP_PROBE) && !ub_ufs_op_outputs(UB_UFS_OP_WRITE) && !ub_ufs_op_outputs(UB_UFS_OP_MKDIR));
+ CHECK(!ub_ufs_op_writes(UB_UFS_OP_LIST));
+}
+/* No user folder is, or is below, an owned destination; the subtitle library's name for the
+ * user's fonts folder is the store's user folder. */
+static void user_dirs(void) {
+ static const char *const dirs[] = {
+#define D(d) d,
+  UB_UFS_USER_DIRS(D)
+#undef D
+ };
+ static const char *const leaves[] = {"", "/a.ttf", "/ub820_x.cfg", "/subtitle_style.cfg", "/ssh_hostkey", "/x/y"};
+ unsigned fonts = 0;
+ for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
+  for (unsigned k = 0; k < sizeof leaves / sizeof leaves[0]; k++) {
+   char p[300];
+   snprintf(p, sizeof p, "/mnt/usb/%s%s", dirs[i], leaves[k]);
+   CHECK(!ub_ufs_owned(p));
+  }
+  fonts += !strcmp(dirs[i], UB_ST_USER_FONT_DIR);
+ }
+ CHECK(fonts == 1);
+}
+/* The listing codec, golden bytes, round trip, every refusal */
+static void listing_codec(void) {
+ static uint8_t b[UB_UFS_LIST_HDR + 2 * UB_UFS_LIST_ENTRY + 1];
+ uint8_t *l = b + 1;                                                   /* decoded from an odd address */
+ struct ub_ufs_list_hdr h = {2u, 0u, 3u, 3u, 1u}, g;
+ struct ub_ufs_list_entry e = {0x100000005ull, UB_UFS_LK_FILE, 4u, "a\xc5\xbc" "b"}, d = {0, UB_UFS_LK_DIR, 2u, "\x1a" "x"}, x;
+ static const uint8_t hgold[16] = {'U','F','S','L', 1,0, 2,0, 3,0,0,0, 0,3, 1,0};
+ const uint32_t n = UB_UFS_LIST_HDR + 2 * UB_UFS_LIST_ENTRY;
+ memset(b, 0, sizeof b);
+ ub_ufs_list_put_header(l, &h);
+ ub_ufs_list_put_entry(l + UB_UFS_LIST_HDR, &e);
+ ub_ufs_list_put_entry(l + UB_UFS_LIST_HDR + UB_UFS_LIST_ENTRY, &d);
+ CHECK(!memcmp(l, hgold, 16));
+ CHECK(l[16] == 5 && l[20] == 1 && l[24] == 1 && l[26] == 4 && l[28] == 'a' && l[29] == 0xc5 && l[32] == 0);
+ CHECK(ub_ufs_list_get(l, n, &g) == 0 && g.count == 2 && g.seen == 3 && g.skipped == 3 && g.unusable == 1 && !g.truncated);
+ ub_ufs_list_entry(l, 0, &x);
+ CHECK(x.size == e.size && x.kind == UB_UFS_LK_FILE && x.name_len == 4 && !memcmp(x.name, e.name, 5));
+ ub_ufs_list_entry(l, 1, &x);
+ CHECK(x.kind == UB_UFS_LK_DIR && x.name_len == 2 && x.name[0] == 0x1a);
+ CHECK(ub_ufs_list_get(l, n - 1, &g) == -1 && ub_ufs_list_get(l, n + 1, &g) == -1);   /* the length */
+#define REFUSED(off, val) do { uint8_t keep = l[off]; l[off] = (uint8_t)(val); CHECK(ub_ufs_list_get(l, n, &g) == -1); l[off] = keep; } while (0)
+ REFUSED(0, 'u');                                                       /* magic */
+ REFUSED(4, 2);                                                         /* version */
+ REFUSED(5, 1);
+ REFUSED(8, 1);                                                         /* count > seen - unusable */
+ REFUSED(12, 2);                                                        /* truncated not 0/1 */
+ REFUSED(13, UB_UFS_LIST_SKIPS + 1);
+ REFUSED(14, 4);                                                        /* unusable > seen */
+ REFUSED(16 + 8, 4);                                                    /* kind 4 */
+ REFUSED(16 + 272 + 8, 4);                                              /* kind 4 on a sizeless entry */
+ REFUSED(16 + 8, 0);
+ REFUSED(16 + 272 + 0, 1);                                              /* a size on a folder */
+ REFUSED(16 + 9, 1);                                                    /* reserved */
+ REFUSED(16 + 268, 1);
+ REFUSED(16 + 271, 1);
+ REFUSED(16 + 10, 3);                                                   /* name_len shorter than the name */
+ REFUSED(16 + 10, 5);                                                   /* longer */
+ REFUSED(16 + 10, 0);
+ REFUSED(16 + 13, 0);                                                   /* a NUL inside */
+ REFUSED(16 + 12 + 100, 'x');                                           /* padding not NUL */
+ REFUSED(16 + 7, 0x80);                                                 /* size > 2^63 */
+ REFUSED(16 + 11, 1);                                                   /* name_len 260 */
+ l[8] = 4; CHECK(ub_ufs_list_get(l, n, &g) == -1); l[8] = 3;            /* seen 4: one usable left out, not said */
+ l[8] = 4; l[12] = 1; CHECK(ub_ufs_list_get(l, n, &g) == 0 && g.truncated); l[8] = 3; l[12] = 0;
+ l[8] = 2; l[14] = 0; l[12] = 1; CHECK(ub_ufs_list_get(l, n, &g) == -1); l[8] = 3; l[14] = 1; l[12] = 0;   /* truncated, nothing seen beyond */
+ l[16 + 7] = 0x80; l[16] = 0; l[16 + 4] = 0; CHECK(ub_ufs_list_get(l, n, &g) == 0);   /* exactly 2^63 */
+ CHECK(ub_ufs_list_get(l, n, &g) == 0);
+ {                                                                      /* an empty listing, and the largest */
+  static uint8_t big[UB_UFS_LIST_BYTES_MAX];
+  struct ub_ufs_list_hdr z = {0u, 0u, 0u, 0u, 0u}, m = {(uint16_t)UB_UFS_LIST_MAX, 1u, 0u, 200u, 0u};
+  struct ub_ufs_list_entry f = {7u, UB_UFS_LK_FILE, 1u, "f"};
+  ub_ufs_list_put_header(big, &z);
+  CHECK(ub_ufs_list_get(big, UB_UFS_LIST_HDR, &g) == 0 && g.count == 0);
+  ub_ufs_list_put_header(big, &m);
+  for (unsigned i = 0; i < UB_UFS_LIST_MAX; i++) ub_ufs_list_put_entry(big + UB_UFS_LIST_HDR + i * UB_UFS_LIST_ENTRY, &f);
+  CHECK(ub_ufs_list_get(big, UB_UFS_LIST_BYTES_MAX, &g) == 0 && g.count == UB_UFS_LIST_MAX && g.truncated && g.seen == 200);
+  CHECK(UB_UFS_LIST_BYTES_MAX == 34832u);
+  big[6] = (uint8_t)(UB_UFS_LIST_MAX + 1); CHECK(ub_ufs_list_get(big, UB_UFS_LIST_BYTES_MAX, &g) == -1);
+ }
+#undef REFUSED
+}
+
 int main(void) {
+ leaf_corpus();
+ stick_paths();
+ user_dirs();
+ listing_codec();
  record_golden();
  media_golden();
  commit_header();
  state_golden();
  get_answer();
  write_gate();
- printf("store_abi_check %s (record 16 B, media 32 B, commit header 32 B, state %u..%u B, result %u B, store %u B;"
+ printf("store_abi_check %s (leaf rule over 0x00-0xff, stick paths per op, user folders not owned, listing codec; record 16 B, media 32 B, commit header 32 B, state %u..%u B, result %u B, store %u B;"
         " write gate: %u raw, %u write)\n",
         fails ? "FAILED" : "passed", (unsigned)UB_STORE_STATE_HDR, (unsigned)UB_STORE_STATE_MAX,
         (unsigned)sizeof(struct ub_store_result), (unsigned)sizeof(struct ub_store),

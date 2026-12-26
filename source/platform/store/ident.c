@@ -2,7 +2,7 @@
  *
  * Built into engage (static glibc) and into the ufs tool, which links the player's libc 2.20
  * without its headers: there the few calls are declared here (UB_UFS_TOOL). Nothing here opens
- * /dev/sdX: raw reads live only in the tool (tools/ufs/ufs3_disk.c). */
+ * /dev/sdX: the store delegates raw reads to the tool (tools/ufs/ufs3_disk.c). */
 #if defined(UB_UFS_TOOL) && !defined(UB_HOST_TEST)
 typedef long ub_ssize;
 extern int open(const char *path, int flags, ...);
@@ -102,6 +102,15 @@ int ub_ident_sysfs(const char *root, struct ub_ufs_media *m) {
   return UB_IDENT_UNREADABLE;
  }
  return UB_IDENT_READABLE;
+}
+int ub_ident_block_size(const char *root, unsigned disk, uint32_t *bytes) {
+ char path[160];
+ uint64_t v;
+ if (disk > 4 || join(path, sizeof path, root, "/sys/block/sd", (char)('a' + disk), "/queue/logical_block_size") ||
+     read_number(path, &v) || v > 0xFFFFFFFFu)
+  return -1;
+ *bytes = (uint32_t)v;
+ return 0;
 }
 /* Same sysfs part: disk, host number (and whether it parsed), size. */
 int ub_ident_sysfs_same(const struct ub_ufs_media *a, const struct ub_ufs_media *b) {

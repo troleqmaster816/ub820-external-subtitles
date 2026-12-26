@@ -58,6 +58,7 @@
  */
 #include "platform/bus/sys.h"
 #include "platform/bus/frame.h"
+#include "platform/bus/ops.h"
 
 #define C_QUEUE UB_BUS_CLIENT_QUEUE
 #define C_WATCH 16u
@@ -356,9 +357,11 @@ static void try_connect(struct c_client *c) {
  if (ub_bus_run_path(a.sun_path, c->cfg.service, ".sock")) { conn_closed(c); return; }
  c->fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
  if (c->fd < 0 || connect(c->fd, (const struct sockaddr *)&a, sizeof a)) { conn_closed(c); return; }
- /* authenticate the server before the first byte */
- if (!(ub_bus_peer_roles(c->fd, &peer) & UB_BUS_ROLE_BIT(c->cfg.server_role))) { conn_closed(c); return; }
- peer.role = c->cfg.server_role;
+ /* authenticate the server before the first byte: one of the roles asked for, by its executable */
+ {uint32_t want = c->cfg.server_roles ? c->cfg.server_roles : UB_BUS_ROLE_BIT(c->cfg.server_role);
+  uint32_t got = ub_bus_peer_roles(c->fd, &peer) & want;
+  if (!got) { conn_closed(c); return; }
+  peer.role = c->cfg.server_roles ? ub_bus_role_first(got) : c->cfg.server_role;}
  h.role = c->cfg.role; h.build_id = ub_bus_build_id(); h.minor_max = UB_BUS_MINOR; h.flags = 0; h.topics = c->cfg.topics | 1u;
 #ifdef UB_HOST_TEST
  if (ub_bus_test.client_build_id) h.build_id = ub_bus_test.client_build_id;
@@ -370,6 +373,14 @@ static void try_connect(struct c_client *c) {
 }
 
 /* ---- HELLO_ACK: the incarnation decision ------------------------------------------------- */
+static int needs_audio(const struct c_client *c) {
+ if (c->cfg.role == UB_BUS_ROLE_BDV ||
+     (c->cfg.server_role == UB_BUS_ROLE_ENGAGE && (c->cfg.topics & UB_ENGAGE_SUB_AUDIO))) return 1;
+ for (unsigned i = 0; i < c->nq; i++) if (ub_bus_min_minor(c->q[i].op)) return 1;
+ for (unsigned i = 0; i < UB_BUS_QUERIES_MAX; i++)
+  if (c->qs[i].state != Q_FREE && ub_bus_min_minor(c->qs[i].op)) return 1;
+ return 0;
+}
 static void hello_ack(struct c_client *c, const struct ub_bus_hdr *h, const uint8_t *body) {
  struct ub_bus_hello_ack ack; struct c_ticket *u; int resumed;
  if (h->kind != UB_BUS_K_HELLO_ACK) { conn_closed(c); return; }
@@ -380,6 +391,7 @@ static void hello_ack(struct c_client *c, const struct ub_bus_hdr *h, const uint
  }
  if (ub_bus_hello_ack_get(body, &ack) || ack.session_minor > UB_BUS_MINOR || h->minor > ack.session_minor) { conn_closed(c); return; }
  if (ack.build_id != ub_bus_build_id()) { link_refused(c, UB_BUS_E_BUILD); return; }
+ if (!ack.session_minor && needs_audio(c)) { link_refused(c, UB_BUS_E_VERSION); return; }
  resumed = c->have_server && c->server.pid == c->connecting.pid && c->server.birth == c->connecting.birth;
  if (!resumed) {
   incarnation_end(c);   /* LOST events queued; the old incarnation's state cleared */
@@ -533,7 +545,7 @@ static int frame_in(struct c_client *c, ssize_t n, struct ub_bus_client_event *e
   else hello_ack(c, &h, body);
   return 0;
  }
- if (rc || h.minor > c->minor) { conn_closed(c); return 0; }
+ if (rc || h.minor > c->minor || h.minor < ub_bus_min_minor(h.op)) { conn_closed(c); return 0; }
  switch (h.kind) {
  case UB_BUS_K_MUTATE_ANSWER: return mutate_answer(c, &h, body, ev);
  case UB_BUS_K_QUERY_ANSWER: return query_answer(c, &h, body, ev);
@@ -645,7 +657,9 @@ int ub_bus_client_open(struct ub_bus_client *p, const struct ub_bus_client_cfg *
  struct c_client *c = C(p);
  memset(c, 0, sizeof *c);
  c->fd = -1;
- if (!cfg || !cfg->service || !cfg->role || cfg->role > UB_BUS_ROLE_CTL || !cfg->server_role || cfg->server_role > UB_BUS_ROLE_CTL) return -1;
+ if (!cfg || !cfg->service || !cfg->role || cfg->role > UB_BUS_ROLE_LAST || !cfg->server_role || cfg->server_role > UB_BUS_ROLE_LAST) return -1;
+ if (cfg->server_roles && (!(cfg->server_roles & UB_BUS_ROLE_BIT(cfg->server_role)) ||
+                           (cfg->server_roles & ~((UB_BUS_ROLE_BIT(UB_BUS_ROLE_LAST) << 1) - UB_BUS_ROLE_BIT(UB_BUS_ROLE_ENGAGE))))) return -1;
  c->cfg = *cfg;
  c->owner = UB_BUS_OWNER_SELF();
  c->next_seq = 1; c->link = L_DOWN; c->next_connect = now_ms(c);
@@ -749,6 +763,7 @@ int ub_bus_mutate(struct ub_bus_client *p, uint16_t op, const void *body, uint16
  UB_BUS_OWNER_CHECK(c->owner, "bus client used from a second thread");
  if (c->link == L_REFUSED) return UB_BUS_E_ROLE;
  if (len > UB_BUS_MUTATE_BODY_MAX || !op) return UB_BUS_E_LENGTH;
+ if (c->link == L_READY && c->minor < ub_bus_min_minor(op)) return UB_BUS_E_VERSION;
  t = c->nq ? &c->q[c->nq - 1u] : 0;
  if (key && t && t->state == T_QUEUED && t->op == op && t->key == key) {
   if (c->ring_count >= C_RING_API) return UB_BUS_E_CAPACITY;   /* its COALESCED event needs room */
@@ -775,6 +790,7 @@ int ub_bus_query(struct ub_bus_client *p, uint16_t op, const void *body, uint16_
  UB_BUS_OWNER_CHECK(c->owner, "bus client used from a second thread");
  if (c->link == L_REFUSED) return UB_BUS_E_ROLE;
  if (len > UB_BUS_QUERY_BODY_MAX || !op) return UB_BUS_E_LENGTH;
+ if (c->link == L_READY && c->minor < ub_bus_min_minor(op)) return UB_BUS_E_VERSION;
  if ((k = query_slot(c)) < 0) return UB_BUS_E_CAPACITY;
  int paged = len >= 8u && body;
  if (paged)   /* one walk per paged op at a time, over all its pages: the restart budget is its own */

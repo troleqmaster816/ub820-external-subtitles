@@ -3,9 +3,9 @@
  *   (glibc/musl/openssl), which is what the patched dropbear verifies;
  *   vectors generated with `openssl passwd -6 -salt <salt> <pw>`;
  * - the session guard ends a runaway chain of processes below a stand-in
- *   for the dropbear master (one that keeps starting itself, like the shell
- *   chain that took the player down), leaves none behind, and keeps the
- *   master; a normal session is left alone;
+ *   for the dropbear master. Each child starts another shell. The guard
+ *   must leave no descendant running and keep the master alive without
+ *   interfering with a normal session;
  * - programs are started with no blocked or ignored signals and no inherited
  *   file descriptors (clean_exec), whatever the helper itself inherited;
  * - a PID counts as dropbear only while it runs our dropbear binary, an ended
@@ -145,11 +145,11 @@ static void test_clean_exec(void){
   sigemptyset(&usr1);sigaddset(&usr1,SIGUSR1);sigaddset(&usr1,SIGCHLD);sigprocmask(SIG_BLOCK,&usr1,0);
   signal(SIGINT,SIG_IGN);signal(SIGCHLD,SIG_IGN);
   umask(000);
-  /* Stress cleanup beyond the old 256-descriptor collection limit. */
+  /* Stress cleanup with more than 256 descriptors. */
   for(int i=0;i<600;i++)if(open("/dev/null",O_RDONLY)<0)_exit(100);
   dup2(open("/dev/null",O_RDONLY),9);
   char *argv[]={"/bin/sh","-c","grep -E 'SigBlk|SigIgn' /proc/self/status > " UB_LOG_FILE ".clean; ls /proc/$$/fd >> " UB_LOG_FILE ".clean; umask >> " UB_LOG_FILE ".clean",0};
-  clean_exec(argv,0);
+  ub_ssh_clean_exec(argv,0);
  }
  waitpid(c,&status,0);CHECK(WIFEXITED(status));
  {int fd=open(out,O_RDONLY);ssize_t n=fd>=0?read(fd,text,sizeof text-1):0;if(fd>=0)close(fd);text[n>0?n:0]=0;}
@@ -171,7 +171,7 @@ static void test_dropbear_pid(void){
   if(o>=0)close(o);}
  CHECK(!is_our_dropbear(getpid()));
  c=fork();
- if(!c){char *argv[]={DROPBEAR_BIN,"30",0};clean_exec(argv,1);}
+ if(!c){char *argv[]={DROPBEAR_BIN,"30",0};ub_ssh_clean_exec(argv,1);}
  CHECK(exec_done(c));
  dropbear_pid=getpid();CHECK(dropbear_poll()==DB_LOST);CHECK(!dropbear_pid);   /* alive, but not our child */
  dropbear_pid=c;CHECK(is_our_dropbear(c));CHECK(dropbear_poll()==DB_PENDING);
@@ -179,7 +179,7 @@ static void test_dropbear_pid(void){
  CHECK(dropbear_poll()==DB_ENDED);CHECK(!dropbear_pid);CHECK(reaped(c));   /* reaped */
  CHECK(strstr(log_now(),"ended by signal 9"));
  c=fork();
- if(!c){char *argv[]={DROPBEAR_BIN,"30",0};clean_exec(argv,1);}
+ if(!c){char *argv[]={DROPBEAR_BIN,"30",0};ub_ssh_clean_exec(argv,1);}
  CHECK(exec_done(c));dropbear_pid=c;state=S_RUNNING;
  /* the sessions' sweep runs in a child, not in this pass: the pass returns with the
   * sweep under way (STOPPING, phase -1), the server is ended after it */
@@ -217,7 +217,7 @@ static void fake_dropbear_binary(void){
 }
 static pid_t fake_dropbear(void){
  pid_t c=fork();
- if(!c){char *argv[]={DROPBEAR_BIN,"30",0};clean_exec(argv,1);}
+ if(!c){char *argv[]={DROPBEAR_BIN,"30",0};ub_ssh_clean_exec(argv,1);}
  CHECK(exec_done(c));return c;
 }
 /* The guard is forked without exec: it must not keep the helper's

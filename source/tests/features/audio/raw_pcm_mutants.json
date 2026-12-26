@@ -1,0 +1,26 @@
+{
+ "title": "one index for raw files in the original and in PCM",
+ "mutants": [
+  {"name": "idx_grammar_lpcm", "what": "the scan reads the plan's LPCM description instead of the file's grammar", "job": "flac_test", "cases": ["raw_junk_head_pcm"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": "frame_size(&x->cbr,header,have,file-c->at)", "new": "frame_size(&r->cbr,header,have,file-c->at)"}]},
+  {"name": "hint_not_major", "what": "a TrueHD jump lands on a unit no decoder starts at", "job": "flac_test", "cases": ["raw_pcm_seek"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (thd && !hint_major(r,&at,&frame)) return;\n", "new": ""}]},
+  {"name": "hint_past_index", "what": "a jump behind damage decodes the whole stretch from the last anchor", "job": "flac_test", "cases": ["raw_damage_then_jump"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (f>=x->known && !x->input && x->scan.at!=walk_end(r)) return;\n", "new": ""}]},
+  {"name": "plain_seek_after_hint", "what": "FFmpeg's own seek after a hinted one keeps wrong times", "job": "flac_test", "cases": ["raw_pcm_seek"],
+   "edits": [{"file": "features/audio/decoder/decoder.c", "old": "  if (d->hinted) {\n", "new": "  if (0) {\n"}]},
+  {"name": "take_other_file", "what": "another file of the same length takes over the index", "job": "flac_test", "cases": ["raw_other_file"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": "memcmp(x->sha,io->sha,32) || !ub_ident", "new": "!ub_ident"},
+             {"file": "hosts/bdv/audio_io.c", "old": " ||\n      o->hold_len!=r->hold_len || memcmp(o->hold_path,r->hold_path,r->hold_len)) continue;", "new": ") continue;"}]},
+  {"name": "take_no_end", "what": "a finished index publishes no end, so the next scan reads past the file", "job": "flac_test", "cases": ["raw_switch_both_ways"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "else if (!r->lane && r->index->scan.at==walk_end(r)) {", "new": "else if (0) {"}]},
+  {"name": "index_take_rebased_ptrs", "what": "the copy's FIFO and timing stay in the first plan's block", "job": "flac_test", "cases": ["raw_switch_both_ways"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  y->pages=NULL; y->label=y->hz=0; y->stop=0;", "new": "  y->pages=NULL; y->stop=0;"}]},
+  {"name": "take_keeps_label", "what": "a native plan keeps the child's label and never publishes its scan", "job": "flac_test", "cases": ["raw_switch_both_ways"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": "y->label=y->hz=0; y->stop=0;", "new": "y->stop=0;"}]},
+  {"name": "raw_pcm_manual_unqualified", "what": "PCM is refused for a file only the original route cannot play", "job": "flac_test", "cases": ["raw_manual_pcm"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  if (!index) ub_log_line(\"bdv\",\"PCM without an index ticket=%u\",io->run_ticket);\n", "new": "  if (!index) return UB_AUD_ADM_FORMAT;\n"}]},
+  {"name": "lead_lost", "what": "the child opens a cut recording at byte 0 while the index counts from its first frame", "job": "flac_test", "cases": ["raw_junk_head_pcm", "pcm_lead"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " : s;   /* only a child reads it */", "new": " : 0;   /* only a child reads it */"}]},
+  {"name": "ac3_not_elementary", "what": "a raw AC-3 file played as PCM gets no index", "job": "flac_test", "cases": ["raw_junk_head_pcm"],
+   "edits": [{"file": "platform/bus/audio.h", "old": "k && (k->coding || k->plain==2)", "new": "k && k->coding"}]},
+  {"name": "list_not_renewed", "what": "the page keeps the list of the first answer for a revision", "job": "flac_test", "cases": ["list_renewed"],
+   "edits": [{"file": "hosts/bdv/audio_io.c", "old": "io->done_plan->decoded && io->tracks.n)", "new": "io->done_plan->decoded && io->tracks.n && !a->host.waiting.tracks.n)"}]}
+ ]
+}

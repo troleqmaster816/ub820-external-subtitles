@@ -6,8 +6,8 @@
  * break of words longer than a line, max_lines per cue) -> block placed by anchor and
  * margins in the picture, lines aligned inside it; or, with the native geometry, in the
  * player's window on the Classic slots. A character the style's font lacks comes from the
- * next font of the list that has it; when none has it the layout fails (EBACKEND) and the
- * caller shows Classic. Composition, once per layout (kept for later renders): box ->
+ * next font that has it. If no font covers it or a supported equivalent, use the
+ * first font's .notdef glyph. Compose once per layout for reuse on each render: box ->
  * shadow -> outline -> fill, each "over" the one before, one pass per row over coverage
  * planes; the outline is the max of the glyphs' cached outline masks (exact: dilation
  * commutes with max), the shadow the blurred, offset alpha of the text.
@@ -68,7 +68,7 @@ int st_styled_is_blank(uint32_t cp) {
  * (controls, zero-width and format characters). A blank the fonts lack (a tab, an
  * ideographic space) is drawn as a space, another character as its well-known equivalent
  * when a font has that (st_compat_sub); one no font has, and no equivalent, as the first
- * font's box (its.notdef) inside the look: the cue keeps its style. */
+ * font's box (its .notdef) inside the look: the cue keeps its style. */
 int st_styled_pick(const struct st_font *const *fonts, uint32_t nfonts, uint32_t *cp) {
  uint32_t c = *cp, k;
  if ((c < 0x20 && c != '\t') || (c >= 0x7F && c < 0xA0) || c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) ||

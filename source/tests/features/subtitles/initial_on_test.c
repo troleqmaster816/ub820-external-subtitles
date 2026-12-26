@@ -8,12 +8,13 @@
  *   H3     the module switched off or not started: R_UNAVAILABLE;
  *   H5     the disc identity: a request before the scan makes the record; a mounted disc not identified yet is
  *          BUSY(100) and kicks the pass; the handler reads no disc; the id through the codec;
- *   PB1    the preference baseline at the first poll that reads loaded = 1 (an edit before it is the baseline:
- *          the named residual; one after it is learnt).
  * The incarnations here are distinct (pid, birth) pairs and engage's restart is its records from nothing (the
  * module's state is per engage process), so the "two processes" of H2c are the two records' lives. */
 #include "tests/features/subtitles/module_fixture.h"
 #include "platform/bus/bus.h"
+#define UB_CASE_TEST "initial_on_test"
+static int failures;   /* the checks are asserts: a failed one stops the test (failfast) */
+#include "tests/ub_test_case.h"
 
 /* the bus's request object as engage's loop hands it to the module (the server is not linked) */
 struct ub_bus_call { struct ub_bus_op op; struct ub_bus_peer peer; const uint8_t *body; uint16_t len; int kind; int32_t result; uint32_t retry; uint8_t answer[UB_BDPLAY_HINT_BYTES]; uint16_t answer_len; };
@@ -113,7 +114,7 @@ static void h2c(unsigned *cases){
  engage_restart();t=inc(42,301);ev=load_events;
  refresh(42,301,1);assert(rec(42,301)->state==ION_DONE);
  for(int i=0;i<3;i++){engine_step(&part,&t);}assert(load_events==ev);(*cases)++;
- /* the named residual: the new engage's first step before bdplay's refresh posts once, never twice */
+ /* the new engage's first step before bdplay's refresh posts once, never twice */
  engage_restart();t=inc(42,302);ev=load_events;child_running=1;
  engine_step(&part,&t);refresh(42,302,1);assert(rec(42,302)->state==ION_POSTED);   /* a refresh is not an Open's claim */
  child_running=0;for(int i=0;i<3;i++){engine_step(&part,&t);}fake_now_ms+=UB_ION_EVIDENCE_MS;engine_step(&part,&t);
@@ -137,7 +138,7 @@ static void h2d(unsigned *cases){
  /* an Open invalidated by E1 still claimed: its claim is evidence, one trigger */
  engage_restart();t=inc(42,401);ev=load_events;child_running=1;engine_step(&part,&t);claim(42,401,1);child_running=0;
  for(int i=0;i<5;i++){engine_step(&part,&t);}assert(load_events==ev+1);(*cases)++;
- /* already loaded (F4 refuses, an engine runs): nothing posted */
+ /* already loaded (an engine runs): nothing posted */
  engage_restart();t=inc(42,402);ev=load_events;loaded_value=1;
  for(int i=0;i<3;i++){engine_step(&part,&t);}assert(load_events==ev&&rec(42,402)->state==ION_DONE);loaded_value=0;(*cases)++;
 }
@@ -194,7 +195,7 @@ static void h5(unsigned *cases){
  /* the 1 s step and the next pass do not read the same disc again */
  disc_step(&part,0);bus_pass(&ub_module_external_subtitles);assert(disc_ids==ids+1);
  /* the scan's instance takes the same identity without reading the disc */
- t=inc(42,801);engine_instance(&t);assert(!strcmp(disc_cur,A)&&disc_ids==ids+1);(*cases)++;
+ t=inc(42,801);engine_instance(&t,DISC_BD);assert(!strcmp(disc_cur,A)&&disc_ids==ids+1);(*cases)++;
  /* another disc at the same mount point after a tray cycle: recomputed */
  disc_insert("fedcba9876543210fedcba9876543210");assert(ask(UB_BUS_ROLE_BDPLAY,42,802,1,1,&c,0)==A_BUSY);
  disc_step(&part,0);assert(ask(UB_BUS_ROLE_BDPLAY,42,802,1,1,&c,&h)==A_ANSWER&&!strcmp(h.disc_id,"fedcba9876543210fedcba9876543210"));
@@ -206,41 +207,86 @@ static void h5(unsigned *cases){
  assert(ask(UB_BUS_ROLE_BDPLAY,42,804,1,1,&c,&h)==A_ANSWER&&!(h.known&UB_HINT_K_DISC)&&disc_ids==ids);
  disc_memory=1;disc_insert(0);(*cases)++;
 }
-/* the controller's start write (position -2) and the load, landing at engage's read of the loaded byte */
-static void start_write_and_load(void){dat_bytes[0]=(unsigned char)-2;loaded_value=1;on_loaded_read=0;}
-/* PB1: the preference baseline at the first poll that reads loaded = 1 for the incarnation */
-static void pb1(unsigned *cases){
- struct ub_target t=inc(42,900);struct ub_part part={0};unsigned stages;
- engage_restart();disc_insert(0);loaded_value=0;
- memset(dat_bytes,0,8);dat_bytes[0]=(unsigned char)-8;dat_bytes[5]=1;
- claim(42,900,1);   /* no post here: the Open ran */
- engine_step(&part,&t);assert(!prefs.armed);                         /* loaded 0: no baseline yet */
- dat_bytes[0]=(unsigned char)-3;                                     /* a native menu edit before loaded = 1 ... */
- engine_step(&part,&t);assert(!prefs.armed);
- loaded_value=1;stages=fx.stages;
- engine_step(&part,&t);assert(prefs.armed&&(signed char)prefs.base[0]==-3);   /* ... is the baseline (named residual) */
- for(int i=0;i<4;i++){engine_step(&part,&t);}assert(fx.stages==stages);
- dat_bytes[0]=(unsigned char)-5;                                     /* an edit after it is learnt */
- for(int i=0;i<4;i++){engine_step(&part,&t);}
- assert(fx.stages==stages+1&&fx.stage[stages].value==-5&&!on_writes);
- loaded_value=0;(*cases)++;
- /* the start write and the load between engage's reads: the baseline is the written bytes, never a choice */
- engage_restart();t=inc(42,901);loaded_value=0;memset(dat_bytes,0,8);dat_bytes[0]=(unsigned char)-8;dat_bytes[5]=1;
- claim(42,901,1);engine_step(&part,&t);assert(!prefs.armed);stages=fx.stages;
- on_loaded_read=start_write_and_load;
- for(int i=0;i<6;i++){engine_step(&part,&t);}
- assert(prefs.armed&&(signed char)prefs.base[0]==-2&&fx.stages==stages);
- loaded_value=0;(*cases)++;
+/* H6: a DVD's playback (apl_meda_dvdv, role DVDV) gets the DVD's identity and memory, never Initial On's record; a
+ * Blu-ray's player never gets a DVD's identity, nor the DVD's player a Blu-ray's: the kind is the requester's role */
+static void h6(unsigned *cases){
+ static const char D[]="d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0",A[]="0123456789abcdef0123456789abcdef";
+ struct ub_bus_call c;struct ub_bdplay_hint h;int ids;
+ engage_restart();disc_memory=1;disc_insert(0);memset(&memory,0,sizeof memory);memory.known=1;mem_view_gen=1;
+ assert(sub_memory_put(&memory,D,"/mnt/usb/dvd.srt",700)==1);
+ assert(sub_memory_put(&memory,A,"/mnt/usb/bd.srt",-1500)==1);
+ dvd_insert(D);ids=dvd_ids;
+ assert(ask(UB_BUS_ROLE_DVDV,43,900,1,1,&c,0)==A_BUSY&&dvd_ids==ids);   /* never computed in the handler */
+ bus_pass(&ub_module_external_subtitles);assert(dvd_ids==ids+1);
+ assert(ask(UB_BUS_ROLE_DVDV,43,900,1,1,&c,&h)==A_ANSWER&&(h.known&UB_HINT_K_DISC)&&!strcmp(h.disc_id,D));
+ assert((h.disc_flags&UB_HINT_D_AUTOLOAD)&&!strcmp(h.autoload,"/mnt/usb/dvd.srt")&&h.sync_ms==700);
+ assert(!rec(43,900));                                                   /* no Initial On for apl_meda_dvdv */
+ {struct ub_target t=inc(43,903);engine_instance(&t,DISC_DVD);assert(!strcmp(disc_cur,D));   /* the part's stated kind */
+  t=inc(42,904);engine_instance(&t,DISC_BD);assert(!disc_cur[0]);}
+ {struct ub_part dp={0};struct ub_target t=inc(44,905);   /* apl_meda_dvdv's own part: a new process plays the DVD */
+  dvd_engine_step(&dp,&t);assert(!strcmp(disc_cur,D)&&engine_pid==44&&!rec(44,905));
+  dvd_engine_step(&dp,&t);assert(!strcmp(disc_cur,D)&&!rec(44,905));}
+ assert(ask(UB_BUS_ROLE_BDPLAY,42,901,1,0,&c,&h)==A_ANSWER&&!(h.known&UB_HINT_K_DISC)&&!h.disc_id[0]);(*cases)++;
+ /* a Blu-ray in the tray: its player gets its identity, the DVD's player none */
+ disc_insert(A);bus_pass(&ub_module_external_subtitles);
+ assert(ask(UB_BUS_ROLE_DVDV,43,902,1,1,&c,&h)==A_ANSWER&&!(h.known&UB_HINT_K_DISC)&&!h.disc_id[0]&&!(h.disc_flags&UB_HINT_D_AUTOLOAD));
+ assert(ask(UB_BUS_ROLE_BDPLAY,42,902,1,0,&c,&h)==A_ANSWER&&!strcmp(h.disc_id,A)&&!strcmp(h.autoload,"/mnt/usb/bd.srt"));
+ disc_insert(0);(*cases)++;
+}
+static void send_pref(unsigned role,unsigned pid,uint64_t birth,unsigned mask,int x,int y,uint32_t rx,uint32_t ry){
+ struct ub_sub_pref p={mask,{x,y},{rx,ry}};
+ uint8_t b[UB_PREF_BYTES];ub_pref_put(b,&p);
+ struct ub_bus_call c={.op={.op=UB_SYS_SUB_PREF_REPORT},.peer={role,pid,birth},.body=b,.len=sizeof b};
+ bus_request(&ub_module_external_subtitles,&c);assert(!c.kind);
+}
+static void preference_order(unsigned *cases){
+ struct ub_module *m=&ub_module_external_subtitles;
+ struct ub_plan_builder plan={0};
+ unsigned b=UB_BUS_ROLE_BDV,stages=fx.stages,kicks=fx.kicks;
+ uint64_t birth=0x100000026ull;
+ assert(!disc_seed());
+ assert(!strcmp(options[DISC_POSITION].key,"disc_position")&&!strcmp(options[DISC_LUMINANCE].key,"disc_luminance"));
+ assert(options[DISC_POSITION].min==-32&&options[DISC_POSITION].max==32);
+ assert(options[DISC_LUMINANCE].min==-12&&!options[DISC_LUMINANCE].max);
+ const struct ub_bus_op *op=0;
+ for(unsigned i=0;i<sizeof bus_ops/sizeof *bus_ops;i++)if(bus_ops[i].op==UB_SYS_SUB_PREF_REPORT)op=bus_ops+i;
+ assert(op&&op->kind==UB_BUS_K_REPORT&&op->body_min==12&&op->body_max==12&&op->roles==(UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDV)|UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY)));
+ m->enabled=0;send_pref(b,1,birth,1,5,0,1,0);m->enabled=1;
+ module_started=0;send_pref(b,1,birth,1,6,0,2,0);module_started=1;
+ send_pref(b,1,birth,2,0,1,0,1);send_pref(UB_BUS_ROLE_DVDV,1,birth,4,0,0,1,0);
+ assert(!disc_pref.bdv.pid&&!disc_pref.pending&&!disc_pref.bdplay.pid);
+ send_pref(b,1,birth-1,1,-7,0,10,0);
+ send_pref(b,1,birth,1,0,0,1,0);
+ send_pref(b,2,birth,1,-1,0,4,0);send_pref(b,1,birth-1,1,-2,0,11,0);
+ assert(disc_seed()==1&&fx.kicks==kicks+2&&fx.kicked==m);
+ send_pref(b,1,birth,1,4,0,3,0);
+ send_pref(b,1,birth,3,3,-8,2,1);
+ assert(disc_seed()==0xf80403&&disc_pref.bdv.rev[0]==3&&disc_pref.bdv.rev[1]==1);
+ for(unsigned r=4;r<=22;r++)send_pref(b,1,birth,1,-(int)r,0,r,0);
+ assert(fx.stages==stages&&disc_pref.config[0]==-128&&disc_pref.config[1]==-128);
+ precision=0;assert(disc_plan(0,&plan,0)&&plan.pending_count==1&&!strcmp(plan.pending[0].symbol,"ub_disc")&&plan.pending[0].value==0xf8ea03);
+ precision=1;plan_refreshes=0;bus_pass(m);bus_pass(m);assert(plan_refreshes==1);
+ send_pref(b,1,birth+1,2,0,0,0,1);
+ evt_step(0,0);evt_step(0,0);
+ assert(fx.stages==stages+2&&!disc_pref.pending&&disc_seed()==0xea03);
+ assert(disc_pref.config[0]==-22&&!disc_pref.config[1]&&disc_style.position!= -22);
+ send_pref(UB_BUS_ROLE_BDPLAY,9,10,4,2,0,2,0);
+ send_pref(UB_BUS_ROLE_BDPLAY,9,10,4,1,0,1,0);
+ assert(disc_style.size==2&&fx.stages==stages+3&&disc_seed()==0xea03);
+ (*cases)++;
 }
 int main(void){
  unsigned cases=0;
  fx_reset();fx.write_enabled=1;fx.status.media_gen=1;memory_start();enc_start();module_started=1;
  unlink(UB_SUB_MOUNTS);
- h2a(&cases);h2b(&cases);h2c(&cases);h2d(&cases);h2e(&cases);h2f(&cases);h3(&cases);h5(&cases);pb1(&cases);
+ UB_CASE_ARG(0,h2a,&cases);UB_CASE_ARG(0,h2b,&cases);UB_CASE_ARG(0,h2c,&cases);UB_CASE_ARG(0,h2d,&cases);
+ UB_CASE_ARG(0,h2e,&cases);UB_CASE_ARG(0,h2f,&cases);UB_CASE_ARG(0,h3,&cases);UB_CASE_ARG(0,h5,&cases);
+ UB_CASE_ARG(0,h6,&cases);UB_CASE_ARG(0,preference_order,&cases);
  unlink(UB_SUB_MOUNTS);
+ if(ub_case_finish())return 1;
  printf("initial_on_test passed: %u cases; H2a-f (one post per incarnation, DONE on loaded, an Open's newer claim or an Open already run, "
         "retry only on evtSend's failure, 10 s without evidence ends it once, engage and bdplay restarts, CTL never evidence), "
         "H3 (off: R_UNAVAILABLE), H5 (BUSY while the mounted disc is unidentified, the pass reads the disc once, the handler never), "
-        "PB1 (the baseline at the first loaded poll)\n",cases);
+        "H6 (the identity's kind is the requester's role: DVDV the DVD's, no Initial On)\n",cases);
  return 0;
 }

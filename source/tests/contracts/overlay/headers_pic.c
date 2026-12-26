@@ -1,4 +1,4 @@
-/* Every frozen header of the overlay contract in one freestanding PIC object, as a payload
+/* The overlay headers in one freestanding PIC object, as a payload
  * builds it (tests/run_tests.py, job overlay_headers): the routing and the report codec
  * import nothing and need no division helper. Never linked into anything. */
 #include "hosts/mgr/key_route.h"

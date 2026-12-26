@@ -154,7 +154,7 @@ static void enc_destroy(void) {
 }
 /* Built once per shape (row count, and the list length when it scrolls: YELLOW between the
  * readings and Advanced); every other change sets texts, states, sensitivity and the scroll
- * position in place (decision 30). */
+ * position in place. */
 static void enc_update(void) {
  unsigned int i, rows = es.n < ENC_ROWS ? es.n : ENC_ROWS; char t[160];
  rw_text(es.title, es.mode == ENC_ASK && !es.advanced ? "Which line looks right?" : "Character Code");
@@ -247,13 +247,17 @@ static void enc_key(unsigned int key);
 static void enc_key_cb(void *self, uint32_t gen, uint32_t key, struct ub_ov_action *act) { (void)self; if (es.open && es.gen == gen) enc_key(key); ov_want_act(gen, act); }
 static const struct ub_ov_modal enc_ask_modal = {UB_OV_KIND_ENC_ASK, enc_opened, enc_key_cb, enc_closed, 0};
 static const struct ub_ov_modal enc_row_modal = {UB_OV_KIND_ENC_ROW, enc_opened, enc_key_cb, enc_closed, 0};
-void open_encoding(int mode) {
+const struct ub_ov_modal *encoding_modal_for(int mode) {
  struct ub_enc_state st;
- if (es.open || ub_enc_link(UB_ENC_QUERY, 0, 0, 0, &st) || !st.have) return;
- if ((st.rec.flags & UB_ENC_UNICODE) || st.rec.count > UB_ENC_CANDS) return;
- if (mode == ENC_ASK && (!(st.rec.flags & UB_ENC_ASK) || st.rec.count < 2 || st.rec.asked < 2 || st.rec.asked > UB_ENC_ASKED || st.rec.asked > st.rec.count)) return;
+ if (es.open || ub_enc_link(UB_ENC_QUERY, 0, 0, 0, &st) || !st.have) return 0;
+ if ((st.rec.flags & UB_ENC_UNICODE) || st.rec.count > UB_ENC_CANDS) return 0;
+ if (mode == ENC_ASK && (!(st.rec.flags & UB_ENC_ASK) || st.rec.count < 2 || st.rec.asked < 2 || st.rec.asked > UB_ENC_ASKED || st.rec.asked > st.rec.count)) return 0;
  enc_admit = st; enc_admit_mode = mode;
- (void)ub_ov_open(&ovm, mode == ENC_ASK ? &enc_ask_modal : &enc_row_modal, mode == ENC_ASK ? UB_OV_WAIT : UB_OV_REPLACE);
+ return mode == ENC_ASK ? &enc_ask_modal : &enc_row_modal;
+}
+void open_encoding(int mode) {
+ const struct ub_ov_modal *w = encoding_modal_for(mode);
+ if (w) (void)ub_ov_open(&ovm, w, mode == ENC_ASK ? UB_OV_WAIT : UB_OV_REPLACE);
 }
 /* the choice: sent with the file's key; the question's answer is ASKED (remembered even as
  * Auto). The window waits for the outcome; a choice the core did not take leaves it as it was */

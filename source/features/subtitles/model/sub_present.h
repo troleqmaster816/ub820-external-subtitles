@@ -1,11 +1,11 @@
-/* The subtitle presentation contract: types shared by the sources (TEXT, PGS stage 1), the presenter of
- * apl_meda_bdplay (DAVEX on UCDD 0x333) and an experimental presenter in apl_bdv (IOSDC on plane 0x10).
+/* Types shared by the subtitle sources (TEXT and PGS) and the presenter in
+ * apl_meda_bdplay and apl_meda_dvdv (DAVEX on UCDD 0x333).
  * Types only: no platform call, no lock, no state (shared by the presenter
  * and the engines).
  *
  *   ub_source   what changes when, and the pixels of a frame; called only on the presenter's thread
  *   ub_clock    media time and the output, read from snapshots that one writer publishes
- *   ub_present  a backend: DAVEX (bdplay) or IOSDC (apl_bdv)
+ *   ub_present  the presentation backend (Helper uses DAVEX for BD and DVD)
  *
  * Every operations table starts with `size` (bytes the provider filled); tables only grow at the end,
  * and a caller checks UB_OPS_HAS before it uses an operation added later.
@@ -89,7 +89,7 @@ struct ub_clock_snap {
 #define UB_CLK_FRESH   0x04u  /* at publication: arrival age < 120 ms and stamp age < 250 ms */
 #define UB_CLK_PLAYING 0x08u  /* motion: precise samples advancing at about real time */
 #define UB_CLK_PAUSED  0x10u  /* explicit pause: the source's PCE pause, or precise samples standing still twice */
-#define UB_CLK_STALE_MS 120u        /* = UB_SC_STALE_MS (hosts/bdplay/sub_clock.h) */
+#define UB_CLK_STALE_MS 120u        /* = UB_SC_STALE_MS (features/subtitles/host/sub_clock.h) */
 #define UB_CLK_EXTRAPOLATE_MS 250u  /* = UB_SC_EXTRAPOLATE_MS */
 
 static inline uint64_t ub_clk_u64(uint32_t lo, uint32_t hi) { return (uint64_t)hi << 32 | lo; }
@@ -107,8 +107,8 @@ static inline int64_t ub_clk_pts90(const struct ub_clock_snap *s, uint64_t now_m
   pts += (int64_t)((now_ms - stamp > UB_CLK_EXTRAPOLATE_MS ? UB_CLK_EXTRAPOLATE_MS : now_ms - stamp) * 90u);
  return pts;
 }
-/* The one implementation of the estimator's arithmetic: hosts/bdplay/sub_clock.h's ub_sc_pts90/ub_sc_due_ms
- * become wrappers of these (hosts may include features). */
+/* The one implementation of the estimator's arithmetic: features/subtitles/host/sub_clock.h's ub_sc_pts90/ub_sc_due_ms
+ * wrap these functions. */
 static inline uint32_t ub_clk_udiv(uint32_t n, uint32_t d) {   /* d != 0; no __aeabi_uidiv in payloads */
  uint32_t q = 0, r = 0;
  int i;
@@ -131,7 +131,7 @@ struct ub_output_snap {
  uint32_t rate_at_ms;         /* low 32 bits of the monotonic ms of that answer */
  uint32_t hdr_profile;        /* UB_PROFILE_* of the last recognised HdrInfo 0x104 answer */
  uint32_t hdr_valid;          /* 1: a recognised profile, kept through up to 4 failures in a row; 0 after the
-                               * 5th (asked every 30 s) or for an unrecognised value: readers render as SDR */
+                               * 5th (asked every 30 s) or for an unrecognised nonzero value. Zero keeps the last profile */
  uint32_t hdr_at_ms;
  uint32_t reserved;           /* 0 */
 };

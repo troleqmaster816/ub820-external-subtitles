@@ -1,5 +1,5 @@
-/* The TEXT bootstrap pair (an exception to one mechanism per concern): how bdplay with
- * Helper learns which text engine to map at each TEXT session start. Both
+/* The TEXT bootstrap pair tells each subtitle host which library
+ * to map when a TEXT session starts. Both files
  * live in UB_TEXT_DIR (tmpfs, 0700, root):
  *
  *   libubsubtext-<sha16>.so  the engine, published by engage's subtitles
@@ -22,6 +22,14 @@
  * session's outcome goes to the controller (ub_engine_now), and its counters
  * are the summary lines of its log channel.
  *
+ * The same writer puts one more library there for the DVD presenter (not part of the pair: no record names it):
+ *
+ *   libubxbridge.so          the X bridge (present/x_bridge.c, engage's asset x_bridge; 0500), published before
+ *                            apl_meda_dvdv's plan exists; the presenter's one dlopen of it maps the player's X
+ *                            stack (present/davex_x_late.h). It has no code, only DT_NEEDED: any build's copy maps
+ *                            the same stack, so one fixed name serves (a new copy is renamed over it, never
+ *                            written in place, so a process that mapped the old one keeps it).
+ *
  * A fixed-size little-endian record with magic, version and size; a reader
  * checks all three. Fields are only appended. No pointers, no platform
  * calls. Shared by the writer (engage, ARM) and the reader (the
@@ -36,6 +44,7 @@
 #endif
 #define UB_TEXT_HANDOFF UB_TEXT_DIR "/handoff"
 #define UB_TEXT_LIB_PREFIX "libubsubtext-"
+#define UB_X_BRIDGE_FILE "libubxbridge.so"
 #define UB_TEXT_PATH_BYTES 128u
 
 /* modules.cfg [external_subtitles] text_renderer, and the handoff's mode */

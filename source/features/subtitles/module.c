@@ -1,9 +1,9 @@
-/* External subtitles: the SRT engine controller inside apl_meda_bdplay with
+/* External subtitles: the shared TEXT and PGS controller in apl_meda_bdplay and apl_meda_dvdv with
  * the disc-like style, the player's own hidden subtitle rows (native_rows.h)
  * and their English text (english_text.h). The OPTIONS file browser is drawn
  * by the ui module, which shows it while this module is enabled. Each is a separate part, so the circuit breaker switches
  * off only the one that coincides with a crash. engage_core.h holds the
- * play-data record, bdplay memory and evtSend helpers it uses. */
+ * bdplay memory and evtSend helpers it uses. */
 #include "features/subtitles/helper/engage_core.h"
 #include <dirent.h>
 #include "platform/supervisor/ub.h"
@@ -19,7 +19,10 @@
 #include "features/subtitles/helper/disc_id.h"
 #include "platform/delivery/plan_build.h"
 #include "platform/delivery/premain.h"
+#include "platform/delivery/native_wait.h"
+#include "features/subtitles/model/sub_pref.h"
 #include "generated/libraries.h"
+#include "generated/assets.h"
 #include "features/subtitles/engines/text_handoff.h"
 #include "features/subtitles/helper/text_publish.h"
 #include "platform/os/sha256.h"
@@ -31,10 +34,11 @@
 #define UB_STYLE_BRIGHTNESS_GLUE 1
 #include "features/subtitles/helper/style_brightness.h"
 #include "features/subtitles/helper/style_owner.h"
+#include "features/subtitles/helper/user_fonts.h"
 
 static int native_options=1,english_text=1,precision=1,brightness_config=100,disc_memory=1;
-/* One external-subtitle engine: TEXT for.
- * srt, PGS for.sup; the firmware's ESL never draws. text_renderer is read only so an
+/* Helper uses TEXT for .srt and .txt and PGS for .sup.
+ * The firmware's ESL never draws. Helper reads text_renderer only so an
  * older modules.cfg (native, shadow) still loads: every value means own, said once in
  * the log (start). tests/features/subtitles/subtitle_startup_test.c pins it. */
 static int text_renderer=UB_TEXT_OWN;
@@ -42,10 +46,18 @@ static const char *const text_renderer_names[]={"native","shadow","own",0};
 /* play_dat byte 2: 0 Normal, 1 Small, 2 Large (esl_tst_conv_fontsizeESL2Val). */
 static const char *const onoff_names[]={"off","on",0};
 static const char *const size_names[]={"normal","small","large",0};
+/* A new incarnation resets only its own watermarks. CONFIG owns the
+ * committed values. Pending fields already belong in the next launch. */
+struct pref_cursor { uint64_t birth;uint32_t pid,rev[2]; };
+static struct {
+ struct pref_cursor bdv,bdplay;
+ int config[2],next[2];
+ unsigned pending,refresh;
+} disc_pref={.config={-128,-128}};
+enum { DISC_POSITION=12, DISC_LUMINANCE };
 static const struct ub_option options[]={
  {"font_percent",90,150,&disc_style.font_percent,0,0},
- /* The player's own range (0x1c424, ESL_Set_Attr): wider settings
-  * are common on 2.39:1 screens. */
+ /* Classic height is independent of the native BD position. */
  {"position",-32,32,&disc_style.position,0,0},
  {"size",0,2,&disc_style.size,size_names,0},
  {"bottom_align",0,1,&disc_style.bottom_align,0,0},
@@ -53,19 +65,35 @@ static const struct ub_option options[]={
  {"english_text",0,1,&english_text,0,0},
  {"precision",0,1,&precision,0,0},
  {"brightness",0,100,&brightness_config,0,0},
- /* Per-disc file, sync and character code (sub/ub820_subtitles.cfg). */
+ /* Per-disc file, sync and visibility (sub/ub820_subtitles.cfg). */
  {"memory",0,1,&disc_memory,onoff_names,0},
  {"picker_view",0,1,&picker_view,picker_view_names,UB_SYS_O_PICKER_VIEW},
  {"picker_folders",0,1,&picker_folders,picker_folders_names,UB_SYS_O_PICKER_FOLDERS},
  {"text_renderer",0,2,&text_renderer,text_renderer_names,0},
+ [DISC_POSITION]={"disc_position",-32,32,&disc_pref.config[0],0,0},
+ [DISC_LUMINANCE]={"disc_luminance",-12,0,&disc_pref.config[1],0,0},
  {0,0,0,0,0,0}
 };
 static void native_step(struct ub_part *p,struct ub_target *t){if(native_options)native_rows_step(p,t);}
 static void english_prepare(struct ub_part *p,struct ub_target *t){if(!native_options||!english_text){t->failed=1;return;}english_text_prepare(p,t);}
 static void english_step(struct ub_part *p,struct ub_target *t){english_text_step(p,t);}
 /* Pre-main delivery (precision_source_hooks.json): precision=0 leaves the
- * payload out of apl_bdv's launch plan; the next BD start runs stock. */
-static int precision_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){(void)p;(void)b;(void)sha;return precision!=0;}
+ * payload out of apl_bdv's launch plan; the next BD start runs stock. With the
+ * payload goes the MM guard (hosts/bdv/mm_guard_patches.json,
+ * choice "guard") as its own unit. The loader checks and commits each
+ * unit alone, and the payload's MM gate refuses every request while the guard
+ * is not in place. The variant and the choice are resolved before the unit is
+ * added (an invalid one would poison the whole plan); a build of apl_bdv the
+ * guard has no variant for gets neither the unit nor the payload. When the
+ * payload has no variant either (an unsupported build), the payload is left to
+ * the loader's plan builder, which leaves it out and says so. */
+static int precision_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
+ const struct ub_patch_variant *v;unsigned char choice[UB_PLAN_MAX_SITES];
+ if(!precision)return 0;
+ v=ub_patch_variant(&ub_patches_external_subtitles_mm_guard,sha);
+ if(ub_plan_patch_choices(v,"guard",choice))return !ub_payload_variant(p->payload,sha);
+ return ub_plan_add_patch(b,"mm_guard",v,choice)>=0;
+}
 
 /* ---- subtitle memory: the SUBMEM domain ---------------------------
  * sub/ub820_subtitles.cfg: per disc its file, sync and On/Off, and the last folder. memory is the
@@ -77,21 +105,20 @@ static int precision_plan(struct ub_part *p,struct ub_plan_builder *b,const char
  * commits the user's sync save (STORE_COMMIT_SUBMEM) on its engage.sock session. The store admits them and calls the
  * hooks below in its handler: admit_check decodes, admit_apply runs the learning rules of
  * subtitle_memory.h on the event the delta carries and reports the units it staged with their new
- * revisions; covered tells the freeze whether a COMMIT's units still hold its revisions (C3). Learned facts come LATER
+ * revisions; covered tells the freeze whether a COMMIT's units still hold its revisions. Learned facts come LATER
  * (the domain's debounce), a playback end and a user's sync save NOW. */
 static struct sub_memory memory;
 static struct sub_unsaved mem_unsaved,mem_frozen;
 static struct ub_ledger_unit mem_unit;
 static struct ub_ledger mem_ledger;
-static struct prefs_obs prefs;
-static int prefs_pid;static unsigned long long prefs_born,engine_seen_ms;
+static int engine_pid;static unsigned long long engine_born,engine_seen_ms;
 /* This playback process's disc (empty: none or memory=off): the remembered file moves up at its first sight. */
 static char disc_cur[33];
 static void mem_changed(unsigned urgency){ub_ledger_stage(&mem_ledger,0,0);ub_engage_changed(UB_STORE_D_SUBMEM,urgency);}
 /* The freeze moves this run's pending changes into the frozen delta the flush writes; changes made
  * meanwhile collect again in mem_unsaved. SAVED retires only the frozen delta; any other outcome
- * puts it back under the newer changes (6.5 M3/M4: a change saved on stick A never
- * rides along onto stick B). */
+ * puts it back under the newer changes. A change saved on stick A must never
+ * be carried over to stick B. */
 static void mem_freeze_one(void *user,unsigned i){(void)user;(void)i;mem_frozen=mem_unsaved;memset(&mem_unsaved,0,sizeof mem_unsaved);}
 static void mem_settled_delta(int saved){
  static struct sub_unsaved merged;
@@ -202,7 +229,7 @@ static int mem_admit_check(void *user,const uint8_t *delta,uint16_t len,const st
                                                          * file the memory cannot keep: refused before any revision */
  return 0;
 }
-/* The learning rules on the event (today's code): SEL, then SYNC, then DISPLAY, then LAST_DIR. Every unit of
+/* Apply the event in this order: SEL, then SYNC, then DISPLAY, then LAST_DIR. Every unit of
  * the delta is staged and gets a new revision, whether or not RAM had the value (the stick the save reads may not). */
 static unsigned mem_admit_apply(void *user,struct ub_store_cover cover[UB_STORE_COVER_MAX]){
  const struct ub_submem_delta *d=&mem_admit;const char *id=d->disc_id;unsigned n=0,file=0;
@@ -251,49 +278,21 @@ static void memory_tick(void){
  unsigned long long now=ub_now_ms();
  if(engine_seen_ms&&now-engine_seen_ms>2000){engine_seen_ms=0;if(ub_ledger_dirty(&mem_ledger,0))ub_engage_changed(UB_STORE_D_SUBMEM,UB_STORE_NOW);}
 }
-static int playdat_stable(unsigned char out[8]){
- unsigned char a[8],b[8];
- for(int i=0;i<2;i++){
-  int fd=open(PLAY_DAT,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);ssize_t n;unsigned char *dst=i?b:a;
-  if(fd<0)return -1;
-  do{n=read(fd,dst,8);}while(n<0&&errno==EINTR);
-  close(fd);if(n!=8)return -1;
- }
- if(memcmp(a,b,8))return -1;
- memcpy(out,a,8);return 0;
+static uint32_t disc_seed(void){
+ return ub_pref_seed(disc_pref.pending&1?disc_pref.next[0]:disc_pref.config[0],
+                     disc_pref.pending&2?disc_pref.next[1]:disc_pref.config[1]);
 }
-/* Position and size chosen in the player's own menu: CONFIG keys of this module (W1). */
-static void prefs_apply(unsigned mask){
- if(mask&(1u<<PREF_POSITION)){
-  int v=(int)(signed char)prefs.base[PREF_POSITION];
-  if(v>=options[1].min&&v<=options[1].max){ub_config_stage(&options[1],v,UB_STORE_NOW,0);ub_log(ID,UB_ALWAYS,"subtitle position %d chosen in the player's menu; saving",v);}
- }
- if(mask&(1u<<PREF_SIZE)){
-  int v=prefs.base[PREF_SIZE];
-  if(v>=options[2].min&&v<=options[2].max){ub_config_stage(&options[2],v,UB_STORE_NOW,0);ub_log(ID,UB_ALWAYS,"subtitle size %s chosen in the player's menu; saving",size_names[v]);}
- }
+static int disc_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
+ (void)p;(void)sha;
+ return !ub_plan_param(b,"ub_disc",disc_seed());
 }
-/* The player's own settings (play_dat, read only). Called first in engine_step, every tick while it runs. The
- * playback's file, its On/Off and D are the controller's facts (its stages and commits, above). */
-static void subtitle_memory_poll(struct ub_target *t){
- unsigned char bytes[8],loaded=0;
- engine_seen_ms=ub_now_ms();
- if(t->pid!=prefs_pid||t->born!=prefs_born)return; /* engine_prepare has not run for it */
- /* loaded first: bytes read after it are never older than the start write the load followed (PB1) */
- if(mem_read(t->pid,LOADED_ADDR,&loaded,1)||playdat_stable(bytes))return;
- if(!prefs.armed){
-  /* The baseline: play_dat as the first poll that reads loaded = 1 in this incarnation
-   * finds it, the controller's start write or stock's own values; only later changes are choices. A known
-   * limit (PB1): a native menu edit made before that poll is taken as the baseline. */
-  if(loaded==1)prefs_arm(&prefs,bytes);
-  return;
- }
- {unsigned mask=prefs_sample(&prefs,bytes,loaded==1);
-  /* position and size only: the sync offset is the controller's (its commits), the character code is no longer kept */
-  prefs_apply(mask);
- }
+/* One absolute value per field per core tick, even across a child exit. */
+static void disc_stage(void){
+ for(unsigned i=0;i<2;i++)if((disc_pref.pending&(1u<<i))&&
+    ub_config_stage(&options[DISC_POSITION+i],disc_pref.next[i],UB_STORE_NOW,0))
+  disc_pref.pending&=~(1u<<i);
 }
-/* ---- the encoding chosen per file: the ENCODINGS domain (encoding_memory.h; W3) ----
+/* ---- the encoding chosen per file: the ENCODINGS domain (encoding_memory.h) ----
  * sub/ub820_encodings.cfg on the stick. encodings is the stick's file as last viewed with this run's choices on top;
  * enc_unsaved this run's choices no stick has yet (the overlay; a flush lays its frozen copy on a fresh read of the
  * file). The producer is bdplay's controller (STORE_STAGE_ENC, once TEXT read the file that way); the consumer is
@@ -415,25 +414,42 @@ static void text_globals(void){
 /* apl_meda_bdplay's launch plan: the engine payload (added by the core).
  * libubsubtext needs no plan unit: text_globals publishes it with
  * the handoff, whose SHA-256 the payload checks itself before dlopen from its own
- * thread. The ESL style and outline units are gone with ESL (one engine). The clock lane's switch is
- * the start-up hint's precision_on (no marker file). */
+ * thread. The clock lane takes its precision setting from precision_on in
+ * the start-up hint. */
 static int engine_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
  (void)p;(void)b;(void)sha;
  text_globals();
  return 1;
 }
+/* apl_meda_dvdv's launch plan: as bdplay's, and the X bridge its presenter opens (present/x_bridge.c,
+ * davex_x_late.h) written to RAM first, so a process started from this plan finds it. Written once; if it cannot
+ * be, the presenter logs the loader's reason and stays without a window (said here once). */
+static int dvd_engine_plan(struct ub_part *p,struct ub_plan_builder *b,const char *sha){
+ static int bridge_state;char path[UB_TEXT_PATH_BYTES];
+ if(bridge_state<=0){
+  if(ub_text_publish_library(UB_TEXT_DIR,UB_X_BRIDGE_FILE,ub_asset_external_subtitles_x_bridge,ub_asset_external_subtitles_x_bridge_size,
+                             ub_asset_external_subtitles_x_bridge_sha256,path,sizeof path)){
+   if(!bridge_state--)ub_log(ID,UB_ALWAYS,"the DVD presenter's X bridge could not be written to RAM: no subtitle can be shown on a DVD");
+  }else bridge_state=1;
+ }
+ return engine_plan(p,b,sha);
+}
 
 /* ---- the disc's identity ----------------------------------------
- * ub_disc_id() reads the optical disc, so it runs in the module's pass and 1 s step whenever a disc root appears
- * or changes in the mount table, never in a bus handler: the hint's handler compares the mount table (procfs,
- * RAM) with the key the identity was computed for and answers BUSY(100 ms) while it is not. key: the disc lines
- * of the mount table (udf, iso9660 or /mnt/odd) when the identity was computed, 0 none mounted; state 0 not
- * computed, 1 identified, -1 none or failed. A tray cycle takes seconds, so the 1 s step sees the table without
- * the disc between two discs at the same mount point. Only the disc memory needs it (memory=off: none). */
+ * ub_disc_id() and ub_dvd_disc_id() read the optical disc, so they run in the module's pass and 1 s step whenever
+ * a disc root appears or changes in the mount table, never in a bus handler: the hint's handler compares the mount
+ * table (procfs, RAM) with the key the identities were computed for and answers BUSY(100 ms) while it is not. key:
+ * the disc lines of the mount table (udf, iso9660 or /mnt/odd) when the identities were computed, 0 none mounted;
+ * per kind, state 0 not computed, 1 identified, -1 none or failed. Which kind a playback's disc has is the player's
+ * fact: the requester's authenticated role (apl_meda_bdplay: a Blu-ray's identity, apl_meda_dvdv: a DVD's), never
+ * the disc's files. A tray cycle takes seconds, so the 1 s step sees the table without the disc between two discs
+ * at the same mount point. Only the disc memory needs it (memory=off: none). */
 #ifndef UB_SUB_MOUNTS
 #define UB_SUB_MOUNTS "/proc/mounts"
 #endif
-static struct { uint32_t key; int state; char id[33]; } disc_cache;
+enum { DISC_BD, DISC_DVD, DISC_KINDS };
+static struct { uint32_t key; int state[DISC_KINDS]; char id[DISC_KINDS][33]; } disc_cache;
+static unsigned disc_kind_of(uint32_t role){return role==UB_BUS_ROLE_DVDV?DISC_DVD:DISC_BD;}   /* CTL: diagnostic, BD */
 static uint32_t disc_mount_key(void){
  static char text[16384];
  char *line,*save,dev[200],dir[200],type[40];uint32_t h=2166136261u;int any=0;
@@ -446,20 +462,29 @@ static uint32_t disc_mount_key(void){
  }
  return any?(h?h:1u):0u;
 }
-/* the handler's question: the identity it would answer is not the mounted disc's (yet) */
-static int disc_cache_pending(void){return disc_memory&&(!disc_cache.state||disc_mount_key()!=disc_cache.key);}
-/* the module pass and the 1 s step: the identity of the disc mounted now, computed once per appearance */
+/* the handler's question: the identity of this kind it would answer is not the mounted disc's (yet) */
+static int disc_cache_pending(unsigned kind){return disc_memory&&(!disc_cache.state[kind]||disc_mount_key()!=disc_cache.key);}
+/* the module pass and the 1 s step: both identities of the disc mounted now (one of them fails at once on the other
+ * kind's disc), computed once per appearance */
 static void disc_cache_step(void){
+ static const char *const name[DISC_KINDS]={"Blu-ray","DVD"};
  char root[200];uint32_t key;unsigned long long began;
- if(!disc_memory){disc_cache.key=0;disc_cache.state=0;disc_cache.id[0]=0;return;}
+ if(!disc_memory){memset(&disc_cache,0,sizeof disc_cache);return;}
  key=disc_mount_key();
- if(disc_cache.state&&key==disc_cache.key)return;
- disc_cache.key=key;disc_cache.id[0]=0;disc_cache.state=-1;
- if(!key)return;
- began=ub_now_ms();
- if(ub_disc_root(root,sizeof root)&&!ub_disc_id(root,disc_cache.id)&&sub_disc_id_ok(disc_cache.id)){
-  disc_cache.state=1;ub_log(ID,UB_INFO,"disc %.8s (%s, %llu ms)",disc_cache.id,root,ub_now_ms()-began);
- }else{disc_cache.id[0]=0;ub_log(ID,UB_INFO,"no Blu-ray identifier for the mounted disc; disc memory inactive");}
+ if(disc_cache.state[DISC_BD]&&disc_cache.state[DISC_DVD]&&key==disc_cache.key)return;
+ memset(&disc_cache,0,sizeof disc_cache);disc_cache.key=key;
+ for(unsigned k=0;k<DISC_KINDS;k++){
+  char *id=disc_cache.id[k];
+  disc_cache.state[k]=-1;
+  if(!key)continue;
+  began=ub_now_ms();
+  if((k==DISC_BD?ub_disc_root(root,sizeof root)&&!ub_disc_id(root,id):ub_dvd_disc_root(root,sizeof root)&&!ub_dvd_disc_id(root,id))&&
+     sub_disc_id_ok(id)){
+   disc_cache.state[k]=1;ub_log(ID,UB_INFO,"%s disc %.8s (%s, %llu ms)",name[k],id,root,ub_now_ms()-began);
+  }else id[0]=0;
+ }
+ if(key&&disc_cache.state[DISC_BD]!=1&&disc_cache.state[DISC_DVD]!=1)
+  ub_log(ID,UB_INFO,"no Blu-ray or DVD identifier for the mounted disc; disc memory inactive");
 }
 static void disc_step(struct ub_part *p,struct ub_target *t){(void)p;(void)t;disc_cache_step();}
 
@@ -467,22 +492,23 @@ static void disc_step(struct ub_part *p,struct ub_target *t){(void)p;(void)t;dis
  * What bdplay's controller starts a playback with, composed in RAM from this module's state: the disc memory's
  * view (the stick that is in only, memory_current), the disc's identity (disc_cache), the options. The
  * controller writes play_dat's start bytes from it at the natural Open; engage writes no play_dat. */
-static void hint_compose(struct ub_bdplay_hint *h,uint32_t life_gen){
+static void hint_compose(struct ub_bdplay_hint *h,uint32_t life_gen,unsigned kind){
  int entry=-1;
  memset(h,0,sizeof *h);
  memory_current();
  h->life_gen=life_gen;h->start_on=1;
  h->start_position=disc_style.position;h->start_size=disc_style.size;h->precision_on=precision!=0;
- /* the level the engines start with (the CONFIG key GREEN saves): bit3 (no seed file) */
+ /* the level the engines start with (the CONFIG key GREEN saves): bit 3 */
  if(brightness_config>=0&&brightness_config<=100){h->brightness_percent=(uint32_t)brightness_config;h->known|=UB_HINT_K_BRIGHTNESS;}
  if(memory.known)h->known|=UB_HINT_K_SUBMEM;
  if(ub_menu_known_at_start())h->known|=UB_HINT_K_CONFIG;
  if(memory.last_dir[0]&&strlen(memory.last_dir)<=UB_HINT_PATH_LIMIT){h->disc_flags|=UB_HINT_D_START_DIR;snprintf(h->start_dir,sizeof h->start_dir,"%s",memory.last_dir);}
- if(disc_memory&&disc_cache.state==1){
-  memcpy(h->disc_id,disc_cache.id,sizeof h->disc_id);h->known|=UB_HINT_K_DISC;h->disc_flags|=UB_HINT_D_MEMORY;
-  entry=sub_memory_find(&memory,disc_cache.id);
+ if(disc_memory&&disc_cache.state[kind]==1){
+  const char *id=disc_cache.id[kind];
+  memcpy(h->disc_id,id,sizeof h->disc_id);h->known|=UB_HINT_K_DISC;h->disc_flags|=UB_HINT_D_MEMORY;
+  entry=sub_memory_find(&memory,id);
   /* the disc's On/Off: play_dat b5 of this playback's start write; no entry: On */
-  h->start_on=disc_display_on(&memory,disc_cache.id);
+  h->start_on=disc_display_on(&memory,id);
  }
  if(entry>=0&&memory.disc[entry].path[0]&&strlen(memory.disc[entry].path)<=UB_HINT_PATH_LIMIT){
   const struct sub_disc *d=&memory.disc[entry];
@@ -585,7 +611,7 @@ static void evt_step(struct ub_part *p,struct ub_target *t){
  (void)p;(void)t;
  if(!evt_polled)(void)evt_busy();
  evt_polled=0;
- memory_tick();
+ memory_tick();disc_stage();
 }
 /* Initial On of the target's incarnation (above). Nothing here waits: a running child defers to a later tick. */
 static void initial_on_step(struct ub_target *t){
@@ -613,47 +639,58 @@ static void initial_on_step(struct ub_target *t){
 }
 
 /* A new engine instance, first seen by the helper (its hooks have been live since its first instruction): this
- * process's learning state from nothing, the disc it plays (the cached identity). The remembered file of the disc
- * moves up in the memory. */
-static void engine_instance(struct ub_target *t){
+ * process's learning state from nothing, the disc it plays (the cached identity of the kind its part states: a
+ * Blu-ray's for apl_meda_bdplay, a DVD's for apl_meda_dvdv). The remembered file of the disc moves up in the memory. */
+static void engine_instance(struct ub_target *t,unsigned kind){
  int entry;
- prefs_disarm(&prefs);prefs_pid=t->pid;prefs_born=t->born;
+ engine_pid=t->pid;engine_born=t->born;
  disc_cur[0]=0;
  memory_current();
  if(!memory.known)ub_log(ID,UB_INFO,"sub/%s not read yet; this playback starts without it",UB_SUB_MEMORY_NAME);
  if(disc_memory){
   disc_cache_step();
-  if(disc_cache.state==1){
-   memcpy(disc_cur,disc_cache.id,sizeof disc_cur);
+  if(disc_cache.state[kind]==1){
+   memcpy(disc_cur,disc_cache.id[kind],sizeof disc_cur);
    entry=sub_memory_find(&memory,disc_cur);
    ub_log(ID,UB_INFO,"disc %.8s plays%s",disc_cur,entry>=0?": remembered subtitle file":"");
    if(entry>=0&&memory.disc[entry].path[0]&&sub_memory_front(&memory,(unsigned)entry))
     sub_unsaved_note(&mem_unsaved,&memory,disc_cur,SUB_CHG_ORDER); /* saved with the next change */
-  }else ub_log(ID,UB_INFO,"no Blu-ray identifier for this playback; disc memory inactive");
+  }else ub_log(ID,UB_INFO,"no %s identifier for this playback; disc memory inactive",kind==DISC_DVD?"DVD":"Blu-ray");
  }
  text_globals();
 }
 /* Initial On is established once per playback process; subsequent Off/On belongs to the custom menu. */
 static void engine_step(struct ub_part *p,struct ub_target *t){
  (void)p;
- if(t->pid!=prefs_pid||t->born!=prefs_born)engine_instance(t);
- subtitle_memory_poll(t);
+ if(t->pid!=engine_pid||t->born!=engine_born)engine_instance(t,DISC_BD);   /* apl_meda_bdplay's part */
+ engine_seen_ms=ub_now_ms();
  text_globals();   /* a Classic size the look changed: in the handoff for TEXT's next session */
  initial_on_step(t);
+}
+
+/* apl_meda_dvdv's part: a new process is a new engine instance with the DVD's identity. It has no stock subtitle
+ * record or loaded byte to follow (the engine keeps play_dat in its own memory) and no Initial On to establish. */
+static void dvd_engine_step(struct ub_part *p,struct ub_target *t){
+ (void)p;
+ if(t->pid!=engine_pid||t->born!=engine_born)engine_instance(t,DISC_DVD);
+ text_globals();   /* a Classic size the look changed: in the handoff for TEXT's next session */
 }
 
 /* apl_bdv normally exits between discs. The core breaker cannot distinguish
  * that from a crash, so keep this per-disc source unguarded like the engine.
  * Each new process still requires its exact firmware and validated install. */
 /* every second, with or without a playback: the bundled fonts (style_owner.h style_step) */
-static void look_step(struct ub_part *p,struct ub_target *t){style_step(p,t);}
+/* every second: the engine library published before any bdplay runs (the user fonts' checker loads it) */
+static void look_step(struct ub_part *p,struct ub_target *t){text_globals();style_step(p,t);}
 static struct ub_part parts[]={
  {"precise clock","apl_bdv",UB_SHA256_APL_BDV,&ub_payload_external_subtitles_precision_source,0,0,0,{0},0,0,precision_plan},
  {"engine","apl_meda_bdplay",UB_SHA256_APL_MEDA_BDPLAY,&ub_payload_external_subtitles_engine,0,0,engine_step,{0},0,0,engine_plan},
+ {"dvd engine","apl_meda_dvdv",UB_SHA256_APL_MEDA_DVDV,&ub_payload_external_subtitles_dvd_engine,0,0,dvd_engine_step,{0},0,0,dvd_engine_plan},
  {"native rows","apl_dispsrv",UB_SHA256_APL_DISPSRV,0,0,0,native_step,{0},0,0,0},
  {"english text","apl_dispsrv",UB_SHA256_APL_DISPSRV,&ub_payload_external_subtitles_native_text,1,english_prepare,english_step,{0},0,0,0},
  {"load event",0,0,0,0,0,evt_step,{0},0,0,0}, /* after the engine: see evt_poll */
  {"subtitle look",0,0,0,0,0,look_step,{0},0,0,0},
+ {"native disc subtitles","apl_bdv",UB_SHA256_APL_BDV,&ub_payload_external_subtitles_disc,0,0,0,{0},0,0,disc_plan},
  {"disc identity",0,0,0,0,0,disc_step,{0},0,0,0},   /* every second: the mounted disc's identity for the hint */
 };
 /* an older modules.cfg's text_renderer=native or shadow: own, said once */
@@ -667,10 +704,12 @@ static void start(struct ub_module *m){
  ub_sys_flag(UB_SYS_F_EXTSUB,1);
  ub_sys_avail(UB_SYS_O_PICKER_VIEW,1);ub_sys_avail(UB_SYS_O_PICKER_FOLDERS,1);
  memory_start();enc_start();style_start();
+ text_globals();   /* the engine library at start, not only at bdplay's launch: the user fonts' checker needs it */
  module_started=1;
 }
 /* SYS_BDPLAY_HINT: answered here from RAM, never with disc I/O. A request of role BDPLAY is
- * Initial On's evidence; a CTL request is diagnostic. While the mounted disc's identity is not computed yet
+ * Initial On's evidence; one of role DVDV gets the DVD's identity (no Initial On: apl_meda_dvdv has no stock
+ * subtitle Open to post); a CTL request is diagnostic (the Blu-ray's). While the mounted disc's identity is not computed yet
  * the module pass is kicked and the request answered BUSY(100 ms); the client asks again. A module switched off
  * or not started answers R_UNAVAILABLE ("no hint" for the controller). */
 #define UB_HINT_BUSY_MS 100u
@@ -680,17 +719,35 @@ static void hint_request(struct ub_bus_call *c){
  if(rc){(void)ub_bus_answer(c,rc<0&&rc!=-1?rc:UB_SYS_R_VALUE,0,0,0);return;}
  if(!module_started||!style_module()->enabled){(void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);return;}
  if(peer->role==UB_BUS_ROLE_BDPLAY)ion_evidence((int)peer->pid,peer->birth,q.life_gen,(q.flags&UB_BDPLAY_HINT_F_OPEN)!=0);
- if(disc_cache_pending()){ub_engage_kick(style_module());(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;}
- hint_compose(&h,q.life_gen);
+ if(disc_cache_pending(disc_kind_of(peer->role))){ub_engage_kick(style_module());(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;}
+ hint_compose(&h,q.life_gen,disc_kind_of(peer->role));
  ub_bdplay_hint_put(out,&h);
  (void)ub_bus_answer(c,UB_BUS_OK,0,out,sizeof out);
 }
-/* engage.sock: STYLE_SAVE and the STYLE topic (style_owner.h), the start-up hint (above). */
+/* A REPORT has no session. Use the peer authenticated at accept, even if
+ * the child has since exited. Never let a late frame lower either cursor. */
+static void pref_report(struct ub_module *m,struct ub_bus_call *c){
+ const struct ub_bus_peer *peer=ub_bus_call_peer(c);
+ uint16_t n;const uint8_t *body=ub_bus_call_body(c,&n);struct ub_sub_pref p;
+ if(!module_started||!m->enabled||!peer->pid||!peer->birth||ub_pref_get(&p,peer->role,body,n))return;
+ int size=p.mask==UB_PREF_SIZE;
+ struct pref_cursor *cursor=size?&disc_pref.bdplay:&disc_pref.bdv;
+ if(peer->birth>cursor->birth)*cursor=(struct pref_cursor){.birth=peer->birth,.pid=peer->pid};
+ if(peer->birth!=cursor->birth||peer->pid!=cursor->pid)return;
+ uint32_t before=disc_seed();
+ for(unsigned i=0;i<2;i++)if(p.rev[i]>cursor->rev[i]){
+  cursor->rev[i]=p.rev[i];
+  if(size){ub_config_stage(&options[2],p.value[i],UB_STORE_NOW,0);return;}
+  disc_pref.next[i]=p.value[i];disc_pref.pending|=1u<<i;
+ }
+ if(before!=disc_seed()){disc_pref.refresh=1;ub_engage_kick(m);}
+}
 static void bus_request(struct ub_module *m,struct ub_bus_call *c){
- uint16_t op=ub_bus_call_op(c)->op;(void)m;
+ uint16_t op=ub_bus_call_op(c)->op;
  if(op==UB_STYLE_SAVE)style_request(c);
  else if(op==UB_STYLE_GREEN_COMMIT)style_green_request(c);
  else if(op==UB_SYS_BDPLAY_HINT)hint_request(c);
+ else if(op==UB_SYS_SUB_PREF_REPORT)pref_report(m,c);
 }
 static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
  (void)m;
@@ -700,8 +757,11 @@ static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
  ub_bus_json_u32(j,"classic_version",style_classic_version);
  ub_bus_json_bool(j,"memory_unsaved",ub_ledger_dirty(&mem_ledger,0));
  ub_bus_json_bool(j,"encodings_unsaved",ub_ledger_dirty(&enc_ledger,0));
- ub_bus_json_i32(j,"disc_identity",disc_cache.state);
- if(disc_cache.state==1)ub_bus_json_str(j,"disc",disc_cache.id);
+ uf_dump(j);   /* the user fonts' owner: its rows and their evidence (user_fonts.h) */
+ ub_bus_json_i32(j,"disc_identity",disc_cache.state[DISC_BD]);
+ if(disc_cache.state[DISC_BD]==1)ub_bus_json_str(j,"disc",disc_cache.id[DISC_BD]);
+ ub_bus_json_i32(j,"dvd_identity",disc_cache.state[DISC_DVD]);
+ if(disc_cache.state[DISC_DVD]==1)ub_bus_json_str(j,"dvd",disc_cache.id[DISC_DVD]);
  ub_bus_json_array(j,"initial_on");
  for(unsigned i=0;i<UB_ION_RECORDS;i++){
   if(!ion[i].pid)continue;
@@ -712,13 +772,28 @@ static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
  }
  ub_bus_json_end(j);
 }
-static void bus_pass(struct ub_module *m){(void)m;style_classic_follow();style_green_pass();disc_cache_step();}
+static void bus_pass(struct ub_module *m){
+ (void)m;style_classic_follow();style_green_pass();disc_cache_step();
+ if(disc_pref.refresh){disc_pref.refresh=0;(void)ub_native_plans_refresh();}
+}
 static const struct ub_bus_op bus_ops[]={
  {UB_STYLE_SAVE,UB_BUS_K_MUTATE,0,UB_STYLE_SAVE_BYTES,UB_STYLE_SAVE_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),0},
- {UB_SYS_BDPLAY_HINT,UB_BUS_K_QUERY,0,UB_BDPLAY_HINT_REQ_BYTES,UB_BDPLAY_HINT_REQ_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY)|UB_BUS_ROLE_BIT(UB_BUS_ROLE_CTL),0},
- {UB_STYLE_GREEN_COMMIT,UB_BUS_K_MUTATE,UB_STYLE_FAMILY_G,UB_STYLE_GREEN_BYTES,UB_STYLE_GREEN_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY),UB_STYLE_GREEN_DEFER_MS},
+ {UB_SYS_SUB_PREF_REPORT,UB_BUS_K_REPORT,0,UB_PREF_BYTES,UB_PREF_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDV)|UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY),0},
+ {UB_SYS_BDPLAY_HINT,UB_BUS_K_QUERY,0,UB_BDPLAY_HINT_REQ_BYTES,UB_BDPLAY_HINT_REQ_BYTES,UB_BUS_ROLES_SUBTITLE_HOST|UB_BUS_ROLE_BIT(UB_BUS_ROLE_CTL),0},
+ {UB_STYLE_GREEN_COMMIT,UB_BUS_K_MUTATE,UB_STYLE_FAMILY_G,UB_STYLE_GREEN_BYTES,UB_STYLE_GREEN_BYTES,UB_BUS_ROLES_SUBTITLE_HOST,UB_STYLE_GREEN_DEFER_MS},
 };
-static const struct ub_module_bus bus={bus_ops,sizeof bus_ops/sizeof *bus_ops,bus_request,bus_dump,0,0,0,UB_STYLE_TOPIC,style_render,bus_pass};
+/* SYSTEM action FONTS_REFRESH (the room's font list opened): a re-list of the stick's fonts, ended at once (the list
+ * itself arrives on the STYLE topic). */
+static const uint16_t sub_actions[]={UB_SYS_A_FONTS_REFRESH};
+static int sub_action(struct ub_module *m,uint16_t id,uint32_t act_chg,uint32_t *retry_ms){
+ (void)m;(void)retry_ms;
+ if(id!=UB_SYS_A_FONTS_REFRESH)return UB_SYS_R_ACTION;
+ if(!act_chg)return uf.started?0:UB_SYS_R_UNAVAILABLE;
+ uf_refresh();
+ ub_sys_action_end(UB_SYS_A_FONTS_REFRESH,act_chg,UB_SYS_OC_OK,UB_SYS_SAVED_NONE,0,0,0);
+ return 0;
+}
+static const struct ub_module_bus bus={bus_ops,sizeof bus_ops/sizeof *bus_ops,bus_request,bus_dump,sub_actions,1,sub_action,UB_STYLE_TOPIC,style_render,bus_pass};
 struct ub_module ub_module_external_subtitles={
  ID,"External .srt and .sup subtitles: Helper's TEXT and PGS engines, the player's subtitle rows (file browser in the ui module)",
  1,options,start,parts,sizeof parts/sizeof *parts,0,0,&bus,0,0

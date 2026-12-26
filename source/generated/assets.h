@@ -5,4 +5,7 @@
 extern const unsigned char ub_asset_native_events_premain[];
 extern const size_t ub_asset_native_events_premain_size;
 extern const char ub_asset_native_events_premain_sha256[];
+extern const unsigned char ub_asset_external_subtitles_x_bridge[];
+extern const size_t ub_asset_external_subtitles_x_bridge_size;
+extern const char ub_asset_external_subtitles_x_bridge_sha256[];
 #endif

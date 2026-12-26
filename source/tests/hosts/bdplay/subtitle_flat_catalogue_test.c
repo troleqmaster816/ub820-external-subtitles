@@ -13,7 +13,7 @@
 /* The tree: "path/" is a folder, anything else a file. */
 #define TREE_MAX 4200
 static char tree[TREE_MAX][UB_PATH_BYTES];static unsigned tree_n;
-static unsigned open_dirs,max_open,opened,fail_open,fail_root,fonts_opened;
+static unsigned open_dirs,max_open,opened,fail_open,fail_root,fonts_opened,ufonts_opened;
 static char reading[8][UB_PATH_BYTES];static unsigned cursor[8];
 static void add(const char *path){assert(tree_n<TREE_MAX);snprintf(tree[tree_n++],UB_PATH_BYTES,"%s",path);}
 int UFS_OpenDir(const char *path,uint32_t *handle){
@@ -21,6 +21,7 @@ int UFS_OpenDir(const char *path,uint32_t *handle){
  if(fail_open&&strstr(path,"Broken"))return -1;
  if(fail_root&&!strcmp(path,"/mnt/usb"))return -1;
  if(!strcasecmp(path,"/mnt/usb/" UB_ST_BUNDLED_FONT_DIR))fonts_opened++;   /* Helper's fonts folder, any case */
+ if(!strcasecmp(path,"/mnt/usb/" UB_ST_USER_FONT_DIR))ufonts_opened++;      /* the user's fonts folder, any case */
  {/* only folders of the tree exist */
   int found=!strcmp(path,"/mnt/usb");char want[UB_PATH_BYTES+1];snprintf(want,sizeof want,"%s/",path);
   for(unsigned i=0;!found&&i<tree_n;i++)found=!strcmp(tree[i],want);
@@ -65,7 +66,7 @@ static int fake_read(uint32_t handle,void *buf,uint64_t n,uint64_t *got){
 /* the stock signature, under the gate */
 static int fake_open4(const char *path,uint32_t a,uint32_t b,uint32_t *handle){(void)a;(void)b;return fake_open(path,handle);}
 static int fake_close(uint32_t handle){files_open--;return bad_close&&strstr(tree[handle-1000],bad_close)?bad_rc:0;}
-static void clear(void){tree_n=0;max_open=open_dirs=opened=fonts_opened=0;fail_open=fail_root=0;memset(content,0,sizeof content);files_open=file_opens=file_open_in_dir=0;
+static void clear(void){tree_n=0;max_open=open_dirs=opened=fonts_opened=ufonts_opened=0;fail_open=fail_root=0;memset(content,0,sizeof content);files_open=file_opens=file_open_in_dir=0;
  bad_open=bad_read=bad_close=0;bad_rc=-1;init_rc=0;
  ub_bd_ufs_test_file.init=fake_init;ub_bd_ufs_test_file.open=fake_open4;ub_bd_ufs_test_file.read=fake_read;ub_bd_ufs_test_file.close=fake_close;}
 static void add_text(const char *path,const char *text){add(path);content[tree_n-1]=text;}
@@ -92,12 +93,13 @@ static int select_file(const char *path,unsigned seq){
 }
 /* a row of the published listing by its name; a row that is Helper's fonts folder (any case) */
 static int row(const char *name){for(uint32_t i=0;i<bd.state.count;i++)if(!strcmp(bd.state.items[i].name,name))return 1;return 0;}
-static int fonts_row(void){for(uint32_t i=0;i<bd.state.count;i++)if(!strcasecmp(bd.state.items[i].path,"/mnt/usb/" UB_ST_BUNDLED_FONT_DIR))return 1;return 0;}
+static int fonts_row(void){for(uint32_t i=0;i<bd.state.count;i++)if(!strcasecmp(bd.state.items[i].path,"/mnt/usb/" UB_ST_BUNDLED_FONT_DIR)||!strcasecmp(bd.state.items[i].path,"/mnt/usb/" UB_ST_USER_FONT_DIR))return 1;return 0;}
 /* A stick as Helper ships it plus the user's own: sub/ (named subdir) holds Helper's fonts folder (fontsdir) with its
- * fonts, licences and a .srt someone put there, the user's sub.srt, Films/ and helper-fonts-old/; a folder named
- * helper-fonts elsewhere (the root, Films/) is the user's. */
-static void stick_with_fonts(const char *subdir,const char *fontsdir){
- static char p[16][UB_PATH_BYTES];unsigned k=0;
+ * fonts, licences and a .srt someone put there, the user's fonts folder (userdir) with a font and a .srt, the user's
+ * sub.srt, Films/, helper-fonts-old/ and fonts-old/; folders named helper-fonts or fonts elsewhere (the root, Films/)
+ * are the user's. */
+static void stick_with_fonts(const char *subdir,const char *fontsdir,const char *userdir){
+ static char p[24][UB_PATH_BYTES];unsigned k=0;
 #define P(...) (snprintf(p[k],UB_PATH_BYTES,__VA_ARGS__),p[k++])
  clear();
  add(P("/mnt/usb/%s/",subdir));add(P("/mnt/usb/%s/%s/",subdir,fontsdir));add(P("/mnt/usb/%s/%s/NotoSans-Regular.ttf",subdir,fontsdir));
@@ -107,6 +109,9 @@ static void stick_with_fonts(const char *subdir,const char *fontsdir){
  add(P("/mnt/usb/%s/Films/helper-fonts/",subdir));add(P("/mnt/usb/%s/Films/helper-fonts/f.srt",subdir));
  add(P("/mnt/usb/%s/helper-fonts-old/",subdir));add(P("/mnt/usb/%s/helper-fonts-old/o.srt",subdir));
  add("/mnt/usb/helper-fonts/");add("/mnt/usb/helper-fonts/r.srt");add("/mnt/usb/Top.srt");
+ add(P("/mnt/usb/%s/%s/",subdir,userdir));add(P("/mnt/usb/%s/%s/Moja czcionka.ttf",subdir,userdir));add(P("/mnt/usb/%s/%s/u.srt",subdir,userdir));
+ add(P("/mnt/usb/%s/fonts-old/",subdir));add(P("/mnt/usb/%s/fonts-old/w.srt",subdir));
+ add(P("/mnt/usb/%s/Films/fonts/",subdir));add(P("/mnt/usb/%s/Films/fonts/v.srt",subdir));add("/mnt/usb/fonts/");add("/mnt/usb/fonts/q.srt");
 #undef P
 }
 /* the cases below report every failing line, then fail the test */
@@ -156,14 +161,14 @@ int main(void){
  /* More than UB_FLAT_DIRS folders, or UB_FLAT_ENTRIES entries in all: too large to walk. */
  clear();for(unsigned i=0;i<UB_FLAT_DIRS;i++){snprintf(name,sizeof name,"/mnt/usb/d%03u/",i);add(name);}
  assert(scan_flat(&list,0)==FLAT_TOO_MANY&&open_dirs==0);
- /* the request: the fallback names its own reason, never "More than 64 subtitle files" (R15) */
+ /* the request: the fallback names its own reason, never "More than 64 subtitle files" */
  assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",7)==UB_OK&&!strcmp(bd.state.message,"Too many folders to search them all: showing folders"));
  cases++;
  /* The request: LIST_FLAT answers the flat list (epoch 0 accepted), and with
   * more than 64 files the folder listing of its path instead. */
  clear();add("/mnt/usb/Season 1/");add("/mnt/usb/Season 1/ep01.srt");add("/mnt/usb/top.srt");
  assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Season 1",1)==UB_OK&&bd.state.count==2&&!strcmp(bd.state.dir,"/mnt/usb")&&ub_receipt_find(&bd.state,1)!=0);
- TRY(rendered_kind()==UB_LIST_FLAT);   /* C.19: the flat list says so */
+ TRY(rendered_kind()==UB_LIST_FLAT);   /* The flat list says so */
  assert(!strcmp(bd.state.items[0].name,"ep01.srt")&&listed_file("/mnt/usb/Season 1/ep01.srt"));cases++;
  for(int i=0;i<70;i++){snprintf(name,sizeof name,"/mnt/usb/Season 1/x%03d.srt",i);add(name);}
  assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Season 1",2)==UB_LIMIT&&!strcmp(bd.state.dir,"/mnt/usb/Season 1")&&bd.state.count==UB_MAX_ITEMS&&!strcmp(bd.state.items[0].name,".."));
@@ -230,33 +235,35 @@ int main(void){
  TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",22)==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb")&&!strstr(bd.state.message,"folders to search")&&strstr(bd.state.message,"Too many files"));
  clear();for(unsigned i=0;i<UB_MAX_ITEMS+1u;i++){snprintf(name,sizeof name,"/mnt/usb/r%03u.srt",i);add(name);}
  TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",23)==UB_LIMIT&&bd.state.count==UB_MAX_ITEMS);
- TRY(rendered_kind()==UB_LIST_FALLBACK);   /* C.19: the root's own listing, no folder row in it, is still the fallback */
+ TRY(rendered_kind()==UB_LIST_FALLBACK);   /* The root's own listing, no folder row in it, is still the fallback */
  TRY(strstr(bd.state.message,"More than 64 subtitle files")&&strstr(bd.state.message,"first 64 entries"));
  cases++;
  /* a listed .txt is the TEXT engine's and passes SELECT's path and listing checks (here no playback
   * runs: NO_ENGINE); one the listing left out is refused as not listed */
  clear();add_text("/mnt/usb/sub.txt","0:00:01:Hello\n");add_text("/mnt/usb/readme.txt","The family's films.\n");
  TRY(request(UB_SUB_Q_LIST,"/mnt/usb",24)==UB_OK&&listed_file("/mnt/usb/sub.txt")&&!listed_file("/mnt/usb/readme.txt"));
- TRY(rendered_kind()==UB_LIST_FOLDER);   /* C.19: a folder's listing */
+ TRY(rendered_kind()==UB_LIST_FOLDER);   /* A folder's listing */
  TRY(engine_for("/mnt/usb/sub.txt")==&ub_engine_text);
  TRY(select_file("/mnt/usb/sub.txt",25)==UB_NO_ENGINE&&select_file("/mnt/usb/readme.txt",26)==UB_BAD_PATH);
  cases++;
- /* Helper's fonts folder (UB_ST_BUNDLED_FONT_DIR) is never a row of either view and the flat walk never opens it,
-  * in any case; every other entry (a folder of the same name elsewhere, one whose name only starts so) is as it was.
-  * The ordinary path: the picker opens on sub/, the user switches to All, then opens a subfolder of theirs. */
- stick_with_fonts("sub","helper-fonts");
+ /* The two font folders, Helper's (UB_ST_BUNDLED_FONT_DIR) and the user's (UB_ST_USER_FONT_DIR), are never a row of
+  * either view and the flat walk never opens them, in any case; every other entry (a folder of the same name elsewhere,
+  * one whose name only starts so) is as it was. The ordinary path: the picker opens on sub/, the user switches to All,
+  * then opens a subfolder of theirs. */
+ stick_with_fonts("sub","helper-fonts","fonts");
  ub_test_ctl_lock();bd.hint_start_dir[0]=0;bd.first_pending=0;worker_first_listing();ub_test_ctl_unlock();
- TRY(bd.state.result==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb/sub")&&bd.state.count==4&&!fonts_row());
- TRY(row("..")&&row("Films")&&row("helper-fonts-old")&&row("sub.srt")&&!row("helper-fonts")&&listed_file("/mnt/usb/sub/sub.srt"));
- TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/sub",30)==UB_OK&&rendered_kind()==UB_LIST_FLAT&&bd.state.count==6&&!fonts_opened&&!file_opens);
- TRY(row("Top.srt")&&row("r.srt")&&row("sub.srt")&&row("Movie.PL.srt")&&row("f.srt")&&row("o.srt")&&!row("stray.srt"));
- TRY(!strcmp(bd.state.message,"All subtitle files on the USB stick"));   /* hiding it is not a partial walk */
- TRY(request(UB_SUB_Q_LIST,"/mnt/usb/sub/Films",31)==UB_OK&&bd.state.count==3&&row("..")&&row("helper-fonts")&&row("Movie.PL.srt"));
- TRY(request(UB_SUB_Q_LIST,"/mnt/usb",32)==UB_OK&&bd.state.count==3&&row("helper-fonts")&&row("sub")&&row("Top.srt"));
- /* FAT matches names without case: the same folder written otherwise is hidden too */
- stick_with_fonts("Sub","HELPER-Fonts");
- TRY(request(UB_SUB_Q_LIST,"/mnt/usb/Sub",33)==UB_OK&&bd.state.count==4&&!fonts_row()&&!row("HELPER-Fonts")&&row("helper-fonts-old"));
- TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Sub",34)==UB_OK&&bd.state.count==6&&!fonts_opened&&!row("stray.srt"));
+ TRY(bd.state.result==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb/sub")&&bd.state.count==5&&!fonts_row());
+ TRY(row("..")&&row("Films")&&row("helper-fonts-old")&&row("fonts-old")&&row("sub.srt")&&!row("helper-fonts")&&!row("fonts")&&listed_file("/mnt/usb/sub/sub.srt"));
+ TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/sub",30)==UB_OK&&rendered_kind()==UB_LIST_FLAT&&bd.state.count==9&&!fonts_opened&&!ufonts_opened&&!file_opens);
+ TRY(row("Top.srt")&&row("r.srt")&&row("sub.srt")&&row("Movie.PL.srt")&&row("f.srt")&&row("o.srt")&&row("w.srt")&&row("v.srt")&&row("q.srt"));
+ TRY(!row("stray.srt")&&!row("u.srt"));
+ TRY(!strcmp(bd.state.message,"All subtitle files on the USB stick"));   /* hiding them is not a partial walk */
+ TRY(request(UB_SUB_Q_LIST,"/mnt/usb/sub/Films",31)==UB_OK&&bd.state.count==4&&row("..")&&row("helper-fonts")&&row("fonts")&&row("Movie.PL.srt"));
+ TRY(request(UB_SUB_Q_LIST,"/mnt/usb",32)==UB_OK&&bd.state.count==4&&row("helper-fonts")&&row("fonts")&&row("sub")&&row("Top.srt"));
+ /* FAT matches names without case: the same folders written otherwise are hidden too */
+ stick_with_fonts("Sub","HELPER-Fonts","FONTS");
+ TRY(request(UB_SUB_Q_LIST,"/mnt/usb/Sub",33)==UB_OK&&bd.state.count==5&&!fonts_row()&&!row("HELPER-Fonts")&&!row("FONTS")&&row("helper-fonts-old")&&row("fonts-old"));
+ TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Sub",34)==UB_OK&&bd.state.count==9&&!fonts_opened&&!ufonts_opened&&!row("stray.srt")&&!row("u.srt"));
  cases++;
  /* An op the controller does not know is refused (a path's grammar is the wire codec's, subtitle_wire_check). */
  {struct ub_sub_req r;memset(&r,0,sizeof r);r.seq=5;r.op=UB_SUB_SET_ENCODING+1;r.epoch=bd.state.epoch;

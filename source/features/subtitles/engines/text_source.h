@@ -9,7 +9,7 @@
  * across a call back into the presenter, and touches only the consumer side of the slots: READY -> SHOWN
  * -> FREE, READY -> FREE. The state below is the presenter's view of TEXT and has no other writer.
  *
- * The rules, as today:
+ * Frame selection and timing
  *   - one frame per commit: prepare() chooses it and records what the commit stands for (its slot, the
  *     boundary of subtitle time it aims at, its epoch, timed or catch-up, a held clear released by a
  *     stall); the presenter commits the frame of its last prepare(), and still() and shown() concern it;
@@ -122,7 +122,7 @@ static void ub_text_src_epoch(uint32_t epoch) {
  ub_text_src.shown_for = 0; ub_text_src.epoch = epoch; ub_text_src.merge_to = -1;
 }
 /* Records the commit of slot i (-1: nothing) for boundary b and returns its tag. A clear when nothing
- * of ours is on screen needs no commit: only the slots move (as today). */
+ * of ours is on screen needs no commit: only the slots move. */
 static int32_t ub_text_src_choose(int i, int64_t b, int64_t due, int timed, int stall, uint32_t epoch, struct ub_rect *dirty, unsigned *n) {
  const struct ub_ts_slot *s = i >= 0 ? &ub_text_q.slot[i] : 0;
  int content = s && s->n;

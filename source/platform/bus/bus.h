@@ -1,9 +1,9 @@
 /* The bus: one transport between Helper's processes.
  *
- * Endpoints are owned by exactly one thread, the process's transport handling
- * point: engage's poll() loop, bdplay's controller thread, the GTK main thread
- * of apl_dispsrv / apl_setting. The bus never starts a thread, never blocks,
- * never takes a lock and never allocates: every endpoint lives in storage the
+ * Endpoints are owned by exactly one thread, such as the one running
+ * engage's poll() loop, the subtitle controller or a GTK main loop in
+ * apl_dispsrv or apl_setting. The bus starts no threads and uses nonblocking
+ * sockets. Every endpoint lives in storage the
  * owner provides (static in payloads). It does not own the loop either: the
  * owner asks which descriptors to watch and until when, then hands readiness
  * back (ub_bus_*_watch / _deadline / _dispatch / _tick), and takes what came
@@ -47,9 +47,18 @@ enum ub_bus_role {
  UB_BUS_ROLE_DISPSRV = 3,  /*   ... apl_dispsrv */
  UB_BUS_ROLE_SETTING = 4,  /*   ... apl_setting */
  UB_BUS_ROLE_MGR     = 5,  /*   ... apl_mgr */
- UB_BUS_ROLE_CTL     = 6   /* /proc/<pid>/exe is the inode of engage's own executable, pid != engage */
+ UB_BUS_ROLE_CTL     = 6,  /* /proc/<pid>/exe is the inode of engage's own executable, pid != engage */
+ UB_BUS_ROLE_BDV     = 7,  /* /proc/<pid>/exe is the inode of apl_bdv */
+ UB_BUS_ROLE_DVDV    = 8,  /*   ... apl_meda_dvdv */
+ UB_BUS_ROLE_SFTP    = 9   /* /proc/<pid>/exe is the inode of UB_BUS_SFTP_TOOL ([sftp]'s server, one per session) */
 };
+#define UB_BUS_ROLE_LAST UB_BUS_ROLE_SFTP
+/* the SFTP server program engage's [sftp] module writes (features/sftp/module.c): its inode names role SFTP */
+#define UB_BUS_SFTP_TOOL "/tmp/.ub820_sftp/ub-sftp-ufs"
 #define UB_BUS_ROLE_BIT(r) (1u << (r))
+/* The players that run the subtitle engine payload and serve UB_BUS_SVC_BDPLAY. Stock apl_meda_mgr runs at
+ * most one of them at a time; each is told apart by its own executable (above), never by what it sends. */
+#define UB_BUS_ROLES_SUBTITLE_HOST (UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY) | UB_BUS_ROLE_BIT(UB_BUS_ROLE_DVDV))
 /* An authenticated process incarnation: SO_PEERCRED pid and uid, the role from
  * the rules above, birth = /proc/<pid>/stat field 22 read before and after the
  * exe check (equal, not a zombie). */
@@ -138,6 +147,7 @@ void ub_bus_server_dispatch(struct ub_bus_server *s, int fd, short revents);
 void ub_bus_server_tick(struct ub_bus_server *s);
 enum ub_bus_server_ev_kind {
  UB_BUS_SEV_REQUEST = 1, /* call: see struct ub_bus_call for its lifetime; REPORT also arrives here */
+ UB_BUS_SEV_LANE = 3, /* engage takes ownership of fd on this event */
  UB_BUS_SEV_SESSION = 2  /* session, peer (by value), end (UB_BUS_END_DETACHED or UB_BUS_END_GONE) */
 };
 struct ub_bus_server_event {
@@ -146,6 +156,7 @@ struct ub_bus_server_event {
  uint16_t reserved;
  uint32_t session;        /* UB_BUS_SEV_SESSION: 1..sessions_max */
  struct ub_bus_peer peer; /* UB_BUS_SEV_SESSION: value copy, valid even after session deletion */
+ struct { int fd; uint32_t pick, load, media; uint64_t boot; } lane;
  struct ub_bus_call *call;/* UB_BUS_SEV_REQUEST: valid as struct ub_bus_call says */
 };
 /* Returns 1 with one committed event in *ev; returns 0 after flushing outbound work. The owner
@@ -209,6 +220,9 @@ struct ub_bus_outcome {
 struct ub_bus_client_cfg {
  const char *service;               /* UB_BUS_SVC_* */
  uint32_t role, server_role;        /* mine; the server's, authenticated before HELLO */
+ uint32_t server_roles;             /* 0: the server is server_role; else the set of roles one of which the
+                                     * server must have (it contains server_role); the link event's server
+                                     * names the one it authenticated as */
  uint32_t topics;                   /* subscription, bit i = topic table entry i of that server */
  ub_bus_now_fn now; void *now_ctx;
 };
@@ -268,10 +282,10 @@ int ub_bus_query(struct ub_bus_client *c, uint16_t op, const void *body, uint16_
  * the same op and key; the key names the target (e.g. edit id and parameter). */
 int ub_bus_abandon(struct ub_bus_client *c, uint32_t ticket);
 
-/* ---- one-shot report (apl_mgr power report) ------------------------------ */
+/* ---- one-shot report (power or subtitle preferences) ------------------------------ */
 /* Connect, authenticate the server, send one REPORT, close; never waits. 0 the
- * record is queued at the server's socket; -1 not delivered (the sender's owner
- * relies on its producer's retry; there is no answer). */
+ * record is queued at the server's socket; -1 not delivered (retry belongs to
+ * the producer; there is no answer). */
 int ub_bus_report(const char *service, uint32_t role, uint32_t server_role,
                   uint16_t op, const void *body, uint16_t len);
 

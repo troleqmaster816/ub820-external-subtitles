@@ -29,7 +29,7 @@
  * usable stick copy for is kept on the stick by the persistence job
  * (hostkey.h); two SSH store jobs never coexist (a start meanwhile is busy).
  * Programs are started with default signal handling, nothing blocked and only
- * stdin/stdout/stderr open (clean_exec), so nothing the helper inherited from
+ * stdin/stdout/stderr open (ub_ssh_clean_exec), so nothing the helper inherited from
  * the player process it was started from reaches ssh sessions.
  * Everything else is in RAM; a power cycle removes it. Dropbear is patched to read
  * authorized_keys and the password hash from fixed /tmp paths (see
@@ -40,7 +40,8 @@
 #include "platform/supervisor/system.h"
 #include "platform/supervisor/engage_bus.h"
 #include "generated/tools.h"
-#include "sha512crypt.h"
+#include "platform/ssh/sha512crypt.h"
+#include "platform/ssh/proc.h"
 #include <errno.h>
 #include <stdarg.h>
 #include <fcntl.h>
@@ -99,32 +100,14 @@ static const struct ub_option options[]={
 struct ub_module ub_module_ssh;
 
 static int is_our_dropbear(pid_t pid);
-static void wipe_plain(void *data,size_t size){volatile unsigned char *p=data;while(size--)*p++=0;}
+#define wipe_plain ub_ssh_wipe
 /* Closes every descriptor above stderr in a forked child, such as the
  * helper's single-instance lock; -1 when that cannot be done. */
 static int close_inherited(void){return ub_close_inherited();}
 
-#include "session_guard.h"
+#include "platform/ssh/session_guard.h"
 
-/* Child side of every program started here. The helper is started from inside
- * a player process: its signal mask and ignored signals came from there and
- * survive exec, and it holds files such as its single-instance lock. None of
- * that may reach dropbear and, through it, every ssh session. */
-__attribute__((noreturn)) static void clean_exec(char *const argv[],int keep_stderr){
- if(ub_child_sanitize(keep_stderr?4u:0u))_exit(126);
- umask(022); /* Normal session default. */
- execv(argv[0],argv);_exit(127);
-}
-
-/* A child this module ends without waiting: reaped by pid with WNOHANG on every pass;
- * a pid that is not our child (ECHILD) is dropped, never signalled. */
-static int child_gone(pid_t *pid,int *status){
- pid_t r;int st=0;
- if(*pid<=0){*pid=0;return 1;}
- do{r=waitpid(*pid,&st,WNOHANG);}while(r<0&&errno==EINTR);
- if(r==*pid||(r<0&&errno==ECHILD)){if(status)*status=r==*pid?st:-1;*pid=0;return 1;}
- return 0;
-}
+#define child_gone ub_ssh_child_gone   /* platform/ssh/proc.h, shared with [sftp] */
 static pid_t guard_pid;
 static int guard_ending;              /* SIGKILL sent; reaped by a later pass (guard_start waits for it) */
 static void guard_start(pid_t master){
@@ -143,60 +126,24 @@ static void guard_stop(void){
  if(!guard_ending){kill(guard_pid,SIGKILL);guard_ending=1;}
 }
 
-static int write_blob(const char *path,const unsigned char *data,size_t size,int mode){
- char temp[160];int fd,rc=0;size_t done=0;ssize_t n;
- if(snprintf(temp,sizeof temp,"%s.new",path)>=(int)sizeof temp)return -1;
- /* Replace complete files instead of truncating an executable that an old
-  * session may still have mapped. All parents are private managed directories. */
- unlink(temp);fd=open(temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,mode);
- if(fd<0)return -1;
- while(done<size){n=write(fd,data+done,size-done);if(n<0&&errno==EINTR)continue;if(n<=0){rc=-1;break;}done+=(size_t)n;}
- if(fchmod(fd,(mode_t)mode))rc=-1;
- if(close(fd))rc=-1;
- if(rc||rename(temp,path)){unlink(temp);return -1;}
- return 0;
-}
-/* Forks argv with clean_exec; the pid, or -1. */
-static pid_t spawn(char *const argv[],int keep_stderr){
- pid_t pid=fork();
- if(!pid)clean_exec(argv,keep_stderr);
- return pid;
-}
+#define write_blob ub_ssh_write_blob
+#define spawn ub_ssh_spawn
 #include "runtime.h"
 /* LAN address, found by the kernel's own route choice; no packet is sent. */
 static void local_ip(char *out,size_t n){
- int s=socket(AF_INET,SOCK_DGRAM,0);struct sockaddr_in a;socklen_t al=sizeof a;
- snprintf(out,n,"the player's IP");
- if(s<0)return;
- memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_port=htons(53);a.sin_addr.s_addr=inet_addr("8.8.8.8");
- if(connect(s,(struct sockaddr *)&a,sizeof a)==0&&getsockname(s,(struct sockaddr *)&a,&al)==0)
-  snprintf(out,n,"%s",inet_ntoa(a.sin_addr));
- close(s);
+ unsigned char a[4];
+ if(ub_ssh_local_ipv4(a))snprintf(out,n,"the player's IP");
+ else snprintf(out,n,"%u.%u.%u.%u",a[0],a[1],a[2],a[3]);
 }
 /* dropbear runs in the foreground as this helper's child. A PID is trusted
  * only while it still runs our dropbear binary: after dropbear ends, its
  * number may belong to a player process, which must never be signalled. */
 static pid_t dropbear_pid;
-static int is_our_dropbear(pid_t pid){
- char path[40],exe[96];ssize_t n;
- snprintf(path,sizeof path,"/proc/%d/exe",(int)pid);
- n=readlink(path,exe,sizeof exe-1);if(n<=0)return 0;
- exe[n]=0;return !strncmp(exe,DROPBEAR_BIN,strlen(DROPBEAR_BIN))&&(!exe[strlen(DROPBEAR_BIN)]||exe[strlen(DROPBEAR_BIN)]==' ');
-}
-/* The tracked dropbear, without waiting: DB_ENDED it ended and is reaped (and logged); DB_LOST it
- * is not this helper's child (tracking is dropped); DB_PENDING it is still our child, running or
- * exiting (only waitpid says it has ended; an unreaped child's PID is never reused). */
-enum {DB_ENDED,DB_LOST,DB_PENDING};
-static int dropbear_poll(void){
- int status;pid_t r;
- if(dropbear_pid<=0)return DB_LOST;
- do{r=waitpid(dropbear_pid,&status,WNOHANG);}while(r<0&&errno==EINTR);
- if(r<0&&errno==ECHILD){dropbear_pid=0;return DB_LOST;}
- if(r!=dropbear_pid||!(WIFEXITED(status)||WIFSIGNALED(status)))return DB_PENDING;
- if(WIFSIGNALED(status))ub_log(ID,UB_ALWAYS,"dropbear PID%d ended by signal %d",(int)dropbear_pid,WTERMSIG(status));
- else ub_log(ID,UB_ALWAYS,"dropbear PID%d ended with exit code %d",(int)dropbear_pid,WEXITSTATUS(status));
- dropbear_pid=0;unlink(PIDFILE);return DB_ENDED;
-}
+static int is_our_dropbear(pid_t pid){return ub_ssh_runs(pid,DROPBEAR_BIN);}
+#define DB_ENDED UB_SSH_ENDED
+#define DB_LOST UB_SSH_LOST
+#define DB_PENDING UB_SSH_PENDING
+static int dropbear_poll(void){return ub_ssh_server_poll(&dropbear_pid,ID,PIDFILE);}
 
 /* ---- the one lifecycle ------------------------------------------------- */
 enum { S_STOPPED, S_READ, S_KEYGEN, S_LAUNCH, S_RUNNING, S_STOPPING, S_PREPARE };

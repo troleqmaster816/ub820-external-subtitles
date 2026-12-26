@@ -1,6 +1,6 @@
 /* The UB820 Helper page (with Helper's modules): Subtitle Configurator (while External
- * Subtitles is enabled), Blu-ray and DVD region, PAL DVD (on NTSC-only units), Unlock disc controls, Netflix button, auto power-off, CPU
- * optimization, SSH and the helper log, in the Helper pages' window (options_page.c), inside
+ * Subtitles is enabled), Blu-ray and DVD region, PAL DVD (on NTSC-only units), Unlock disc controls, Netflix button,
+ * dark menus, auto power-off, CPU optimization, SFTP, SSH and the log, in the Helper pages' window (options_page.c), inside
  * OPTIONS or as the overlay the Netflix key opens. A choice with several values (Blu-ray
  * region) opens a list in its own framed window beside its row, like the player's own OPTIONS
  * lists (0x1a1454): OK takes the highlighted value, Return keeps the old one. The rows show
@@ -27,6 +27,11 @@
 #define LIST_ROW_W 250
 #define LIST_W (LIST_ROW_W+2*LIST_PAD)
 #define LOG_BYTES 12288u
+/* The SFTP view: two rows that act (SFTP On/Off, New password), then the login data from row 3
+ * (Address, Login, Password: names in labels, values in the native value boxes), then one line
+ * about what is wrong, only when the module states something. */
+#define SFTP_ACT_ROWS 2u
+#define SFTP_INFO_ROW 3u
 static char log_text[LOG_BYTES+1];
 static int create_list(void);
 /* The Helper page's option lists, one registry: opening, the value list and OK (take_drop) all read
@@ -40,6 +45,8 @@ static const struct option_drop { unsigned char kind; uint16_t option; unsigned 
  {DROP_POWER,UB_SYS_O_AUTO_OFF,HM_LIST_ONOFF,"Power control is not ready"},
  {DROP_CPU,UB_SYS_O_CPU_OPTIMIZE,HM_LIST_ONOFF,"CPU optimization unavailable"},
  {DROP_UOP,UB_SYS_O_UOP,HM_LIST_ONOFF,"Not available"},
+ {DROP_SFTP,UB_SYS_O_SFTP,HM_LIST_ONOFF,"Not available"},
+ {DROP_DARK,UB_SYS_O_DARK_MENUS,HM_LIST_ONOFF,"Not available"},
 };
 static const struct option_drop *option_drop(unsigned int kind){
  for(unsigned i=0;i<sizeof option_drops/sizeof *option_drops;i++)if(option_drops[i].kind==kind)return &option_drops[i];
@@ -54,16 +61,19 @@ static int offered(uint16_t option){struct hm_row r;return row(option,&r)&&r.ava
 static uint32_t sys_flags(void){return hl.model.have_sys?hl.model.sys.hdr.flags:0u;}
 /* The Helper rows as the page opens: the CPU row asks for a fresh state (CPU_REFRESH). */
 void helper_load(void){
- said_option=said_action=0;
+ said_option=said_action=0;m.sftp_view=0;m.sftp_sel=0;
  if((sys_flags()&UB_SYS_F_CPU_ENABLED)&&offered(UB_SYS_O_CPU_OPTIMIZE))(void)helper_link_action(&hl,UB_SYS_A_CPU_REFRESH);
 }
 /* ---- Rows of the Helper page ------------------------------------------------ */
-/* Native two-column rows (stock OPTIONS panel, captured on the player): the
+/* Native two-column rows (stock OPTIONS panel): the
  * row's name in the button, its value in a value box (*_SWIN_A_18 holding a
  * *_SLBL_B_16 label) on the right; actions are full-width buttons. */
 unsigned int helper_rows(unsigned int *ids){
  unsigned int n=0;uint32_t f=sys_flags();uint8_t log=hl.model.have_sys?hl.model.sys.hdr.log_mode:UB_SYS_LOG_OFF;
  if(m.extsub)ids[n++]=H_ROOM;
+ /* apl_meda_dvdv serving (the link's authenticated role): stock offers Subtitle Settings only in some DVD states,
+  * so its Synchronization and Character Code are here too (the same windows) */
+ if(m.extsub&&sub_link_server_role()==UB_BUS_ROLE_DVDV){ids[n++]=H_SYNC;if(enc_row_state(1)==3u)ids[n++]=H_CODE;}
  ids[n++]=H_REGION;
  if(offered(UB_SYS_O_DVD_REGION))ids[n++]=H_DVD;
  if(offered(UB_SYS_O_DVD_PAL))ids[n++]=H_PAL;   /* offered on NTSC-only units only: elsewhere no row at all */
@@ -72,6 +82,8 @@ unsigned int helper_rows(unsigned int *ids){
  if(f&UB_SYS_F_POWER_READY)ids[n++]=H_POWER;
  if(f&UB_SYS_F_CPU_ENABLED)ids[n++]=H_CPU;
  if(f&UB_SYS_F_SSH_ENABLED)ids[n++]=H_SSH;
+ if(offered(UB_SYS_O_SFTP))ids[n++]=H_SFTP;   /* one row; OK opens the SFTP view */
+ if(offered(UB_SYS_O_DARK_MENUS))ids[n++]=H_DARK;
  ids[n++]=H_LOG;
  if(log!=UB_SYS_LOG_OFF)ids[n++]=H_SAVE;
  return n;
@@ -79,12 +91,16 @@ unsigned int helper_rows(unsigned int *ids){
 static const char *helper_text(unsigned int id){
  switch(id){
  case H_ROOM:return "Subtitle Configurator";
+ case H_SYNC:return "Synchronization";
+ case H_CODE:return "Character Code";
  case H_REGION:return "Blu-ray region";
  case H_DVD:return "DVD region";
  case H_PAL:return "PAL DVD";
  case H_UOP:return "Unlock disc controls";
  case H_NETFLIX:return "Netflix button";
  case H_SSH:return hl.model.sys.facts.ssh_running?"Stop SSH":"Start SSH";
+ case H_SFTP:return "SFTP";
+ case H_DARK:return "Dark menus";
  case H_POWER:return "Auto power-off";
  case H_CPU:return "CPU optimization";
  case H_LOG:return "Helper log";
@@ -95,6 +111,10 @@ static const char *helper_text(unsigned int id){
 static const char *helper_value(unsigned int id,char *buf,size_t cap){
  switch(id){
  case H_ROOM:return room_summary();
+ case H_SYNC:{int ms;unsigned int caps;int known=timing_value(&ms,&caps);
+  if(known>0){timing_format(ms,buf,cap);return buf;}
+  return known?"...":"-";}
+ case H_CODE:{const char *v=enc_row_value(1);return v?v:"-";}
  case H_REGION:return hm_region_value(&hl.model,buf,cap);
  case H_DVD:return hm_list_value(&hl.model,UB_SYS_O_DVD_REGION,HM_LIST_DVD);
  case H_PAL:return hm_onoff_value(&hl.model,UB_SYS_O_DVD_PAL,"Off","Off");
@@ -102,6 +122,8 @@ static const char *helper_value(unsigned int id,char *buf,size_t cap){
  case H_NETFLIX:return hm_list_value(&hl.model,UB_SYS_O_NETFLIX_KEY,HM_LIST_NETFLIX);
  case H_POWER:return hm_onoff_value(&hl.model,UB_SYS_O_AUTO_OFF,"not available","not confirmed");
  case H_CPU:return hm_onoff_value(&hl.model,UB_SYS_O_CPU_OPTIMIZE,"unavailable","unknown");
+ case H_SFTP:return hm_onoff_value(&hl.model,UB_SYS_O_SFTP,"Off","-");
+ case H_DARK:return hm_onoff_value(&hl.model,UB_SYS_O_DARK_MENUS,"Off","Off");
  default:return 0;
  }
 }
@@ -127,8 +149,10 @@ static void load_log(void){
  }
  m.log_first=m.log_count>VIEW_ROWS?m.log_count-VIEW_ROWS:0;
 }
+static void sftp_widgets(int on){for(unsigned i=0;i<3;i++)show_if(m.sftp_name[i],on);show_if(m.sftp_note,on);}
 void render_log(void){
  unsigned int i;char text[160],line[200];
+ sftp_widgets(0);
  gtk_label_set_text(cast(m.title,gtk_label_get_type()),"Helper log");
  if(m.log_count)snprintf(text,sizeof text,LOG_FILE "   Lines %u-%u of %u",m.log_first+1,m.log_first+VIEW_ROWS<m.log_count?m.log_first+VIEW_ROWS:m.log_count,m.log_count);
  else ui_copy(text,"The log is empty or cannot be read",sizeof text);
@@ -138,6 +162,7 @@ void render_log(void){
   if(n<m.log_count){CTK_button_set_text(cast(m.rows[i],CTK_button_get_type()),ui_display(line,sizeof line,m.log_lines[n],UI_TEXT_CHARS));gtk_widget_show(m.rows[i]);gtk_widget_set_sensitive(m.rows[i],1);gtk_widget_set_state(m.rows[i],0);}
   else gtk_widget_hide(m.rows[i]);
  }
+ ui_vscroll_set(m.scroll,m.log_first,m.log_count,VIEW_ROWS);
  close_list();
  gtk_label_set_text(cast(m.footer,gtk_label_get_type()),"Up/Down: scroll   OK/Return: back   OPTION: close");
 }
@@ -151,7 +176,7 @@ static const char *drop_text(unsigned int k){
 /* The list window: right-aligned to the page, its first value level with the
  * row, moved up when it would run past the page. */
 static void render_drop(void){
- unsigned int i,top=m.selected>=m.first?m.selected-m.first:0;int x,y,h;
+ unsigned int i,top=m.sftp_view?m.sftp_sel:m.selected>=m.first?m.selected-m.first:0;int x,y,h;
  if(m.drop_kind==DROP_NONE){close_list();return;}
  if(m.drop_kind==DROP_BRIGHTNESS){render_brightness();return;}
  if(!m.list&&create_list()!=0){close_list();m.drop_kind=DROP_NONE;return;}
@@ -170,6 +195,7 @@ static void render_drop(void){
 void render_helper(void){
  unsigned int i,total=total_rows(),ids[HELPER_ROWS];char text[512],value[96],said[256];const char *note,*v;
  scroll_rows(total);
+ sftp_widgets(0);
  set_label(m.title,"UB820 Helper");
  {unsigned b=helper_model_banner(&hl.model);
   set_label(m.info,!hl.model.link_up?hm_text(HM_T_NOT_RESPONDING):b?hm_text(b):"Choices are kept on the USB stick");}
@@ -185,10 +211,14 @@ void render_helper(void){
    show_if(m.vbox[i],v!=0);
   }else{gtk_widget_hide(m.rows[i]);show_if(m.vbox[i],0);}
  }
+ ui_vscroll_set(m.scroll,m.first,total,VIEW_ROWS);
  render_drop();
  /* brightness notices (m.notice: a save finishing after GREEN's window) show here too */
- hm_said(&hl.model,said_option,said_action,said,sizeof said);
- note=m.notice[0]?m.notice:said;
+ unsigned status=hm_said(&hl.model,said_option,said_action,said,sizeof said);
+ note=m.notice[0]?m.notice:said[0]&&(said_action||(said_option&&said_option!=UB_SYS_O_DARK_MENUS))?said:
+      dark_state()==DARK_WAITING&&(said_option!=UB_SYS_O_DARK_MENUS||hm_dark_timing(status))?
+      "Dark menus: the menus change when this menu closes":
+      dark_state()==DARK_FAILED?"Dark menus: the menus could not change":said;
  if(m.drop_kind!=DROP_NONE)ui_copy(text,"Up/Down: choose   OK: take   Return: keep as it was",sizeof text);
  else if(m.preview)snprintf(text,sizeof text,"%s\nOK: open   OPTION: close",note);
  else snprintf(text,sizeof text,"%s\nUp/Down: choose   OK: select   %s",note,m.overlay?"Return: close":"Return: back   OPTION: close");
@@ -223,6 +253,13 @@ int create_helper_widgets(int y0){
  m.info=label(m.fixed,"ub820_extsub_info_SLBL_A_16",ROW_X,38,618,22);
  m.footer=label(m.fixed,"ub820_extsub_help_SLBL_A_16",ROW_X,410,618,64);
  if(!m.info||!m.footer)return -1;
+ for(i=0;i<3;i++){
+  snprintf(name,sizeof name,"ub820_sftp_name_%u_SLBL_A_18",i);
+  m.sftp_name[i]=label(m.fixed,name,ROW_X,y0+(int)(SFTP_INFO_ROW+i)*ROW_STRIDE,HELPER_NAME_W,ROW_H);if(!m.sftp_name[i])return -1;
+  gtk_misc_set_alignment(cast(m.sftp_name[i],gtk_misc_get_type()),0.5f,0.5f);gtk_widget_hide(m.sftp_name[i]);
+ }
+ m.sftp_note=label(m.fixed,"ub820_sftp_note_SLBL_A_18",ROW_X,y0+(SFTP_INFO_ROW+3)*ROW_STRIDE+6,ROW_W,ROW_H);if(!m.sftp_note)return -1;
+ gtk_misc_set_alignment(cast(m.sftp_note,gtk_misc_get_type()),0.5f,0.5f);gtk_widget_hide(m.sftp_note);
  for(i=0;i<VIEW_ROWS;i++){
   int y=y0+(int)i*ROW_STRIDE+(ROW_H-VALUE_H)/2;
   Widget box=CTK_fixed_new();if(!box)return -1;
@@ -248,7 +285,7 @@ static void open_drop(unsigned int kind){
  }
  m.notice[0]=0;
  c=hm_choices(drop_list(kind),&n);
- m.drop_count=n;   /* Blu-ray Auto is listed; without [region] bd_auto=1 engage refuses it ("Not available") */
+ m.drop_count=n;
  m.drop_sel=0;
  for(unsigned int i=0;i<n;i++)if(c[i].value==(r.value<0?(kind==DROP_CPU||kind==DROP_PAL||kind==DROP_UOP?UB_SYS_OFF:c[0].value):r.value))m.drop_sel=i;
  render();
@@ -283,11 +320,52 @@ void choose_helper(void){
  case H_DVD:open_drop(DROP_DVD);break;
  case H_PAL:open_drop(DROP_PAL);break;
  case H_UOP:open_drop(DROP_UOP);break;
+ case H_DARK:open_drop(DROP_DARK);break;
  case H_NETFLIX:open_drop(DROP_NETFLIX);break;
  case H_POWER:open_drop(DROP_POWER);break;
  case H_CPU:open_drop(DROP_CPU);break;
  case H_SSH:helper_act(hl.model.sys.facts.ssh_running?UB_SYS_A_SSH_STOP:UB_SYS_A_SSH_START);break;
+ case H_SFTP:m.sftp_view=1;m.sftp_sel=0;m.notice[0]=0;render();break;
  case H_LOG:load_log();m.log_view=1;render();break;
  default:if(hl.model.sys.hdr.log_mode==UB_SYS_LOG_MENU)helper_act(UB_SYS_A_LOG_SAVE);break;
  }
+}
+/* ---- The SFTP view (OK on the SFTP row; Return back to the Helper rows) ------------------------ */
+void render_sftp(void){
+ static const char *const names[3]={"Address","Login","Password"};
+ char said[256],text[512],addr[40],pass[UB_SYS_NOTE_MAX+1],prob[96];const char *values[3],*problem,*note;
+ unsigned int i;
+ if(!offered(UB_SYS_O_SFTP)){m.sftp_view=0;render_helper();return;}   /* the module left: back to the Helper rows */
+ set_label(m.title,"SFTP");
+ ui_vscroll_set(m.scroll,0,0,VIEW_ROWS);   /* the SFTP view does not scroll: no bar */
+ set_label(m.info,!hl.model.link_up?hm_text(HM_T_NOT_RESPONDING):"Files on the USB stick, from a phone or PC");
+ values[0]=hm_sftp_address(&hl.model,addr,sizeof addr);values[1]=HM_SFTP_LOGIN;values[2]=hm_sftp_password(&hl.model,pass,sizeof pass);
+ for(i=0;i<VIEW_ROWS;i++){
+  if(i<SFTP_ACT_ROWS){
+   CTK_button_set_text(cast(m.rows[i],CTK_button_get_type()),i?"New password":"SFTP");
+   gtk_widget_set_usize(m.rows[i],i?ROW_W:HELPER_NAME_W,ROW_H);
+   gtk_widget_show(m.rows[i]);gtk_widget_set_sensitive(m.rows[i],1);gtk_widget_set_state(m.rows[i],i==m.sftp_sel?2:0);
+  }else gtk_widget_hide(m.rows[i]);
+  if(i==0&&m.vlabel[i])set_label(m.vlabel[i],hm_onoff_value(&hl.model,UB_SYS_O_SFTP,"Off","-"));
+  else if(i>=SFTP_INFO_ROW&&i<SFTP_INFO_ROW+3&&m.vlabel[i])set_label(m.vlabel[i],values[i-SFTP_INFO_ROW]);
+  show_if(m.vbox[i],i==0||(i>=SFTP_INFO_ROW&&i<SFTP_INFO_ROW+3));
+ }
+ for(i=0;i<3;i++){set_label(m.sftp_name[i],names[i]);show_if(m.sftp_name[i],1);}
+ problem=hm_sftp_problem(&hl.model,prob,sizeof prob);
+ set_label(m.sftp_note,problem);show_if(m.sftp_note,problem[0]!=0);
+ render_drop();
+ hm_said(&hl.model,said_option,said_action,said,sizeof said);
+ note=m.notice[0]?m.notice:said;
+ if(m.drop_kind!=DROP_NONE)ui_copy(text,"Up/Down: choose   OK: take   Return: keep as it was",sizeof text);
+ else snprintf(text,sizeof text,"%s\nUp/Down: choose   OK: select   %s",note,m.overlay?"Return: back":"Return: back   OPTION: close");
+ set_label(m.footer,text);
+}
+/* A key in the SFTP view (the value list has taken its keys before this). */
+int sftp_key(unsigned int key){
+ if(key>=KEY_BLUE&&key<=KEY_YELLOW)return PK_DONE;
+ if(key>=0x90)return PK_OTHER;
+ if(key==KEY_UP||key==KEY_DOWN)m.sftp_sel=m.sftp_sel?0u:1u;
+ else if(key==KEY_OK||key==KEY_RIGHT){if(m.sftp_sel)helper_act(UB_SYS_A_SFTP_NEW_PASS);else open_drop(DROP_SFTP);return PK_DONE;}
+ else if(key==KEY_BACK||key==KEY_LEFT){m.sftp_view=0;said_option=said_action=0;m.notice[0]=0;}
+ render();return PK_DONE;
 }

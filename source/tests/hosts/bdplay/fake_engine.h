@@ -1,9 +1,9 @@
-/* A test engine behind backend.c's struct sub_engine (one engine
- * model): with fe_use() every file goes to it
+/* A test engine implementing struct sub_engine for controller tests.
+ * With fe_use(), files handled by TEXT go to this engine
  * (ub_test_engine), and its probe, start, clock and outcome are the test's. It
  * binds nothing to the presenter (no source operations); whether it would be
  * shown is the controller's display intent for it (fe_shown). Included after
- * backend.c. */
+ * bdplay_units.h. */
 #ifndef UB_TEST_FAKE_ENGINE_H
 #define UB_TEST_FAKE_ENGINE_H
 #include <string.h>
@@ -48,8 +48,8 @@ static int fe_start(const char *p,unsigned level,int32_t sync_ms,const int32_t a
  return 0;
 }
 static void fe_stop(const char *why){if(fe.on_stop){void (*f)(void)=fe.on_stop;fe.on_stop=0;f();}fe.stops++;fe.want=0;snprintf(fe.stopped_why,sizeof fe.stopped_why,"%s",why);}
-/* the controller's display intent for the running engine (backend.c own_display_on; the engines' display
- * flag before the one presenter) */
+/* the controller's display intent for the running engine comes from
+ * own_display_on() because this fake has no presenter binding */
 static int fe_shown(void){return fe.want&&own_display_on();}
 static unsigned fe_level(void){return fe.level;}
 static void fe_set_level(unsigned l){fe.level=l;fe.level_calls++;}
