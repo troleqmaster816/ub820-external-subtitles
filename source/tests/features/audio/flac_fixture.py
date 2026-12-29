@@ -64,6 +64,7 @@ if wanted('plays_to_the_end') or wanted('seek_index') or wanted('one_second_a_tu
             Path(str(base)+'idx.cut.loas').write_bytes(data[at:])
     pcm=os.environ.get('UB820_PCM_CORPUS')
     if pcm:
+        Path(str(base)+'he.aac').write_bytes(sample(pcm,'sbr-5.1.aac').read_bytes()[:2500000])
         # Real FAAC output cut 37 bytes in.
         Path(str(base)+'faac.junk.aac').write_bytes(sample(pcm,'faac.aac').read_bytes()[37:])
 # Whole access units of real encoder output from
@@ -86,7 +87,7 @@ def aus(data):
         out.append(at); at+=size(at)
     return out+[at]
 corpus=os.environ.get('UB820_AUDIO_CORPUS')
-if corpus and any(wanted(c) for c in ('recall_auto_pcm','cuts_play_pcm','auto_not_asked','real_ac3','real_dts','pcm_lead','raw_pcm_seek','raw_damage_then_jump','raw_junk_head_pcm','raw_other_file','scan_real_child','keep_real_child','keep_real_ends')):
+if corpus and any(wanted(c) for c in ('recall_auto_pcm','cuts_play_pcm','auto_not_asked','real_ac3','real_dts','pcm_lead','raw_pcm_seek','raw_damage_then_jump','raw_junk_head_pcm','scan_real_child','keep_real_child','keep_real_ends')):
     # The MA file starts with eight silent seconds: take its middle.
     for name,src,skip in [('real.50.ac3','ac3-5.0.ac3',0),('real.50dvb.ac3','ac3-5.0-dvb.ac3',0),
                           ('real.21.ac3','ac3-2.1.ac3',0),('real.31.ac3','ac3-3.1.ac3',0),
@@ -108,9 +109,9 @@ if corpus and any(wanted(c) for c in ('recall_auto_pcm','cuts_play_pcm','auto_no
     Path(str(base)+'real.71cut.eac3').write_bytes(ddp[1:2600*1108])
     # The DVD AC-3 in Matroska: mkvmerge laces its frames into blocks.
     subprocess.run(['mkvmerge','-q','-o',str(base)+'real.50.mka',str(base)+'real.50.ac3'],check=True)
-    # Real vectors of layouts that stay refused: MA at 192 kHz, HRA at 96 kHz.
+    # Repeat short decoder vectors to give the demuxer a complete probe: MA at 192 kHz, HRA at 96 kHz.
     for name in ('xll_51_16_192_768_0','x96_xch_61_24_96_3840'):
-        Path(str(base)+'real.'+name+'.dts').write_bytes(sample(corpus,name+'.dts').read_bytes())
+        Path(str(base)+'real.'+name+'.dts').write_bytes(sample(corpus,name+'.dts').read_bytes()*32)
 # Cinema tracks in Matroska: real MKVs as published, and mkvmerge remuxes of
 # real elementary streams (never an FFmpeg encode or remux). The reference
 # for each is its elementary stream: the source, or mkvextract's output.
@@ -187,9 +188,36 @@ if wanted('read_ahead'):
     subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440:duration=10:sample_rate=48000','-ac','2',
                     '-c:a','flac',t+'a.flac'],check=True)
     subprocess.run(['mkvmerge','-q','-o',str(base)+'interleaved.mkv',t+'v.mkv',t+'a.flac'],check=True)
-if wanted('raw_manual_pcm') or wanted('container_unqualified_pcm'):
+if wanted('joined'):
+    for ch in (1,2,6):
+        subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','sine=sample_rate=48000:d=5',
+                         '-ac',str(ch),'-b:a','192k' if ch<6 else '448k',str(base)+f'part{ch}.ac3'],check=True)
+    # A short gap, two 3 s holes (the last before EOF), two lone times 5 ms off, or a clock that is 1 % fast.
+    for name,offset in [('gaps','gte(N,45)*10530+(gte(N,90)+gte(N,156))*270000'),('lone','eq(N,45)*450-eq(N,90)*450'),('fast','TS*(-0.01)')]:
+        subprocess.run(['ffmpeg','-v','error','-y','-i',str(base)+'part2.ac3','-c','copy','-bsf:a',
+                        f"setts=ts='TS+{offset}'",str(base)+name+'.mka'],check=True)
+    # 200 seconds at 512 samples per slot exceeds the whole reserve.
+    subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','sine=sample_rate=48000','-ac','6','-frames:a','240',
+                    '-c:a','dca','-strict','-2','-b:a','768k','-bsf:a',"setts=ts='TS+gte(N,120)*200/TB'",str(base)+'minutes.mka'],check=True)
+    # The block of eight laces that begins with frame 72 says a time 9 s late, or 1.5 s early.
+    for name,late in (('spike',9000),('overlap',-1500)):
+        path=Path(str(base)+name+'.mka')
+        subprocess.run(['mkvmerge','-q','--timestamp-scale','1000000','-o',str(path),str(base)+'part2.ac3'],check=True)
+        at=int(subprocess.run(['ffprobe','-v','error','-show_entries','packet=pos','-of','csv=p=0',str(path)],check=True,
+                              capture_output=True,text=True).stdout.split()[72].strip(','))
+        data=bytearray(path.read_bytes())
+        if data[at]!=0x81: raise SystemExit('no block where frame 72 is')
+        data[at+1:at+3]=(int.from_bytes(data[at+1:at+3],'big')+late).to_bytes(2,'big')
+        path.write_bytes(data)
+    for pair in ('21','62'):
+        raw=str(base)+pair+'.ac3'
+        Path(raw).write_bytes(b''.join(Path(str(base)+f'part{ch}.ac3').read_bytes() for ch in pair))
+        subprocess.run(['ffmpeg','-v','error','-y','-i',raw,'-c','copy',str(base)+pair+'.mka'],check=True)
+if wanted('joined') or wanted('raw_manual_pcm') or wanted('container_unqualified_pcm'):
     subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440:duration=12:sample_rate=44100','-ac','2',
                     '-c:a','ac3',str(base)+'rate44.ac3'],check=True)
+    if wanted('joined'):
+        Path(str(base)+'ratejoin.ac3').write_bytes(Path(str(base)+'rate44.ac3').read_bytes()+Path(str(base)+'part1.ac3').read_bytes())
     subprocess.run(['mkvmerge','-q','-o',str(base)+'rate44.mka',str(base)+'rate44.ac3'],check=True)
 cin=os.environ.get('UB820_CIN_CORPUS')
 if cin and wanted('cold_chase'):

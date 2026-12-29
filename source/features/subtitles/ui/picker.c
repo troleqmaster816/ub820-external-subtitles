@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <signal.h>
+#include "features/subtitles/model/item_rows.h"
 #include "platform/ui/page.h"
 #include "platform/ui/slot.h"
 #include "features/subtitles/ui/views.h"
@@ -103,7 +104,8 @@ static struct {
  unsigned percent;
  int edited,reset,admitted,refused_said;
 } brightness;
-static unsigned char row_type[SUB_ROWS],row_item[SUB_ROWS];
+static unsigned char row_type[SUB_ROWS];static uint16_t row_item[SUB_ROWS];
+
 static int bounded_path(const char *p){return p&&p[0]=='/'&&strnlen(p,UB_PATH_BYTES)<=UB_PATH_LIMIT;}
 static void brightness_forget(void);
 /* ---- Text: UTF-8 widths, middle cut, wrap, folder names ------------------- */
@@ -172,10 +174,10 @@ static const char *leaf_of(const char *path){const char *s=strrchr(path,'/');ret
  * engine's order) or below them (Helper choice), then Rescan when empty. */
 unsigned int sub_rows(void){
  unsigned int n=0,i,pass,shown=0;
- for(pass=0;pass<2;pass++)for(i=0;i<subs_view.count&&i<UB_MAX_ITEMS;i++){
+ for(pass=0;pass<2;pass++)for(i=0;i<subs_view.count;i++){
   int dir=subs_view.items[i].kind==UB_KIND_DIR;
   if(is_up(&subs_view.items[i])||dir!=((pass==0)!=(m.files_first!=0)))continue;
-  row_type[n]=R_ITEM;row_item[n++]=(unsigned char)i;shown++;
+  row_type[n]=R_ITEM;row_item[n++]=(uint16_t)i;shown++;
  }
  if(!m.pending&&(!shown||m.needs_list||!m.epoch)){row_type[n]=R_RESCAN;row_item[n++]=0;}
  return n;
@@ -185,7 +187,8 @@ static int folder_mode(void){return subs_view.list_kind!=UB_LIST_FLAT;}
 /* Another listed file with the same name: the row says which folder. */
 static int name_collides(unsigned int k){
  unsigned int i;
- for(i=0;i<subs_view.count&&i<UB_MAX_ITEMS;i++)if(i!=k&&subs_view.items[i].kind==UB_KIND_FILE&&!strcmp(leaf_of(subs_view.items[i].path),leaf_of(subs_view.items[k].path)))return 1;
+ if(folder_mode())return 0;   /* one folder holds a name once */
+ for(i=0;i<subs_view.count;i++)if(i!=k&&subs_view.items[i].kind==UB_KIND_FILE&&!strcmp(leaf_of(subs_view.items[i].path),leaf_of(subs_view.items[k].path)))return 1;
  return 0;
 }
 static const char *sub_row_text(unsigned int n,char *buf,size_t cap,int *cut){
@@ -269,8 +272,8 @@ static void render_header(unsigned int pos,unsigned int files){
  if(m.check&&png!=m.check_png){snprintf(path,sizeof path,PNG_DIR "%s",png);CTK_pixmap_set(cast(m.check,CTK_pixmap_get_type()),path);m.check_png=png;}
  /* the label carries the focus state too (no colour change in SLBL_A_18) */
  if(m.check_label)gtk_widget_set_state(m.check_label,focus&&m.hsel==HDR_CHECK?2:0);
- if(pos)snprintf(text,sizeof text,"%u / %u",pos,files);
- else if(files)snprintf(text,sizeof text,files==1?"%u file":"%u files",files);
+ if(pos)snprintf(text,sizeof text,files<100?"%u / %u":files<1000?"%u/%u":"%u",pos,files);
+ else if(files)snprintf(text,sizeof text,files==1?"%u file":files<100?"%u files":"%u",files);
  else text[0]=0;
  set_label(m.counter,text);
 }
@@ -278,6 +281,7 @@ static void render_header(unsigned int pos,unsigned int files){
  * could read: its line says why), never more */
 static const char *empty_text(void){
  if(!m.epoch)return "Subtitle helper is not ready: start playback of a disc.";
+ if(subs_view.result==UB_IO_ERROR)return "Press OK to read it again.";
  if(folder_mode()&&!at_root())return "No subtitle files in this folder.\nPress OK to read it again.";
  if(subs_view.result!=UB_OK)return "No subtitle files found where the USB stick could be read.\nPress OK to read it again.";
  return "No subtitle files found on the USB stick.\nCopy .srt, .sup or .txt subtitle files onto the stick, then press OK.";
@@ -289,7 +293,7 @@ void render_subs(void){
  type=total?row_type[m.selected]:R_RESCAN;
  if(total&&type==R_ITEM)it=&subs_view.items[row_item[m.selected]];
  set_label(m.title,"External Subtitles");
- for(i=0;i<subs_view.count&&i<UB_MAX_ITEMS;i++)if(subs_view.items[i].kind==UB_KIND_FILE){files++;if(it==&subs_view.items[i])pos=files;}
+ for(i=0;i<subs_view.count;i++)if(subs_view.items[i].kind==UB_KIND_FILE){files++;if(it==&subs_view.items[i])pos=files;}
  render_header(pos,files);
  for(i=0;i<VIEW_ROWS;i++){
   unsigned int n=m.first+i;int state=n==m.selected&&!m.preview&&!m.header?2:0,cut=0;
@@ -334,7 +338,7 @@ void render_subs(void){
  }else row[0]=0;
  if(text[0]){char cut[1900],cut2[600];size_t o;fit_middle(cut,sizeof cut,text,STRIP_UNITS,24u);o=strlen(cut);
   if(text2[0]){snprintf(cut+o,sizeof cut-o,"\n%s",fit_middle(cut2,sizeof cut2,text2,STRIP_UNITS,24u));o=strlen(cut);}   /* each line cut on its own */
-  if(row[0])snprintf(cut+o,sizeof cut-o,"\n%s",row);
+  if(row[0]&&strcmp(row,text))snprintf(cut+o,sizeof cut-o,"\n%s",row);
   set_label(m.info,cut);
  }else set_label(m.info,row);
  if(m.preview)render_keys("OK: Open   OPTION: Close");
@@ -365,7 +369,7 @@ static const char *refused_text(int32_t r){
 void mb_detach(void){m.pending_op=0;}
 static int send_request(unsigned int op,const char *path){
  uint8_t b[UB_SUB_SELECT_MAX];uint16_t n=UB_SUB_GEN_BYTES;uint32_t t=0,now;int listing=op==UB_SUB_Q_LIST||op==UB_SUB_Q_LIST_FLAT;
- if(!sub_link_up()){ui_copy(m.notice,m.epoch?"Subtitle helper did not answer; choose Rescan USB to retry":"Subtitle helper is not ready: start playback of a disc",sizeof m.notice);render();return -1;}
+ if(!sub_link_up()){ui_copy(m.notice,m.epoch?"Subtitle helper did not answer; choose Rescan USB to retry":empty_text(),sizeof m.notice);render();return -1;}
  if(ub_payload_now(&now))goto bad;
  /* a new playback's list is not needed for the viewer's On / Off */
  if(!listing&&m.needs_list&&op!=UB_SUB_ON&&op!=UB_SUB_OFF){ui_copy(m.notice,"Reading the USB stick; try again in a moment",sizeof m.notice);render();return -1;}
@@ -595,6 +599,15 @@ void read_status(void){
    restarted=srv!=m.server;
   }
   if(!m.server)m.needs_list=1;
+  /* Copy the link's rows before it takes its next event. A copy that got no memory is tried again only for another list. */
+  if(srv!=m.server)m.failed_rev=0;
+  if(v.count&&(!subs_view.items||srv!=m.server||v.cat_rev!=subs_view.cat_rev)){
+   if(m.failed_rev==v.cat_rev||!ub_item_rows(&subs_view.items)){
+    m.failed_rev=v.cat_rev;v.cat_rev=v.count=0;v.result=UB_IO_ERROR;
+    ui_copy(v.message,UB_LIST_MEMORY,sizeof v.message);
+   }else{memcpy(subs_view.items,v.items,v.count*sizeof *v.items);m.failed_rev=0;}
+  }
+  v.items=subs_view.items;
   m.server=srv;m.epoch=v.epoch;subs_view=v;}
  prepared=select_settle(&sel);
  after=display_settle(&onoff);
@@ -604,6 +617,8 @@ void read_status(void){
   if(listed>0&&(subs_view.result==UB_OK||subs_view.result==UB_LIMIT))m.needs_list=0;
   if(listed>0&&subs_view.result==UB_LIMIT)list.how=SAY_OWN;   /* a partial list is as current as a full one: its line says why */
   if(listed<0)m.needs_list=1;
+  if(subs_view.result==UB_IO_ERROR)list.how=SAY_OWN;
+  if(listed==-2||m.failed_rev){m.auto_epoch=m.epoch;m.auto_server=m.server;}   /* refused memory: only the viewer asks again */
  }
  if(answered&&m.active&&m.kind==PAGE_SUBS)relist=list_answered(answered,&list);
  notice_decide(&list,&onoff,restarted,&sel);
@@ -920,7 +935,7 @@ static int header_key(unsigned int key){
  case KEY_LEFT:if(!m.hsel)return m.overlay?PK_DONE:PK_CLOSE;m.hsel--;render();return PK_DONE;
  case KEY_RIGHT:if(m.hsel<HDR_CHECK)m.hsel++;render();return PK_DONE;
  case KEY_DOWN:m.header=0;render();return PK_DONE;
- case KEY_UP:return PK_DONE;
+ case KEY_UP:{unsigned total=sub_rows();if(total){m.header=0;m.selected=total-1;m.moved=1;render();}return PK_DONE;}
  case KEY_OK:
   if(m.hsel==HDR_CHECK)toggle_subs();
   else{unsigned int v=m.hsel==HDR_TAB_ALL?VIEW_ALL:VIEW_FOLDERS;m.flat_unsupported=0;if(v!=m.view)set_view(v);else render();}

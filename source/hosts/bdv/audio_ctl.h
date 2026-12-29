@@ -11,8 +11,6 @@ enum ub_ac_action { AC_PICK = 1, AC_OFF, AC_END, AC_RESTORE };
 enum ub_ac_cause { AC_HEALTHY, AC_SOURCE, AC_DAMAGE, AC_STALL };
 enum ub_ac_outcome { AC_OK=1, AC_SUPERSEDED, AC_REFUSED, AC_STALLED, AC_FAILED_START, AC_WEDGED, AC_CANCELLED=8 };   /* the log prints these */
 enum ub_ac_link { AC_CONNECTED, AC_DETACHED, AC_GONE };
-/* MARK: forward, and the press leaves a reserve for a disc track. */
-enum ub_ac_key { AC_FORWARD, AC_STEP = 0x91000003u, AC_MARK = 1 };
 /* Stream numbers are one based, zero is unknown. A binding id is never
  * reused within the host. Every getter invalidates a grant, even on retry. */
 struct ub_ac_life {
@@ -38,8 +36,8 @@ struct ub_ac_progress {
  int64_t arm, last, clock_at, advanced_at;
  uint32_t pts, record, title, flat_ticks, moves, copies;
  int64_t flat_us;
- uint8_t in_trick, normal_streak;
- uint8_t baseline, moved, confirmed, signal, resume_pending; /* valid pause or trick play */
+ uint8_t in_trick;
+ uint8_t baseline, moved, confirmed, signal, resume_pending; /* the last: a pause was seen */
 };
 struct ub_ac_grant {
  struct ub_ac_life from;
@@ -98,14 +96,10 @@ int ub_ac_land(struct ub_ac *c);
 int ub_ac_take(struct ub_ac *c, struct ub_ac_receipt *out);
 void ub_ac_failure(struct ub_ac *c, uint32_t epoch, uint32_t id, enum ub_ac_cause cause);
 void ub_ac_sample(struct ub_ac *c, const struct ub_ac_sample *sample);
-int ub_ac_normal_rate(uint32_t ticks, int64_t elapsed_us);
+void ub_ac_winding(struct ub_ac *c);
 void ub_ac_restart(struct ub_ac *c, uint32_t allocation, uint32_t gate);
 void ub_ac_getter(struct ub_ac *c, uint32_t epoch, uint32_t stream, uint32_t binding, uint32_t start);
 void ub_ac_start(struct ub_ac *c, const struct ub_ac_life *life, uint32_t part, int serving);
-/* The AUDIO hook's whole decision, from the controller's key word (session << 32, discs << 8,
- * our track has stalled 2, live 1) and stock's current and count words. Pure. */
-enum ub_ac_key ub_ac_key(uint64_t word, uint32_t mm, uint32_t event, uint32_t press,
-                         uint32_t target, uint32_t current, uint32_t count);
 /* Serialized decision at the final fence. The host must atomically consume
  * that same open serial at MMEX before executing the returned effect. */
 int ub_ac_claim(struct ub_ac *c, const struct ub_ac_grant *grant, const struct ub_ac_life *actual,

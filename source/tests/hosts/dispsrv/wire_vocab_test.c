@@ -159,12 +159,12 @@ static void v7_one_tick(void) {
  /* a SELECT refused and a partial listing answered in the same tick: the refusal is said */
  t = v7_chosen(1); assert(!send_request(UB_SUB_Q_LIST, "/mnt/usb/sub"));
  fl_receipt(t, UB_BUS_O_REFUSED, UB_PARSE_ERROR, UB_SUBTITLE_WHY_NOT_SUBTITLES, 0);
- fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Folder limited to its first 64 entries; use subfolders"); read_status();
+ fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Stopped after 8192 entries; use subfolders"); read_status();
  CHECK(!strcmp(m.notice, "Not a subtitle file"), "refusal and a partial listing in one tick: \"%s\"", m.notice);
  /* a partial listing alone: the notice an earlier tick left goes, the catalogue's line says why */
  ui_copy(m.notice, "Not a subtitle file", sizeof m.notice); assert(!send_request(UB_SUB_Q_LIST, "/mnt/usb/sub"));
  ui_copy(m.notice, "Reading the USB stick; try again in a moment", sizeof m.notice);
- fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Folder limited to its first 64 entries; use subfolders"); read_status();
+ fl_catalogue(UB_LIMIT, 1, &it, "/mnt/usb/sub", "Stopped after 8192 entries; use subfolders"); read_status();
  CHECK(!m.notice[0], "a partial listing left an older notice: \"%s\"", m.notice);
  /* a SELECT refused and the All view's folder fallback in the same tick: the refusal is said, the view changes */
  t = v7_chosen(1); m.view = VIEW_ALL; assert(!send_request(UB_SUB_Q_LIST_FLAT, "/mnt/usb"));
@@ -196,7 +196,7 @@ static void v7_one_tick(void) {
  fl_catalogue_kind(UB_LIST_FLAT, UB_OK, 0, 0, "/mnt/usb", "No subtitle files on the USB stick"); read_status();
  CHECK(strstr(empty_text(), "found on the USB stick") != 0, "an empty complete All view: %s", empty_text());
  /* another engine (bdplay incarnation): the old one's list kind and folder are not shown as this one's */
- up(); sl.kind = UB_LIST_FALLBACK; strcpy(sl.dir, "/mnt/usb/x"); fl_new_engine(1);
+ up(); sl.done.kind = UB_LIST_FALLBACK; strcpy(sl.done.dir, "/mnt/usb/x"); fl_new_engine(1);
  {struct sub_view v; sub_link_view(&v);
   CHECK(v.list_kind == UB_LIST_FOLDER && !v.dir[0], "after a new engine: kind %u dir \"%s\"", (unsigned)v.list_kind, v.dir);}
  m.active = 0; m.overlay = 0;

@@ -33,13 +33,13 @@ pid_t ub_flac_start(int fd,uint32_t peer);
 int ub_aud_wav_decoded(const uint8_t *head,uint32_t n,uint64_t size);
 struct audio_owner {
  struct { pid_t pid; struct ub_ai_scope source; uint8_t stopping; } child[2];   /* the decoder of the track that plays and the pending pick's */
- /* kind: the accepted action, published once verified; stranded: BDV reports our reserve current unbound; fresh: nothing
+ /* kind: the accepted action, published once verified; fresh: nothing
   * reported yet since the newest pick */
- uint8_t granted,sync,recalling,kind,stranded,fresh;
+ uint8_t granted,sync,recalling,kind,fresh;
  uint8_t wave,wav_decoded;   /* the current pick is a WAV/W64; its HEAD says that the decoder plays it, never the native route */
- struct { uint8_t stream, disc[16], edition[16]; } back;   /* one slot: the return target BDV stated, per disc and edition */
  /* companion: the current pick's companion digest. row: what a running recall must meet. */
  uint8_t companion[32], row[UB_AM_MAX], previous;
+ uint32_t interrupted;                    /* revision which lost its attachment, even if a stick is back before REPORT */
  uint32_t remembered, departed;            /* revisions whose memory change is staged */
  uint8_t view[UB_AM_MAX];                  /* the whole projected row, apart from the live choice */
  struct ub_am mem;
@@ -177,6 +177,8 @@ static void bus_event(const struct ub_bus_server_event *);
 static void audio_forget(struct audio_owner *a) { a->previous=a->topic.keep=0; }
 static void audio_failed(struct audio_owner *a, unsigned reason) {
  a->topic.action = a->topic.state.pending = UB_AI_NONE;
+ /* A HEAD can finish in the store drain before audio_pass sees the change. */
+ if (reason==UB_AI_LOST && a->topic.h.media && a->topic.h.media!=prot_media()) a->interrupted=a->topic.h.rev;
  a->topic.state.reason = reason;
  a->ticket = a->submit = 0;
  audio_publish(a);
@@ -371,21 +373,12 @@ static int audio_recall_row(struct audio_owner *a, const uint8_t *r) {
  audio_publish(a);
  return 1;
 }
-static void audio_recall(struct audio_owner *a, unsigned media_state) {
+static void audio_recall(struct audio_owner *a) {
  struct ub_ai_topic *t=&a->topic;
  if (!t->h.load || t->h.rev || a->ticket || a->submit) return;
  int viewed = t->h.media && a->mem.media==t->h.media;   /* this medium's memory was read, valid or not */
  const uint8_t *row=viewed ? ub_am_find(&a->mem,&t->h,NULL,0) : NULL;
- if (row && audio_recall_row(a,row)) return;
- /* No recall, stated with its reason while BDV reports our reserve current unbound (BDV returns to the disc);
-  * never while the stick or its memory is still being read. */
- if (a->stranded && (viewed || (!t->h.media && media_state != UB_STORE_M_READABLE))) {
-  ub_log_line("audio","no recall: %s",!t->h.media ? "no verified stick" : !a->mem.valid ? "memory not valid" :
-              a->mem.lost ? "memory lost" : row ? "choice unavailable" : "no automatic choice");
-  t->h.rev++; t->state.pending=t->action=UB_AI_NONE;
-  t->state.reason=viewed && a->mem.valid && !a->mem.lost && !row ? UB_AI_OK : UB_AI_NO_RECALL;
-  audio_publish(a);
- }
+ if (row) audio_recall_row(a,row);
 }
 /* While the disc plays, the topic names the newest remembered file of this disc and edition (RED's
  * target) in its own view; the live choice, which the memory saves, is never touched. */
@@ -420,8 +413,8 @@ static unsigned active_row(struct audio_owner *a, uint8_t *row) {
 static void audio_remember(struct audio_owner *a) {
  struct ub_ai_topic *t=&a->topic;
  uint8_t row[UB_AM_MAX];
- if (t->state.pending || !t->pick) return;
- if (t->state.actual==UB_AI_EXTERNAL && t->state.active==t->h.rev && t->route && a->remembered!=t->h.rev) {
+ if (t->state.pending) return;
+ if (t->pick && ub_ai_plays(t) && t->route && a->remembered!=t->h.rev) {
   unsigned n=active_row(a,row);
   if (a->recalling && !memcmp(row,a->row,n)) { a->remembered=t->h.rev; return; }   /* unchanged */
   if (!ub_am_stage(&a->mem,UB_AM_PICK,&t->h,row)) return;
@@ -486,15 +479,18 @@ static int audio_pass(struct audio_owner *a) {
  uint64_t boot = st.boot_lo | ((uint64_t)st.boot_hi<<32);
  uint32_t media = st.media_state == UB_STORE_M_VERIFIED ? st.media_gen : 0;
  if (t->h.boot != boot || t->h.media != media) {
+  if (t->h.boot!=boot) a->interrupted=0;
+  else if (t->h.media && (t->state.active || t->state.pending==UB_AI_PICK)) a->interrupted=t->h.rev;
   t->h.boot = boot;
   t->h.media = media;
+  t->length = 0;
   t->pick=t->route=t->tracks.n=a->granted=a->wave=a->wav_decoded=0;
   t->reset=t->failed.length=0;   /* facts of this medium's pick */
   audio_forget(a);
   if (t->state.pending == UB_AI_PICK || ub_ai_is_pick(t->action)) audio_failed(a,UB_AI_LOST);
   else audio_publish(a);
  }
- audio_recall(a,st.media_state);
+ audio_recall(a);
  audio_view(a);
  decoders(a,media);
  if (a->lane.kind && decoder_slot(a)>=0) { struct ub_bus_server_event ev=a->lane; a->lane.kind=0; bus_event(&ev); }
@@ -570,26 +566,25 @@ static int audio_request(struct audio_owner *a, struct ub_bus_call *call) {
        (m.h.birth == t->h.birth && m.h.pid == t->h.pid && m.h.load && m.h.load < t->h.load)) return 0;
    m.h.media = t->h.media;
    t->h = m.h;
+   t->length = t->pick = 0;
    a->submit = a->ticket = t->action = 0;
-   t->route = t->objects = t->saved = t->tracks.n = a->recalling = a->stranded = 0;
+   t->route = t->objects = t->saved = t->tracks.n = a->recalling = 0;
    t->reset=t->failed.length=0;
-   a->remembered = a->departed = t->keep = t->scan = t->film = 0;
+   a->interrupted = a->remembered = a->departed = t->keep = t->scan = t->film = 0;
   } else if (m.h.rev != t->h.rev) return 0;
   else if (m.state.pending != UB_AI_PICK) a->submit = a->ticket = 0;   /* BDV ended the change: nothing follows */
   a->fresh = 0;
-  if (m.back) { a->back.stream=m.back; memcpy(a->back.disc,m.h.disc,16); memcpy(a->back.edition,m.h.edition,16); }
-  a->stranded=m.stranded;
   /* a list once stated holds for its revision, as the route does: a restart of ours (a jump) reports neither. It goes
    * when the disc plays and nothing of ours is on the way. */
   if (m.tracks.n) t->tracks=m.tracks;
   else if (m.state.actual==UB_AI_DISC && !m.state.pending) t->tracks.n=0;
   t->disc_rate=m.disc_rate; t->choosing=m.choosing; t->scan=m.scan; t->film=m.film;
-  if (t->pick && m.h.media==t->h.media && m.route && m.state.active==t->h.rev) {
+  if (t->pick && m.h.media==t->h.media && m.route && ub_ai_plays(&m)) {
    t->route=m.route; t->objects=m.objects; t->channels=m.channels;
    if (ub_ai_adjust(&t->edit,m.route==2)) m.state.reason=UB_AI_SETTING;
   }
   if (m.keep && a->previous) audio_stays(a);
-  int back=t->action==UB_AI_CANCEL && t->keep && !m.keep, late=back && m.state.active!=t->h.rev;
+  int back=t->action==UB_AI_CANCEL && t->keep && !m.keep, late=back && !ub_ai_plays(&m);
   if (back && !late) decoder_rename(a,t->h.rev-1,t->h.rev);   /* the pick itself played before it was taken back: it goes on */
   t->state = m.state;
   if (late && audio_recall_row(a,a->row)) return 1;   /* taken back when the change had begun: that track starts anew */
@@ -598,7 +593,7 @@ static int audio_request(struct audio_owner *a, struct ub_bus_call *call) {
   if (!m.state.pending) t->action = UB_AI_NONE;
   audio_remember(a);
   /* the outputs changed: apl_bdv decides anew how this choice goes out. The choice itself, PCM too, stays. */
-  if (m.again && t->pick && t->route && t->state.active==t->h.rev && !t->state.pending && t->h.rev!=UINT32_MAX)
+  if (m.again && t->pick && t->route && ub_ai_plays(t) && !t->state.pending && t->h.rev!=UINT32_MAX)
    audio_rerun(a);
  } else {
   int forget = m.action == UB_AI_FORGET;
@@ -615,7 +610,7 @@ static int audio_request(struct audio_owner *a, struct ub_bus_call *call) {
   if (m.action == UB_AI_EDIT || m.action == UB_AI_CHOOSE) { m.path=t->path; m.length=t->length; m.size=t->size; }
   if (m.action == UB_AI_EDIT) {
    /* an edit of the playing track; Original <-> PCM keeps the chosen track (no new list) */
-   if (!t->pick || !t->route || t->state.active!=t->h.rev || t->state.pending) return 0;
+   if (!t->pick || !t->route || !ub_ai_plays(t) || t->state.pending) return 0;
    audio_unname(a);
    m.edit.v[9]=t->disc_rate;
    memcpy(m.edit.map,t->edit.map,sizeof m.edit.map);
@@ -696,16 +691,18 @@ static uint16_t render(void *user, uint16_t topic, uint32_t *rev, uint8_t *body,
   const struct audio_owner *a = &endpoint.audio;
   const struct ub_ai_topic *t = &a->topic;
   struct ub_ai_topic w = *t;
-  /* the return target this disc and edition's last binding stated, also to a new apl_bdv */
-  w.back = !memcmp(a->back.disc,t->h.disc,16) && !memcmp(a->back.edition,t->h.edition,16) ? a->back.stream : 0;
+  w.usb_lost=w.state.reason==UB_AI_LOST && a->interrupted && a->interrupted==w.h.rev;
   if (t->remembered) {   /* the wire's path block carries the view; the live choice stays as it is */
    w.size = t->view.size; w.path = t->view.path; w.length = t->view.length; w.pcm = t->view.pcm;
    w.edit=t->view.edit; w.pick=0; w.token=t->view.token; w.route=t->view.route;
    w.tracks.n=!!ub_ai_token(t->view.track);
    if (w.tracks.n) memcpy(w.tracks.row[0],t->view.track,56);
   }
+  if (!w.action && !w.pick) {   /* an unverified name or remembered view carries no old proof */
+   memset(w.digest,0,sizeof w.digest);
+   memset(w.volume,0,sizeof w.volume);
+  }
   return ub_ai_body(&w,topic,body,NULL,cap);
-  return ub_ai_body(&endpoint.audio.topic,topic,body,NULL,cap);
  }
  if (topic == UB_SFTP_PROTECTED_TOPIC) { *rev = endpoint.prot.serial; return ub_prot_render(&endpoint.prot.m, prot_media(), body, cap); }
  if (topic == UB_SYS_TOPIC) return ub_sys_render(body, cap);

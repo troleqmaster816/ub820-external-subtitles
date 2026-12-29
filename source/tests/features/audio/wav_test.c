@@ -125,14 +125,22 @@ static void wav_refusals(void) {
 }
 static void wav_bounds(void) {
  unsigned n=wav(buf,2,48000,16,0,0,1920,1920);
- for (unsigned i=0;i<n;++i) CHECK(parse(i)!=UB_WAV_OK);
+ unsigned off=n-1920;
+ for (unsigned i=0;i<off+4;++i) CHECK(parse(i)!=UB_WAV_OK);
+ for (unsigned i=4;i<1920;++i) {
+  CHECK(parse(off+i)==UB_WAV_OK && w.pcm.data_bytes==(i&~3u));
+  CHECK(ub_aud_wav_decoded(buf,off+i,off+i)==((i&~3u)!=960));
+ }
+ CHECK(!ub_aud_wav_decoded(buf,n,n));
  CHECK(parse(n)==UB_WAV_OK);
  le16(buf+44,8); CHECK(parse(n)==UB_WAV_UNSUPPORTED);
  le16(buf+44,4);
  le32(buf+40,192000); le16(buf+34,0); CHECK(parse(n)==UB_WAV_UNSUPPORTED);
  le16(buf+34,2); le32(buf+36,192001); CHECK(parse(n)==UB_WAV_UNSUPPORTED);
  n=w64(buf,2,48000,16,3,1920);
- CHECK(parse(n-1)==UB_WAV_SHORT);
+ CHECK(parse(n-1)==UB_WAV_OK && w.pcm.data_bytes==1916 && ub_aud_wav_decoded(buf,n-1,n-1));
+ CHECK(parse(n-960)==UB_WAV_OK && !ub_aud_wav_decoded(buf,n-960,n-960));
+ CHECK(parse(n-1917)==UB_WAV_SHORT);
  le64(buf+56,UINT64_MAX); CHECK(parse(n)==UB_WAV_UNKNOWN);
  le64(buf+56,23); CHECK(parse(n)==UB_WAV_UNKNOWN);
  n=wav(buf,2,48000,16,0,0,960,960);
@@ -154,6 +162,7 @@ static void wav_decoded(void) {
  /* 192 kHz: the LPCM header allows mono to 5.1, the qualified tuples only stereo: 5.1 and mono go to the decoder */
  uint32_t n=wav(buf,2,192000,24,0,0,5760,5760);
  CHECK(!ub_aud_wav_decoded(buf,n,n));
+ CHECK(ub_aud_wav_decoded(buf,20,n)); /* the rest of the header needs another read */
  n=wav(buf,6,192000,24,0,0,17280,17280);
  CHECK(ub_aud_wav_decoded(buf,n,n));
  n=wav(buf,1,192000,16,0,0,1920,1920);
@@ -161,6 +170,28 @@ static void wav_decoded(void) {
  /* more than two channels always do, native or not: how they go out depends on the TV */
  n=wav(buf,6,48000,24,0,0,4320,4320);
  CHECK(parse(n)==UB_WAV_OK && ub_aud_lpcm_native(&w.pcm) && ub_aud_wav_decoded(buf,n,n));
+ /* A trailing chunk belongs to the file but not to the PCM extent. */
+ for (unsigned ch=2;ch<=6;ch+=4) {
+  uint64_t bytes=UINT64_C(4500000)*480*ch;
+  n=rf64_head(buf,ch,bytes);
+  if (ch==6) {   /* ds64 with room reserved for another entry */
+   memmove(buf+60,buf+48,n-48); n+=12;
+   le32(buf+16,40); memset(buf+48,0,12);
+  }
+  uint64_t size=n+bytes+4096;
+  le64(buf+20,size-8);
+  CHECK(ub_aud_wav_decoded(buf,n,size)==(ch>2));
+  CHECK(!ub_aud_cbr_probe(buf,n,size,&c) && c.data_off==n && c.count==4500000);
+  w=(struct ub_wav_walk){.size=size};
+  CHECK(ub_wav_step(&w,buf,64)==UB_WAV_MORE && w.at==60);
+  CHECK(ub_wav_step(&w,buf+w.at,n-w.at)==UB_WAV_OK && w.pcm.data_bytes==bytes);
+  CHECK(!ub_aud_cbr_probe(buf,n,n+bytes-1,&c) && c.count==4499999);
+  CHECK(ub_aud_wav_decoded(buf,n,n+bytes-1));
+  le32(buf+44,2); CHECK(ub_aud_cbr_probe(buf,n,size,&c)); le32(buf+44,0);
+  le32(buf+n-4,1920); CHECK(ub_aud_cbr_probe(buf,n,size,&c)); le32(buf+n-4,UINT32_MAX);
+  le64(buf+28,0); CHECK(ub_aud_cbr_probe(buf,n,size,&c)); le64(buf+28,bytes);
+  buf[12]='x'; CHECK(ub_aud_cbr_probe(buf,n,size,&c));
+ }
 }
 int main(int argc, const char **argv) {
  if (argc!=5) return 2;

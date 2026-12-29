@@ -148,20 +148,6 @@
       "note": "WriterSendDummyPacket. Stock 1.82 and 1.85, confirmed. Seamless call 0x1378f0 after CNT or SML, flush 0x13790a with kind 4. Only a Helper Loader 1 transition with a stale tag needs the SML reset."
     },
     {
-      "target": "0x640b4",
-      "replacement": "ub_hook_aud_user_event",
-      "original_pointer": "ub_original_aud_user_event",
-      "prototype": "uint32_t fn(uint32_t mm_id,uint32_t event,uint32_t keytype,uint32_t *data)",
-      "note": "API_ProcessUserEvent (mm_id, event, keytype, {stream, 0}): checks mm_id against the open session (0x89e104, 1.85 0x89e1f4), then call_request 0x63d40. Stock 1.82 and 1.85, confirmed: the slot 0x89e164 (1.85 0x89e254) holds MMEX's wrapper 0x877a4 from every open (0x87a14), so every user operation of apl_bdv (55 functions, events 1-0x30) reaches this entry inside the MMEX mutex; event 0x10 comes only from the AUDIO handler 0x56cf0 (0x56d84, 0x56dfa), which steps to the next candidate on 0x91000003. HDMV SetStream and BD-J change audio through BDROM_PCE_ChangeAudio 0x8b18c, never here. The hook answers from its atomic key word only; Helper's own select (st_select) calls the original pointer. Prologue push.w {r4-r9,lr}, identical in both builds."
-    },
-    {
-      "target": "0x8b18c",
-      "replacement": "ub_hook_aud_pce_change",
-      "original_pointer": "ub_original_aud_pce_change",
-      "prototype": "uint32_t fn(uint32_t pce_id,uint32_t stream)",
-      "note": "BDROM_PCE_ChangeAudio (pce_id, stream): the one entry of every live audio change, before PCE's api_lock (0x8af0c8, 1.85 0x8af1b8) and 0x93c6c. Stock 1.82 and 1.85, confirmed: four BL callers, no pointer to it: 0x7ad4e MM (pce_id 3: the AUDIO key, Soundtrack, HTTP and CEC, Helper's own select), 0xcb0d2 MVM (pce_id 1: HDMV SetStream and SetStreamSS), 0x177804 and 0x177832 BD-J JMF (pce_id 2); the ids are constants of BDROM_PCE_LB_OpenHDMV 0xa3918, OpenBDJ 0xa39fc, OpenOther 0xa3ae0. While the key word's lock bit is set the hook answers a pce_id 1 or 2 call 0, stock's own answer when PSR1 already names the stream (no [bC]SND cb; BD-J 0x1777d8 returns at once, HDMV err_pce2mvm(0) = 0 and the other streams of SetStream still run). Prologue push {r4-r7,lr}; mov r5,r0; movw r0,#imm (8 bytes, no PC-relative operand), identical in both builds but the immediate."
-    },
-    {
       "target": "0x55014",
       "replacement": "ub_hook_hdmi_event",
       "original_pointer": "ub_original_hdmi_event",
@@ -188,6 +174,69 @@
       "original_pointer": "ub_original_aud_kinds",
       "prototype": "uint32_t fn(void)",
       "note": "Stock 1.82 and 1.85, confirmed: notes what kinds of main and secondary stream the record 0xb3b674 (1.85 0xb3b764) names; its answer is not used. Eight callers, seven at a START. After the change's call (0x115f9c) Loader 1 and its writer count as not in use when our track leaves its SubPath and none takes its place."
+    },
+    {
+      "target": "0xce154",
+      "replacement": "ub_hook_aud_list",
+      "original_pointer": "ub_original_aud_list",
+      "prototype": "uint32_t fn(uint32_t c,uint32_t l,uint32_t pl,uint32_t pi,uint8_t *b)",
+      "note": "Stock 1.82/1.85: SI reads the authored count at +1."
+    },
+    {
+      "target": "0x25e050",
+      "replacement": "ub_hook_aud_sub",
+      "original_pointer": "ub_original_aud_sub",
+      "prototype": "uint32_t fn(int16_t *q,void *ctx)",
+      "note": "Stock 1.82/1.85: SI indexed SubPath type, signed index at +20."
+    },
+    {
+      "target": "0xc51a4",
+      "replacement": "ub_hook_aud_count",
+      "original_pointer": "ub_original_aud_count",
+      "prototype": "uint32_t fn(uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b)",
+      "note": "Stock 1.82/1.85: Audio chooser count at +1."
+    },
+    {
+      "target": "0x98fe4",
+      "replacement": "ub_hook_aud_attr",
+      "original_pointer": "ub_original_aud_attr",
+      "prototype": "uint32_t fn(uint32_t id,uint32_t pl,uint32_t pi,uint8_t *b)",
+      "note": "Stock 1.82/1.85: PI attributes for BD-J at +10."
+    },
+    {
+      "target": "0x93c6c",
+      "replacement": "ub_hook_aud_pce_change",
+      "original_pointer": "ub_original_aud_pce_change",
+      "prototype": "uint32_t fn(uint32_t id,uint32_t x)",
+      "note": "Stock 1.82/1.85: PCE ChangeAudio inside the API lock."
+    },
+    {
+      "target": "0xbab58",
+      "replacement": "ub_hook_aud_pb",
+      "original_pointer": "ub_original_aud_pb",
+      "prototype": "uint32_t fn(uint32_t *p)",
+      "note": "Stock 1.82/1.85: PB ChangeAudio, mode and primary/secondary words."
+    },
+    {
+      "target": "0xbb4e4",
+      "replacement": "ub_hook_aud_set",
+      "original_pointer": "ub_original_aud_set",
+      "prototype": "void fn(uint32_t *p)",
+      "note": "Stock 1.82/1.85: PB start and search copy ten stream words."
+    },
+    {
+      "target": "0xad808",
+      "replacement": "ub_hook_aud_mm",
+      "original_pointer": "ub_original_aud_mm",
+      "prototype": "void fn(const uint32_t *p)",
+      "note": "Stock 1.82/1.85: MM stream notification, type 2."
+    },
+    {
+      "target": "0xae158",
+      "replacement": "ub_hook_aud_play",
+      "original_pointer": "ub_original_aud_play",
+      "prototype": "void fn(uint32_t pl,const uint32_t *p)",
+      "note": "Stock 1.82/1.85: MM playback record, type 6."
     }
   ],
   "bindings": [
@@ -215,6 +264,11 @@
       "symbol": "ub_precision_pce_state",
       "value": "0x89e594",
       "note": "Authoritative uint32 PCE state. Native getters 0xb50f8,0xb5270,0xb5258 distinguish state6=activeplay,7=pause,8=discSTILL. Only state7 authorizes paused waiting; other states retain active queries. Never substitute the MM readiness enum or unchanged time."
+    },
+    {
+      "symbol": "ub_aud_bind_current_mode",
+      "value": "0xb3a358",
+      "note": "Stock 1.82 and 1.85 (0xb3a448), confirmed: primary mode committed at 0x115ba4 after successful control. Read only."
     },
     {
       "symbol": "ub_aud_bind_fast13",
@@ -317,16 +371,6 @@
       "note": "Return address of the audio start's getter call (bl at 0x109596 in 0x109578); equal in both builds."
     },
     {
-      "symbol": "ub_aud_bind_audio_current",
-      "value": "0xaf13bc",
-      "note": "Stock 1.82 and 1.85 (0xaf14ac), confirmed: the AUDIO current-track word 0x56cf0 walks from, PCE's PSR1 mirror, written only by APL_MEDA_BDV_cb_NotifyInfo 0x626ac at 0x629fa. Read once per AUDIO candidate by ub_hook_aud_user_event, never written."
-    },
-    {
-      "symbol": "ub_aud_bind_audio_count",
-      "value": "0xaf1708",
-      "note": "Stock 1.82 and 1.85 (0xaf17f8), confirmed: the AUDIO track count 0x56cf0 wraps at (readers 0x56d1e, 0x56dbc), the playing PlayItem's STN number_of_primary_audio_stream_entries, written only by the PlayItem callback 0x62bfc at 0x62c20 (a composed playlist's discs + 2; the previous playlist's until its first PlayItem record). Read once per AUDIO candidate, never written."
-    },
-    {
       "symbol": "ub_aud_bind_avd_ids",
       "value": "0x89e5f0",
       "note": "Stock 1.82 and 1.85, confirmed. Primary destination at 0x10c4b2/0x10c4ba, passed to AVD_Open at 0x10c4cc. Read ids[0] only."
@@ -385,6 +429,56 @@
       "symbol": "ub_aud_bind_writer1_use",
       "value": "0xb3a554",
       "note": "Stock 1.82 and 1.85, confirmed: Loader 1's writer, as ub_aud_bind_loader1_use."
+    },
+    {
+      "symbol": "ub_original_aud_user_event",
+      "value": "0x640b5",
+      "note": "Stock 1.82/1.85: API_ProcessUserEvent behind MMEX."
+    },
+    {
+      "symbol": "ub_aud_bind_status",
+      "value": "0xb4ea9",
+      "note": "Stock 1.82/1.85: PCE status."
+    },
+    {
+      "symbol": "ub_aud_bind_stop",
+      "value": "0xb5111",
+      "note": "Stock 1.82/1.85: PCE stopped."
+    },
+    {
+      "symbol": "ub_aud_bind_common",
+      "value": "0xa569d",
+      "note": "Stock 1.82/1.85: PCE common status."
+    },
+    {
+      "symbol": "ub_aud_bind_post",
+      "value": "0xb3659",
+      "note": "Stock 1.82/1.85: STChange queue."
+    },
+    {
+      "symbol": "ub_aud_bind_pb_audio",
+      "value": "0x8b788c",
+      "note": "Stock 1.82/1.85: PB primary."
+    },
+    {
+      "symbol": "ub_aud_bind_psr1",
+      "value": "0xb35b20",
+      "note": "Stock 1.82/1.85: logical primary."
+    },
+    {
+      "symbol": "ub_aud_bind_si_ra",
+      "value": "0x25e410",
+      "note": "Stock 1.82/1.85: SI title return."
+    },
+    {
+      "symbol": "ub_aud_bind_item_ra",
+      "value": "0x25eb46",
+      "note": "Stock 1.82/1.85: SI PlayItem return."
+    },
+    {
+      "symbol": "ub_aud_bind_choice_ra",
+      "value": "0xaa748",
+      "note": "Stock 1.82/1.85: primary chooser return."
     }
   ],
   "variants": [
@@ -412,12 +506,19 @@
         "ub_hook_avl_avd_close": "0x10a94c",
         "ub_hook_aud_getter": "0x101170",
         "ub_hook_aud_wtr_dummy": "0x1348f8",
-        "ub_hook_aud_user_event": "0x640b4",
-        "ub_hook_aud_pce_change": "0x8b18c",
         "ub_hook_hdmi_event": "0x55014",
         "ub_hook_aud_change": "0x10bdf8",
         "ub_hook_aud_unmixed": "0x11e140",
-        "ub_hook_aud_kinds": "0x10fec8"
+        "ub_hook_aud_kinds": "0x10fec8",
+        "ub_hook_aud_list": "0xce154",
+        "ub_hook_aud_sub": "0x25e050",
+        "ub_hook_aud_count": "0xc51a4",
+        "ub_hook_aud_attr": "0x98fe4",
+        "ub_hook_aud_pce_change": "0x93c6c",
+        "ub_hook_aud_pb": "0xbab58",
+        "ub_hook_aud_set": "0xbb4e4",
+        "ub_hook_aud_mm": "0xad808",
+        "ub_hook_aud_play": "0xae158"
       },
       "bindings": {
         "ub_native_get_media_time": "0x655a5",
@@ -425,6 +526,7 @@
         "ub_precision_mm_state": "0x8abce8",
         "ub_precision_pce_state": "0x89e684",
         "ub_gll_layer1_surface": "0x926b70",
+        "ub_aud_bind_current_mode": "0xb3a448",
         "ub_aud_bind_fast13": "0xb3b804",
         "ub_aud_bind_trick": "0xb3b808",
         "ub_bdv_mmex_mutex": "0x8af060",
@@ -445,8 +547,6 @@
         "ub_aud_bind_avbuf_id": "0xb3a210",
         "ub_aud_bind_subpath_type": "0xb3b776",
         "ub_aud_bind_getter_start_ra": "0x10959a",
-        "ub_aud_bind_audio_current": "0xaf14ac",
-        "ub_aud_bind_audio_count": "0xaf17f8",
         "ub_aud_bind_avd_ids": "0x89e6e0",
         "ub_aud_bind_start_ra": "0x130178",
         "ub_aud_bind_pts_entry1": "0xb3a388",
@@ -458,9 +558,19 @@
         "ub_aud_bind_left_ra": "0x115fa0",
         "ub_aud_bind_sub_path": "0xb3b75c",
         "ub_aud_bind_loader1_use": "0xb3a870",
-        "ub_aud_bind_writer1_use": "0xb3a644"
+        "ub_aud_bind_writer1_use": "0xb3a644",
+        "ub_original_aud_user_event": "0x640b5",
+        "ub_aud_bind_status": "0xb4ea9",
+        "ub_aud_bind_stop": "0xb5111",
+        "ub_aud_bind_common": "0xa569d",
+        "ub_aud_bind_post": "0xb3659",
+        "ub_aud_bind_pb_audio": "0x8b797c",
+        "ub_aud_bind_psr1": "0xb35c10",
+        "ub_aud_bind_si_ra": "0x25e410",
+        "ub_aud_bind_item_ra": "0x25eb46",
+        "ub_aud_bind_choice_ra": "0xaa748"
       },
-      "note": "Stock 1.85 compared with 1.82. The callback, getter and queue wrapper retain their code addresses, control flow and ABI. Absolute data immediates shift by +0xf0. The first four hook bytes are identical (2d e9 f8 4f). The getter's MM id and dispatcher state literals are verified statically for both versions. Physical 1.85 hardware remains untested. The IFO, clip path, allocation, packet count, reader, playback mode and attribute hooks have the same code addresses in both builds (first 16 bytes checked). Data bindings shift by +0xf0 in apl_bdv (FsAvRead 0x104210 and FsAllocAVBuf 0x103c34). BDROM_PCE_ChangeAudio 0x8b18c: the same address and prologue, its movw immediate 0xf0c8 becomes 0xf1b8 (data +0xf0)."
+      "note": "Stock 1.85 compared with 1.82. The callback, getter and queue wrapper retain their code addresses, control flow and ABI. Absolute data immediates shift by +0xf0. The first four hook bytes are identical (2d e9 f8 4f). The getter's MM id and dispatcher state literals are verified statically for both versions. Physical 1.85 hardware remains untested. The IFO, clip path, allocation, packet count, reader, playback mode and attribute hooks have the same code addresses in both builds (first 16 bytes checked). Data bindings shift by +0xf0 in apl_bdv (FsAvRead 0x104210 and FsAllocAVBuf 0x103c34)."
     }
   ],
   "lifecycle": "One resident server thread per apl_bdv process, started after injection by the stock clock callback or by a playlist open with audio selection enabled. Native API calls are serialized by its existing MM worker; errors/teardown discard samples. Every MM request passes the MM gate (mm_gate.c): MMEX by trylock, the slot free, no stream change or StartPlay pending, the guard patch in place; a refusal is a failed sample. API_Close waits for the server's in-flight request and refuses new ones, so no request can reach the MM queue during worker teardown. The payload must remain resident while a native request can still be pending. External audio: every reserve hook is the original until the controller starts the feature (arena, descriptors) and enables injection; no load exists before that."

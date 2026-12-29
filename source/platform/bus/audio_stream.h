@@ -6,6 +6,11 @@
 #include "platform/bus/frame.h"
 
 enum { AS_PROBE=10, AS_PCM=12, AS_CODED=14, AS_INPUT=16, AS_MAX=61592, AS_PART=61440 };
+/* CODED: lo, hi, room, AU ticks, cold. Each part states offset, first PTS,
+ * flags, packet count and byte count. The last part of a timed run ends
+ * with a 16-bit length per packet. One second at 480 ticks plus seek slack. */
+enum { AS_CODED_REQUEST=23, AS_CODED_HEADER=16, AS_PACKETS=192, AS_CHUNK=AS_PART-2*AS_PACKETS,
+       AS_LAST=1, AS_EOF=2, AS_GAP=4, AS_TIMED=8 };
 struct ub_stream {
  int fd;
  uint32_t seq, input;

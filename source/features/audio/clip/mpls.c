@@ -270,7 +270,7 @@ int ub_clip_mpls_compose(const uint8_t *src, const struct ub_clip_mpls *m, uint3
    a.coding = UB_CLIP_DECL_CODING;
    a.presentation = UB_CLIP_DECL_PRESENTATION;
    a.fs = UB_CLIP_DECL_FS;
-   memcpy(a.lang, "und", 3);
+   memcpy(a.lang, UB_CLIP_DECL_LANG, 3);
    ub_clip_gr_stn_audio(&w, &a);
   }
   copy(&w, src, p->ins, p->stn + 2u + p->stn_len);

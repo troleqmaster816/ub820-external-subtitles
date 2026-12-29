@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include "features/subtitles/model/item_rows.h"
 #include "features/subtitles/ui/sub_link.h"
 #include "features/subtitles/ui/links.h"
 #include "platform/ui/ui_bus.h"
@@ -28,11 +29,11 @@ static struct {
  uint32_t status_bad, status_bad_server;   /* STATUS bodies that did not decode; the engine whose first one was logged */
  int have_cat; struct ub_sub_cat cat;  /* the latest CATALOGUE topic */
  /* the complete catalogue: the revision whose items were all read, its items */
- uint32_t have_rev,count,kind; char dir[UB_PATH_BYTES]; struct ub_item items[UB_MAX_ITEMS];   /* kind: the CATALOGUE's, with its items */
+ struct ub_sub_cat done; struct ub_item *items;
  /* the page walk in flight: its query, the engine incarnation it was asked of, the revision it reads, the items so far */
- uint32_t walk_ticket,walk_server,walk_rev,walk_n; struct ub_item walk[UB_MAX_ITEMS];
+ uint32_t walk_ticket,walk_server,walk_rev,walk_n; struct ub_item *walk;
  /* the latest listing asked: its query, its id (the controller's), the incarnation it is of; its end to report */
- uint32_t list_ticket,list_id,list_server; int list_state;   /* 0 none, 1 asked, 2 listing, 3 done, 4 lost */
+ uint32_t list_ticket,list_id,list_server; int list_state;   /* 0 none, 1 asked, 2 listing, 3 done, 4 lost, 5 no memory */
  struct { int want,flat,audio; char path[UB_SUB_LIST_PATH_MAX + 1u]; } list_next;
  char subdir[UB_PATH_BYTES];
  int have_offer; uint32_t offer_gen; struct ub_enc_choice offer;
@@ -101,13 +102,13 @@ static void walk_page(uint32_t cursor, uint32_t rev) {
 }
 /* a catalogue newer than the one read: its pages, once no listing query of the op runs (one walk per op) */
 static void walk_kick(void) {
- if (sl.walk_ticket || sl.list_ticket || !sl.have_cat || sl.cat.rev == sl.have_rev || sl.link != UB_BUS_LINK_READY) return;
+ if (sl.walk_ticket || sl.list_ticket || !sl.have_cat || sl.cat.rev == sl.done.rev || sl.link != UB_BUS_LINK_READY) return;
  sl.walk_n = 0; sl.walk_rev = sl.cat.rev;
  walk_page(0, sl.walk_rev);
 }
 static void list_track(void) {
  if (sl.list_state != 2 || !sl.have_cat) return;
- if (sl.cat.list_id == sl.list_id) { if (sl.cat.rev == sl.have_rev) sl.list_state = 3; }
+ if (sl.cat.list_id == sl.list_id) { if (sl.cat.rev == sl.done.rev) sl.list_state = 3; }
  else if (sl.cat.pending_id != sl.list_id) sl.list_state = 4;   /* another listing took its place */
 }
 static void list_send(int flat, const char *path) {
@@ -129,9 +130,17 @@ static void walk_answer(int32_t result, uint8_t restarted, const uint8_t *body, 
  rev = ub_bus_get32(body); next = ub_bus_get32(body + 4); n = ub_bus_get16(body + 8); bytes = ub_bus_get16(body + 10);
  if (restarted || !sl.walk_n) { sl.walk_n = 0; sl.walk_rev = rev; }   /* the bus walked again from 0: another revision */
  if (rev != sl.walk_rev || bytes != len - UB_SUB_PAGE_HDR) { sl.walk_n = 0; return; }
+ if (!sl.have_cat || rev != sl.cat.rev || sl.walk_n + n > sl.cat.count) return;
+ if (n && !ub_item_rows(&sl.walk)) {
+  sl.walk_n = 0; sl.have_cat = 0;   /* nothing is read again until the next CATALOGUE topic */
+  if (sl.list_state == 2 && sl.list_server == sl.server && sl.list_id == sl.cat.list_id) {
+   sl.list_state = 5; sl.done = sl.cat; sl.done.rev = sl.done.count = 0;
+   sl.done.result = UB_IO_ERROR; memcpy(sl.done.message, UB_LIST_MEMORY, sizeof UB_LIST_MEMORY);
+  }
+  return;
+ }
  for (uint32_t i = 0; i < n; i++) {
   unsigned used;
-  if (sl.walk_n >= UB_MAX_ITEMS) return;   /* more than a catalogue holds: malformed, dropped */
   used = ub_sub_item_get(body + at, len - at, &sl.walk[sl.walk_n]);
   if (!used || (sl.walk[sl.walk_n].kind!=UB_KIND_DIR &&
       (sl.walk[sl.walk_n].kind==UB_KIND_AUDIO)!=(sl.cat.kind>=UB_LIST_AUDIO_FOLDER))) { sl.walk_n = 0; return; }
@@ -142,11 +151,10 @@ static void walk_answer(int32_t result, uint8_t restarted, const uint8_t *body, 
   if (sl.list_next.want) { sl.walk_n = 0; return; }   /* a listing asked meanwhile goes first; the walk starts again after it */
   walk_page(next, sl.walk_rev); return;
  }
- if (sl.have_cat && sl.cat.rev == sl.walk_rev) {   /* complete, and still the catalogue the topic names */
-  memcpy(sl.items, sl.walk, sizeof sl.walk[0] * sl.walk_n);
-  sl.count = sl.walk_n; sl.have_rev = sl.walk_rev; sl.kind = sl.cat.kind;
-  memcpy(sl.dir, sl.cat.dir, sizeof sl.dir);
-  if (sl.kind<UB_LIST_AUDIO_FOLDER) memcpy(sl.subdir,sl.dir,sizeof sl.dir);
+ if (sl.walk_n == sl.cat.count) {   /* only the complete matching walk replaces the displayed revision */
+  struct ub_item *read = sl.walk; sl.walk = sl.items; sl.items = read;
+  sl.done = sl.cat;
+  if (sl.done.kind<UB_LIST_AUDIO_FOLDER) memcpy(sl.subdir,sl.done.dir,sizeof sl.done.dir);
  }
 }
 static void list_answer(int32_t result, const uint8_t *body, uint16_t len) {
@@ -175,9 +183,8 @@ static void on_link(uint32_t state, uint32_t resumed, uint32_t server_role) {
  sl.have_room_engine = sl.have_room_shown = 0;
  /* a new engine (bdplay incarnation): nothing of the old one answers for it; what we queued for it is given up */
  if (!++sl.server) sl.server = 1;
- sl.have_status = sl.have_cat = sl.have_offer = 0; sl.have_rev = 0; sl.count = 0; sl.walk_n = 0;
+ sl.have_status = sl.have_cat = sl.have_offer = 0; sl_zero(&sl.done, sizeof sl.done); sl.walk_n = 0;
  sl.subdir[0]=0;
- sl.kind = UB_LIST_FOLDER; sl.dir[0] = 0;   /* the old incarnation's list is not this one's (its kind and folder go with it) */
  /* a page request still out stays the client's (bus.h ub_bus_query: asked again of the new engine) and its op's walk
   * slot with it: its ticket is kept, so no walk or listing of the op goes before its answer (the client would refuse
   * it), and that answer is not taken (walk_answer: another engine's walk) */
@@ -202,7 +209,7 @@ static void on_topic(uint16_t topic, const uint8_t *body, uint16_t len) {
   struct ub_sub_cat c;
   if (ub_sub_cat_get(body, len, &c)) return;
   sl.cat = c; sl.have_cat = 1;
-  if (!c.rev) { sl.have_rev = 0; sl.count = 0; sl.kind = c.kind; memcpy(sl.dir, c.dir, sizeof sl.dir); }   /* nothing listed yet */
+  if (!c.rev || (c.rev == sl.done.rev && c.count == sl.done.count && c.kind == sl.done.kind)) sl.done = c;   /* same rows, e.g. a busy answer */
   list_track(); walk_kick(); return;
  }
  if (topic == UB_SUB_T_ENC_OFFER) { uint32_t g; struct ub_enc_choice r; if (!ub_sub_offer_get(body, len, &g, &r)) { sl.offer = r; sl.offer_gen = g; sl.have_offer = 1; } return; }
@@ -271,14 +278,14 @@ void sub_link_view(struct sub_view *v) {
  v->sync_ms = s->sync_ms; v->sync_gen = s->sync_gen; v->sync_window = !!(s->flags & UB_SUB_F_SYNC_WINDOW); v->sync_lines = !!(s->flags & UB_SUB_F_SYNC_LINES);
  v->recover_engine = s->recover_engine; v->recover_session = s->recover_session; v->text_session = s->text_session; v->text_encoding = s->text_encoding;
  memcpy(v->current, s->current, sizeof v->current);
- if(sl.kind>=UB_LIST_AUDIO_FOLDER){
+ if(sl.done.kind>=UB_LIST_AUDIO_FOLDER){
   memcpy(v->dir,sl.subdir,sizeof v->dir);
   return;
  }
- v->cat_rev = sl.have_rev; v->count = sl.count; v->list_kind = sl.kind;
- memcpy(v->dir, sl.dir, sizeof v->dir);
- memcpy(v->items, sl.items, sizeof sl.items[0] * sl.count);
- if (sl.have_cat) { v->result = sl.cat.result; memcpy(v->message, sl.cat.message, sizeof v->message); }
+ v->cat_rev = sl.done.rev; v->count = sl.done.count; v->list_kind = sl.done.kind;
+ memcpy(v->dir, sl.done.dir, sizeof v->dir);
+ v->items = sl.items;
+ v->result = sl.done.result; memcpy(v->message, sl.done.message, sizeof v->message);
 }
 int sub_link_send(uint16_t op, const void *body, uint16_t len, uint32_t key, uint32_t give_up_ms, uint32_t *ticket) {
  int slot = -1, rc;
@@ -321,6 +328,7 @@ static int list_end(void) {
  if (sl.list_state == 2 && sl.list_server != sl.server) sl.list_state = 4;
  if (sl.list_state == 3) { sl.list_state = 0; return 1; }
  if (sl.list_state == 4) { sl.list_state = 0; return -1; }
+ if (sl.list_state == 5) { sl.list_state = 0; return -2; }
  return 0;
 }
 int sub_link_listing(void) { return sl.list_state == 1 || sl.list_state == 2; }
@@ -328,9 +336,9 @@ int sub_link_listed(void){return sl.list_next.audio?0:list_end();}
 int sub_link_audio_list(int flat,const char *path){return list_request(1,flat,path);}
 int sub_link_audio_end(void){return sl.list_next.audio?list_end():-1;}
 const struct ub_sub_cat *sub_link_audio(const struct ub_item **rows){
- if(!sub_link_up() || !sl.have_cat || !sl.have_rev || sl.have_rev!=sl.cat.rev ||
-    sl.cat.list_id!=sl.list_id || sl.kind<UB_LIST_AUDIO_FOLDER || sl.kind!=sl.cat.kind ||
-    sl.list_server!=sl.server || sl.cat.count!=sl.count || !sl.list_next.audio || sub_link_listing())return NULL;
+ if(!sub_link_up() || !sl.have_cat || !sl.done.rev || sl.done.rev!=sl.cat.rev ||
+    sl.cat.list_id!=sl.list_id || sl.done.kind<UB_LIST_AUDIO_FOLDER || sl.done.kind!=sl.cat.kind ||
+    sl.list_server!=sl.server || sl.cat.count!=sl.done.count || !sl.list_next.audio || sub_link_listing())return NULL;
  *rows=sl.items;
  return &sl.cat;
 }
@@ -460,6 +468,7 @@ void sub_link_test_drain(void) { struct ub_bus_client_event ev; if (sl_test_send
 void sub_link_test_reset(void) {
  /* a link the menu's loop holds as a source keeps its client and source (the loop reaches them); the rest is reset */
  int attached = sl.attached;
+ struct ub_item *items=sl.items,*walk=sl.walk;
  for (unsigned i = 0; i < SL_ROOM_PV; i++) if (sl.pv[i].used && !ub_bus_blob_none(&sl.pv[i].ref)) ub_bus_blob_drop(&sl.pv[i].ref);
  if (sl.started && !attached && !sl_test_send) ub_bus_client_close(&sl.c);
  sl_test_send = 0; sl_test_list = 0; sl_test_page = 0;
@@ -467,6 +476,7 @@ void sub_link_test_reset(void) {
   size_t keep = offsetof(__typeof__(sl), link);
   memset((char *)&sl + keep, 0, sizeof sl - keep);
  } else memset(&sl, 0, sizeof sl);
+ sl.items=items; sl.walk=walk;
 #ifdef UB_SUBTITLE_ENC_CORE
  memset(&en, 0, sizeof en);
 #endif

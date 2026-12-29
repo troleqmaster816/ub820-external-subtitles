@@ -11,8 +11,8 @@ FLAGS = ('--disable-everything --disable-autodetect --disable-network --disable-
          '--disable-gpl --disable-nonfree --disable-version3 --disable-avdevice --disable-avfilter '
          '--disable-swscale --enable-swresample --disable-postproc --disable-pthreads '
          '--disable-w32threads --disable-os2threads --enable-small '
-         '--enable-decoder=flac,mp3float,mp2float,opus,vorbis,aac,aac_latm,alac,ac3,eac3,dca,truehd,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le '
-         '--enable-demuxer=flac,mp3,ogg,aac,loas,ac3,eac3,dts,truehd,wav,w64,matroska,mov '
+         '--enable-decoder=flac,mp3float,mp2float,opus,vorbis,aac,aac_latm,alac,ac3,eac3,dca,truehd,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_f64le,pcm_s16be,pcm_s24be,pcm_s32be '
+         '--enable-demuxer=flac,mp3,ogg,aac,loas,ac3,eac3,dts,truehd,wav,w64,matroska,mov,aiff '
          '--enable-parser=flac,mpegaudio,opus,vorbis,aac,aac_latm,ac3,dca,mlp --disable-runtime-cpudetect').split()
 
 def trim_fft(src):

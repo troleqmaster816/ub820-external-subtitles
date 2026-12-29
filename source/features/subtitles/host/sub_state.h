@@ -23,7 +23,7 @@ struct ub_sub_state {
  int32_t result;
  uint32_t enabled,active,count;
  char current[UB_PATH_BYTES],dir[UB_PATH_BYTES],message[128];
- struct ub_item items[UB_MAX_ITEMS];
+ struct ub_item *items;               /* the published rows, count of them */
  /* the catalogue's own answer: its revision (+1 at every list installed), the listing it answers (its io ticket),
   * the listing in flight, its result and line */
  uint32_t cat_rev,cat_list,cat_pending,cat_kind; int32_t cat_result; char cat_message[128];

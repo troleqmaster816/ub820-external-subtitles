@@ -67,7 +67,7 @@ int (*ub_original_aud_unmixed)(void);
 uint32_t (*ub_original_aud_kinds)(void);
 uint32_t (*ub_original_avl_avd_open)(int);
 uint32_t (*ub_original_avl_avd_close)(int);
-/* API_ProcessUserEvent 0x640b4 (mm_id, event, keytype, data[2]) */
+/* Stock 1.82/1.85 API_ProcessUserEvent 0x640b4 (mm_id, event, keytype, data[2]) */
 uint32_t (*ub_original_aud_user_event)(uint32_t, uint32_t, uint32_t, uint32_t *);
 
 /* bindings (the manifest, per firmware) */
@@ -88,6 +88,9 @@ uint8_t *ub_aud_bind_loader_mutex;                /* 0xb45670 (1.85 0xb45760), +
 uint8_t *ub_aud_bind_reader_mutex;                /* 0xb3a100 (1.85 0xb3a1f0), + n * 0x50 */
 volatile uint8_t *ub_aud_bind_avbuf_id;           /* 0xb3a120 (1.85 0xb3a210), + n * 0x50 */
 volatile uint8_t *ub_aud_bind_subpath_type;       /* 0xb3b686 (1.85 0xb3b776) */
+/* Stock 1.82/1.85, 0xb3a358/0xb3a448. 0x115ba4 commits the primary mode after
+ * success. The requested speed at 0x105ccc can survive a refusal. */
+volatile const uint32_t *ub_aud_bind_current_mode;
 volatile const uint32_t *ub_aud_bind_fast13, *ub_aud_bind_trick;   /* 0xb3b714, 0xb3b718 (1.85 0xb3b804, 0xb3b808) */
 void *ub_aud_bind_getter_start_ra;                /* 0x10959a: return address of the start call 0x109596 */
 void *ub_aud_bind_change_ra;                      /* 0x11607c: return address of the change loop's call 0x116078 */
@@ -98,8 +101,13 @@ volatile const uint16_t *ub_aud_bind_record_audio;   /* 0xb3b696 (1.85 0xb3b786)
 void *ub_aud_bind_left_ra;                        /* 0x115fa0: return address of the change's call of 0x10fec8 */
 volatile const uint16_t *ub_aud_bind_sub_path;    /* 0xb3b66c (1.85 0xb3b75c): the main audio's SubPath, 0xffff none */
 volatile uint32_t *ub_aud_bind_loader1_use, *ub_aud_bind_writer1_use;   /* 0xb3a780, 0xb3a554 (1.85 0xb3a870, 0xb3a644): 2 not in use */
-/* stock's AUDIO current (PSR1 mirror, 0xaf13bc) and count (the PlayItem's STN primary audio entries, 0xaf1708) */
-volatile const uint32_t *ub_aud_bind_audio_current, *ub_aud_bind_audio_count;
+volatile const uint32_t *ub_aud_bind_pb_audio;
+volatile const uint8_t *ub_aud_bind_psr1;
+void *ub_aud_bind_si_ra, *ub_aud_bind_item_ra, *ub_aud_bind_choice_ra;
+uint32_t (*ub_aud_bind_status)(void), (*ub_aud_bind_stop)(void);
+uint32_t (*ub_aud_bind_common)(uint32_t, uint32_t *);
+void (*ub_aud_bind_post)(uint32_t);
+#define AUD_DEFERRED (1u<<16)
 #define AUD_EVENT_AUDIO 0x10u
 #define AUD_KEY_PRESS 1u
 #define AUD_MM_E_VK 0x910000ffu          /* BDROM_MM_E_VK (0x86db0's name for it) */
@@ -138,7 +146,7 @@ static uint32_t st_pce_state(void) { return ub_precision_pce_state ? __atomic_lo
 
 /* 0x11e140 returns 0 exactly while the mixing state (0xb3b708, 1.85 0xb3b7f8) is 1: a load and a compare */
 static int st_mixes(void) { return ub_original_aud_unmixed && !ub_original_aud_unmixed(); }
-static int st_off_speed(void) { return ub_aud_bind_fast13 && ub_aud_bind_trick && (*ub_aud_bind_fast13 || *ub_aud_bind_trick); }
+static int st_off_speed(void) { return *ub_aud_bind_current_mode || *ub_aud_bind_fast13 || *ub_aud_bind_trick; }
 
 /* Stock 1.82/1.85, confirmed: apl_bdv 0x10c460 and 0x10a94c enclose
  * every open and close, including cleanup. Each successful channel holds
@@ -316,12 +324,28 @@ static int st_select(uint32_t stream, const struct ub_aud_fence *f, uint32_t *rc
  if (id && !ub_aud_fence_holds(&aud, f, id)) { ub_bdv_mm_leave(); return 1; }
  if (id) {
   uint64_t at;
-  if (__atomic_load_n(&aud.host.running,__ATOMIC_ACQUIRE) != AH_NEW &&
-      (UB_AUD_SELECT_TIME(&at) || !ub_ah_claim(&aud,stream,id,at))) {
+  int running = __atomic_load_n(&aud.host.running,__ATOMIC_ACQUIRE) != AH_NEW;
+  if (running && aud.host.grant.from.binding && aud.stock->off_speed()) {
    ub_bdv_mm_leave();
-   return 1;
+   return UB_AUD_SEL_SPEED;
   }
+  if (running &&
+      (UB_AUD_SELECT_TIME(&at) || !ub_ah_claim(&aud,stream,id,at))) {
+   const struct ub_ac_grant *g = &aud.host.grant;
+   int follow = g->binding && !g->from.binding && ub_aud_fence_holds(&aud,f,id) &&
+                !__atomic_load_n(&aud.host.permit,__ATOMIC_ACQUIRE);
+   ub_bdv_mm_leave();
+   return follow ? -1 : 1;
+  }
+  /* MMEX serializes all viewer submissions with this one, including our
+   * returns. Only an explicit refusal before PB can be retried. */
+  uint64_t call = (uint64_t)f->epoch<<32 | aud.host.grant.from.stream<<8 | stream;
+  __atomic_store_n(&aud.host.call,call,__ATOMIC_RELEASE);
   *rc = ub_original_aud_user_event(id, AUD_EVENT_AUDIO, AUD_KEY_PRESS, data);
+  if (__atomic_exchange_n(&aud.host.call,0,__ATOMIC_ACQ_REL) & AUD_DEFERRED) {
+   ub_bdv_mm_leave();
+   return -1;
+  }
   if (*rc == AUD_MM_E_VK) *rc = 0;
  }
  ub_bdv_mm_leave();
@@ -501,7 +525,7 @@ static int compose_mpls(void *reader, void *path, uint32_t mode, long number, ui
  err = errno;
  if (rc) goto done;
  /* the names are reserved only now, after the whole admission: a refusal here leaves stock's playlist */
- l = ub_aud_load_commit(&aud, m, g, first, mm_id);
+ l = ub_aud_load_commit(&aud, m, g, first, mm_id, (uint32_t)number);
  if (l == UB_AUD_NONE) { why = ub_aud_loads_full(&aud) ? H1_LOADS : ub_aud_disc_known(&aud) ? H1_NAMES : H1_DISC; goto refuse_opened; }
  /* The parser checked every PlayItem length. Never retain a pointer
   * into the playlist beyond the hook. */
@@ -765,24 +789,6 @@ uint32_t ub_hook_aud_set_segment_type(int n, uint32_t b, uint32_t c, uint32_t d,
 
 /* ---------------------------------------------------------------- AUDIO */
 
-/* Every user operation of apl_bdv reaches 0x640b4 inside MMEX (the slot's wrapper 0x877a4), AUDIO once per
- * candidate of stock's walk (0x56cf0, which steps on 0x91000003). Helper's own select calls the original.
- * Atomics only: no lock, log or controller access. A press leaving a reserve for a disc track is marked
- * before the original, since AVL's getter can run before it returns, and withdrawn when MM refuses it. */
-uint32_t ub_hook_aud_user_event(uint32_t mm, uint32_t event, uint32_t key, uint32_t *data) {
- if (event != AUD_EVENT_AUDIO || !data || !ub_aud_bind_audio_current || !ub_aud_bind_audio_count)
-  return ub_original_aud_user_event(mm, event, key, data);
- uint64_t mark = (uint64_t)mm << 32 | data[0];
- enum ub_ac_key k = ub_ac_key(__atomic_load_n(&aud.host.key, __ATOMIC_ACQUIRE), mm, event, key, data[0],
-                              *ub_aud_bind_audio_current, *ub_aud_bind_audio_count);
- if (k == AC_STEP) return k;
- if (k == AC_MARK) __atomic_store_n(&aud.host.mark, mark, __ATOMIC_RELEASE);
- uint32_t rc = ub_original_aud_user_event(mm, event, key, data);
- if (k == AC_MARK && rc && rc != AUD_MM_E_VK)
-  __atomic_compare_exchange_n(&aud.host.mark, &mark, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
- return rc;
-}
-
 /* 0x10bdf8 (decoder) in stock's change loop: a busy answer (4) is repeated without end under the AVL mutex, any other failure
  * drops the change (0x1162ee). So busy becomes 2 ("cannot change audio") after 5 s, or 1 s when our track has stalled or the
  * last change ended so: read before stock's own start call clears it, kept from the first busy answer on. No lock, no wait. */
@@ -800,7 +806,7 @@ uint32_t ub_aud_change_answer(struct ub_bdv_audio *a, int quick, uint32_t rc) {
 }
 uint32_t ub_hook_aud_change(int n) {
  int ours = !n && ready() && ((uintptr_t)__builtin_return_address(0) & ~(uintptr_t)1) == (uintptr_t)ub_aud_bind_change_ra;
- int quick = ours && ((__atomic_load_n(&aud.host.key, __ATOMIC_ACQUIRE) & 2u) || __atomic_load_n(&aud.host.facts.refused, __ATOMIC_ACQUIRE));
+ int quick = ours && (__atomic_load_n(&aud.host.quick, __ATOMIC_ACQUIRE) || __atomic_load_n(&aud.host.facts.refused, __ATOMIC_ACQUIRE));
  uint32_t rc = ub_original_aud_change(n);
  int saved = errno;
  if (ours) rc = ub_aud_change_answer(&aud, quick, rc);
@@ -808,16 +814,158 @@ uint32_t ub_hook_aud_change(int n) {
  return rc;
 }
 
-/* BDROM_PCE_ChangeAudio 0x8b18c (pce_id, stream): the disc's programs are pce_id 1 (HDMV) and 2 (BD-J), the viewer
- * and Helper's own select 3. While ours plays or is prepared (the key word's 4u) a program's change is held: answered
- * 0, stock's own no-op answer, and counted for the pass's record. Atomics only. */
-uint32_t (*ub_original_aud_pce_change)(uint32_t, uint32_t);
-uint32_t ub_hook_aud_pce_change(uint32_t pce, uint32_t stream) {
- if ((pce != 1u && pce != 2u) || !(__atomic_load_n(&aud.host.key, __ATOMIC_ACQUIRE) & 4u))
-  return ub_original_aud_pce_change(pce, stream);
- __atomic_store_n(&aud.host.held_what, pce << 16 | (stream & 0xffffu), __ATOMIC_RELAXED);
- __atomic_add_fetch(&aud.host.held, 1u, __ATOMIC_RELEASE);
- return 0;
+/* Stock 1.82/1.85: only playback sees the extra primary. The disc's
+ * choice, secondary combinations, Java events and resume image stay native. */
+uint32_t (*ub_original_aud_list)(uint32_t,uint32_t,uint32_t,uint32_t,uint8_t *);
+uint32_t (*ub_original_aud_count)(uint32_t,uint32_t,uint32_t,uint32_t,uint8_t *);
+uint32_t (*ub_original_aud_attr)(uint32_t,uint32_t,uint32_t,uint8_t *);
+uint32_t (*ub_original_aud_sub)(int16_t *,void *);
+uint32_t (*ub_original_aud_pce_change)(uint32_t,uint32_t);
+uint32_t (*ub_original_aud_pb)(uint32_t *);
+void (*ub_original_aud_set)(uint32_t *);
+void (*ub_original_aud_mm)(const uint32_t *);
+void (*ub_original_aud_play)(uint32_t,const uint32_t *);
+
+static uint64_t projection(void) { return __atomic_load_n(&aud.host.projection,__ATOMIC_ACQUIRE); }
+static uint32_t playlist(uint64_t s) { return (uint32_t)s >> 15; }
+static uint32_t discs(uint64_t s) { return (s >> 2) & 31; }
+static uint32_t output(uint64_t s) { return (s & 3) ? discs(s)+(s & 3) : 0; }
+static int reserve(uint64_t s, uint32_t x) { return discs(s) && x-discs(s)-1u < 2; }
+static void cap_audio(uint64_t s, uint32_t pl, uint8_t *n) {
+ if (discs(s) && pl == playlist(s) && *n > discs(s)) *n = (uint8_t)discs(s);
+}
+#define AUD_CALLER ((uintptr_t)__builtin_return_address(0) & ~(uintptr_t)1)
+uint32_t ub_hook_aud_list(uint32_t c,uint32_t l,uint32_t pl,uint32_t pi,uint8_t *b) {
+ uintptr_t ra = AUD_CALLER;
+ uint32_t rc = ub_original_aud_list(c,l,pl,pi,b);
+ if (ra == (uintptr_t)ub_aud_bind_si_ra || ra == (uintptr_t)ub_aud_bind_item_ra) cap_audio(projection(),pl,b+1);
+ return rc;
+}
+uint32_t ub_hook_aud_count(uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b) {
+ uintptr_t ra = AUD_CALLER;
+ uint32_t rc = ub_original_aud_count(pl,kind,pi,off,b);
+ if (!rc && ra == (uintptr_t)ub_aud_bind_choice_ra) cap_audio(projection(),pl,b+1);
+ return rc;
+}
+uint32_t ub_hook_aud_attr(uint32_t id,uint32_t pl,uint32_t pi,uint8_t *b) {
+ uint32_t rc = ub_original_aud_attr(id,pl,pi,b);
+ if (!rc && id == 2) cap_audio(projection(),pl,b+10);
+ return rc;
+}
+uint32_t ub_hook_aud_sub(int16_t *q,void *ctx) {
+ uint64_t s = projection();
+ int16_t i = q[10], n = (s>>7)&255;
+ if (!discs(s) || ((uint8_t *)q)[5]!=0x32 || (uint16_t)q[8]!=playlist(s) || i<n) return ub_original_aud_sub(q,ctx);
+ if (!n) { q[0]=q[1]=-1; return 0; }
+ q[10]=n+2;   /* the first missing row: stock's title information for BD-J (SI) then gives its own answer */
+ uint32_t rc = ub_original_aud_sub(q,ctx);
+ q[10]=i;
+ return rc;
+}
+
+/* 0xbb4e4 takes ten words by pointer. The caller still needs the original
+ * primary to commit PSR1, even when it restarts the same PlayItem. */
+void ub_hook_aud_set(uint32_t *p) {
+ uint64_t s = projection();
+ if (!output(s) && !reserve(s,p[0])) { ub_original_aud_set(p); return; }
+ uint32_t copy[10];
+ memcpy(copy,p,sizeof copy);
+ copy[0] = output(s) ? output(s) : 255;
+ ub_original_aud_set(copy);
+}
+
+static uint32_t physical(uint64_t s,uint32_t *change,uint32_t slot,int viewer) {
+ uint32_t epoch = s>>32;
+ /* The getter can run before return. Only the viewer leaves a departure
+  * mark. Do not clear the next load's mark on a late refusal. */
+ if (viewer) __atomic_store_n(&aud.host.mark,epoch,__ATOMIC_RELEASE);
+ uint32_t rc = ub_original_aud_pb(change);
+ if (!rc) {
+  uint64_t next = (s & ~UINT64_C(3)) | slot;
+  if (__atomic_compare_exchange_n(&aud.host.projection,&s,next,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) && slot)
+   __atomic_compare_exchange_n(&aud.host.mark,&epoch,0,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+ } else if (viewer) __atomic_compare_exchange_n(&aud.host.mark,&epoch,0,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+ return rc;
+}
+
+/* 0x93e7a -> 0xc5028 is the sole caller of 0xbab58, under the API
+ * mutex. Mode 0 includes secondary audio, mode 1 only the primary. */
+uint32_t ub_hook_aud_pb(uint32_t *p) {
+ uint64_t s = projection();
+ if (!discs(s)) return ub_original_aud_pb(p);
+ if (aud.host.program) {
+  if (p[1] > discs(s)) return 0xb0010002u;
+  if (output(s)) {
+   if (p[0] == 1) return 0;
+   uint32_t secondary[3] = {2,0,p[2]};
+   return ub_original_aud_pb(secondary);
+  }
+ }
+ return physical(s,p,0,output(s) && !aud.host.program && !__atomic_load_n(&aud.host.call,__ATOMIC_ACQUIRE));
+}
+
+/* 0x8b18c holds the API lock across 0x93c6c. PCE ids 1 and 2 are the
+ * disc's interpreters, 3 is MM. A stopped SetStream is for the next
+ * title (0xa5b9c -> 0xa5aec), so only PB checks a live program target. */
+uint32_t ub_hook_aud_pce_change(uint32_t id,uint32_t x) {
+ uint64_t s = projection(), call = id==3 ? __atomic_load_n(&aud.host.call,__ATOMIC_ACQUIRE) : 0;
+ if (call && ((call>>32)!=(s>>32) || (uint8_t)call!=x)) return 0xb0010004u;
+ if (!discs(s)) return ub_original_aud_pce_change(id,x);
+ int program = id==1 || id==2;
+ if (id==3 && !call && reserve(s,x)) return x==output(s) ? 0 : 0xb0010006u;
+ if (call && (*ub_aud_bind_pb_audio != (uint8_t)(call>>8) || (reserve(s,x) && st_pce_state()!=6))) {
+  if (reserve(s,x) && (uint8_t)(call>>8)<=discs(s))
+   __atomic_compare_exchange_n(&aud.host.call,&call,call|AUD_DEFERRED,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+  return 0xb0010004u;
+ }
+ if (id==3 && (reserve(s,x) || (output(s) && x && x<=discs(s) && *ub_aud_bind_psr1==x))) {
+  /* Stock's same-number request does not reach PB. It still has to
+   * leave an external output. A physical-only change posts normal type 2. */
+  switch (ub_aud_bind_status()) {
+   case 0: break;
+   case 2: return 0;
+   case 4: return 0xb0010006u;
+   case 1: case 3: return 0xb0010004u;
+   default: return 0xb0010005u;
+  }
+  uint32_t pos[6], rc = ub_aud_bind_common(id,pos);
+  if (rc) return rc;
+  if (ub_aud_bind_stop()) return 0;
+  uint32_t change[3] = {1,x,0}, slot = reserve(s,x) ? x-discs(s) : 0;
+  rc = physical(s,change,slot,!call);
+  if (!rc) ub_aud_bind_post(2);
+  return rc;
+ }
+ aud.host.program = program;
+ uint32_t rc = ub_original_aud_pce_change(id,x);
+ aud.host.program = 0;
+ return rc;
+}
+
+static void declared_audio(uint8_t *b) {
+ b[0]=UB_CLIP_DECL_CODING; b[1]=UB_CLIP_DECL_PRESENTATION; b[2]=UB_CLIP_DECL_FS;
+}
+#define AUD_LANG ((uint32_t)UB_CLIP_DECL_LANG[0]<<16 | (uint32_t)UB_CLIP_DECL_LANG[1]<<8 | UB_CLIP_DECL_LANG[2])
+/* MM alone receives these copies. 0xaeb48 and 0xaf1b4 build the
+ * records before the callback lock, from the disc's logical choice. */
+void ub_hook_aud_mm(const uint32_t *p) {
+ uint32_t x = output(projection());
+ if (!x || p[0]!=2) { ub_original_aud_mm(p); return; }
+ uint32_t m[0x120/4];
+ memcpy(m,p,sizeof m);
+ m[1]=x; m[2]=m[4]=AUD_LANG;
+ declared_audio((uint8_t *)(m+3));
+ ub_original_aud_mm(m);
+}
+void ub_hook_aud_play(uint32_t pl,const uint32_t *p) {
+ uint64_t s = projection();
+ if (!output(s) || p[0]!=6 || pl!=playlist(s)) { ub_original_aud_play(pl,p); return; }
+ uint32_t m[0x330/4];
+ memcpy(m,p,sizeof m);
+ m[0x2e8/4]=output(s); m[0x94/4]=AUD_LANG;
+ declared_audio((uint8_t *)m+0x56);
+ declared_audio((uint8_t *)m+0x90);
+ ub_original_aud_play(pl,m);
 }
 
 /* 0x55014 (app): stock's thread for the HDMI transmitter takes the next event, one call per event; 0: an event was

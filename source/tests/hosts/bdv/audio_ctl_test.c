@@ -73,14 +73,6 @@ static void steady(void) {
 static void flat(int n) {
  for (int i = 0; i <= n; i++) sample(3500000+i*50000,16,1+i/20,(i/20)*45000);
 }
-/* The controller's key word as audio_host.c publishes it for this live load. */
-static uint64_t word(void) {
- return c.live ? (uint64_t)load.mm<<32 | load.discs<<8 | (c.silent ? 2u : 0u) | 1u : 0;
-}
-static enum ub_ac_key key(uint32_t stream) {
- return ub_ac_key(word(),load.mm,0x10,1,stream,view.announced,10);
-}
-
 static void end_no_next_copy(void) {
  setup(); playing(1);
  c.bound[0].end=899999;
@@ -163,43 +155,39 @@ static void report_exactly_once(void) {
  ub_ac_failure(&c,1,1,AC_SOURCE); ub_ac_failure(&c,1,1,AC_DAMAGE);
  flat(60);
  CHECK(c.silent && c.bound[0].cause == AC_SOURCE);
- CHECK(key(1) == AC_MARK && key(9) == AC_FORWARD && key(0) == AC_FORWARD && key(10) == AC_STEP);   /* as without a stall */
- CHECK(ub_ac_key(word(),5,0x10,1,1,9,10) == AC_FORWARD && ub_ac_key(word(),4,0x10,0,1,9,10) == AC_FORWARD);
- CHECK(ub_ac_key(word(),4,0x11,1,1,9,10) == AC_FORWARD);
  ub_ac_restart(&c,2,1);
  for (int i = 0; i < 3; i++) {
   advance(50000);
   struct ub_ac_sample s = {.life=c.life,.at=view.now,.pts=640+i*16,.play=1,.valid=1,.copied=1,.record=9};
   ub_ac_sample(&c,&s);
  }
- CHECK(c.progress.copies == 3 && key(1) == AC_MARK);
+ CHECK(c.progress.copies == 3);
  load.epoch++; load.h.load++;
  CHECK(ub_ac_load(&c,&load));
  struct ub_ac_receipt r = take(AC_STALLED);
  CHECK(r.epoch == 1 && r.binding == 1 && r.cause == AC_SOURCE && !ub_ac_take(&c,&r));
- CHECK(!c.silent && key(1) == AC_MARK);
+ CHECK(!c.silent);
 }
 
 static void cue_hold(void) {
  setup(); playing(0); steady();
- CHECK(!ub_ac_normal_rate(22523,367000) && !ub_ac_normal_rate(22522,380000));
- CHECK(ub_ac_normal_rate(54000,1000000) && !ub_ac_normal_rate(54000,999999));
+ /* A late record at normal speed still confirms the movement after Off. */
+ offer(AC_OFF);
+ sample(view.now+167000,352,2,45000);
+ sample(view.now+200000,368,3,67523);
+ expect(AC_SELECT);
+ advance(50000);
+ ub_ac_sample(&c,&(struct ub_ac_sample){.life=c.life,.at=view.now,.valid=1,.play=1,.trick=1});
+ sample(view.now+50000,368,4,70000);
+ CHECK(!c.progress.arm && !c.progress.confirmed);
+ setup(); playing(0); steady();
  uint32_t seq=2, title=45000;
  for (int i=0; i<10; i++) {
   for (int j=0; j<7; j++) sample(view.now+50000,336,seq,title);
   title += 22522+(i&1);
   sample(view.now+25000,336,++seq,title);
  }
- CHECK(!c.silent && !c.progress.confirmed && key(1)==AC_MARK);
- for (int i=0; i<46; i++) sample(view.now+50000,336,seq,title);
- sample(view.now+50000,336,++seq,title+=22522);
- for (int pass=0; pass<3; pass++) {
-  for (int j=0; j<9; j++) sample(view.now+50000,336+16*pass,seq,title);
-  sample(view.now+50000,352+16*pass,++seq,title+=22522);
-  CHECK(c.progress.confirmed == (pass==2));
-  if (!pass) sample(view.now+250001,352,++seq,title+=22522);
- }
- CHECK(!c.progress.arm);   /* it had sounded: the end of fast play gives no new grace */
+ CHECK(c.silent && c.progress.confirmed && !c.progress.arm);
 }
 
 static void paused_return(void) {
@@ -230,7 +218,7 @@ static void paused_return(void) {
 
 static void threshold_edges(void) {
  setup(); playing(0); flat(59);
- CHECK(!c.silent && key(1) == AC_MARK);
+ CHECK(!c.silent);
  sample(6500000,31,4,135000); CHECK(c.silent && !c.bound[0].cause);   /* the host decides what follows */
  setup(); playing(0); flat(20);
  CHECK(!c.silent && c.progress.flat_ticks == 45000);
@@ -240,7 +228,7 @@ static void threshold_edges(void) {
  sample(4550000,400,2,45000); expect(AC_SELECT);
  struct ub_ac_sample missing = {.at=view.now,.life=c.life,.play=1};
  ub_ac_sample(&c,&missing);
- CHECK(!c.progress.signal && !c.silent && key(9) == AC_FORWARD);
+ CHECK(!c.progress.signal && !c.silent);
  expect(AC_NONE);
  setup(); playing(0); steady(); offer(AC_OFF);
  for (int i = 1; i <= 40; i++) sample(4500000+i*50000,336+i*16,2,45000);
@@ -344,9 +332,12 @@ static void pause_no_stall(void) {
  for (int i = 0; i < 5; i++) {
   setup(); playing(0); view.play = i != 0;
   unsigned rate[] = {45000,0,90000,11250,45000};
-  for (int j = 0; j < 220; j++)
-   sample(3500000+j*50000,640,i == 4 ? 1 : 1+j/20,(j/20)*rate[i]);
-  CHECK(!c.silent && key(1) == AC_MARK);   /* forwarded, leaving the reserve */
+  for (int j = 0; j < 220; j++) {
+   tick(3500000+j*50000);
+   ub_ac_sample(&c,&(struct ub_ac_sample){.life=c.life,.at=view.now,.pts=640,.record=i==4?1:1+j/20,
+                .title=(j/20)*rate[i],.valid=1,.play=view.play,.trick=i==2 || i==3});
+  }
+  CHECK(!c.silent);
  }
 }
 
@@ -380,7 +371,7 @@ static void stall_ends_with_track(void) {
  setup(); playing(0); flat(60); take(AC_STALLED);
  ub_ac_getter(&c,1,2,0,3);
  view.last = view.announced = 2; view.start = 3; tick(view.now);
- CHECK(!c.silent && key(1) == AC_FORWARD && key(3) == AC_FORWARD);
+ CHECK(!c.silent);
  setup(); playing(0); flat(60); take(AC_STALLED);
  struct ub_ac_life again = c.life;
  again.serving++; ub_ac_start(&c,&again,0,1);
@@ -393,14 +384,16 @@ static void stall_way_out(void) {
   setup(); playing(0); flat(60); take(AC_STALLED);
   ub_ac_failure(&c,1,1,AC_STALL); ub_ac_link(&c,AC_GONE);  /* the disc, also when engage is gone */
   if (v == 1) { view.play = 0; advance(50000); }
-  if (v == 2) sample(view.now+50000,16,9,1000000);        /* the film runs fast */
+  if (v == 2) {
+   advance(50000);
+   ub_ac_sample(&c,&(struct ub_ac_sample){.life=c.life,.at=view.now,.valid=1,.play=1,.trick=1});
+  }
   struct ub_ac_effect e = ub_ac_poll(&c);
   CHECK(c.a.action == AC_RESTORE && (e.op == AC_SELECT) == !v);
   if (!v) CHECK(e.stream == c.bound[0].back && ub_ac_claim(&c,&e.grant,&c.life,view.now,1));
  }
 }
-/* Audio that moved and died with a hiccup of the film's clock, half a second in 0.32 s: 3.0 s of film, not a second grace.
- * One that never moved has the full grace after it. */
+/* A late clock record neither renews nor extends startup grace. */
 static void grace_ends_with_sound(void) {
  for (int moved = 0; moved < 2; moved++) {
   setup(); playing(0);
@@ -411,7 +404,7 @@ static void grace_ends_with_sound(void) {
   sample(t,pts,++seq,title += 22522);
   for (int i = 1; i < 400 && !c.silent; i++) { t += 50000; if (!(i%10)) { seq++; title += 22500; } sample(t,pts,seq,title); }
   int64_t took = t-dead;
-  CHECK(c.silent && (moved ? took < 5200000 : took > 6500000));
+  CHECK(c.silent && took==(moved ? 3350000 : 5850000));
  }
 }
 /* Stock dropped the change to the disc: its number is current there, and still no disc plays, so no Off is done. */
@@ -472,9 +465,8 @@ static void trick_exit(void) {
    advance(50000);
    ub_ac_sample(&c,&(struct ub_ac_sample){.life=c.life,.at=view.now});
   }
-  for (int j=0; j<40; j++) sample(view.now+50000,16,8+j/20,(8+j/20)*45000);
   CHECK(c.progress.in_trick && !c.progress.confirmed);
-  flat_after_resume(view.now+50000);
+  flat_after_resume(view.now+50000);   /* grace starts at normal speed, with or without a sample hole */
  }
 }
 static void sampled_resume(void) {

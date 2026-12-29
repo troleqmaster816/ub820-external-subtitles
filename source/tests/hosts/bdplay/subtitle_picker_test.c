@@ -154,7 +154,7 @@ int main(void){
  populate();
  for(int i=0;i<70;i++){char p[64];snprintf(p,sizeof p,"/mnt/usb/f%02d.srt",i);add(p);}
  seen_unchanged=1;on_open=check_unchanged;
- assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Missing")==UB_LIMIT&&!strcmp(bd.state.dir,"/mnt/usb")&&bd.state.count==UB_MAX_ITEMS);
+ assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Missing")==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb")&&bd.state.count==70);
  assert(seen_unchanged&&__atomic_load_n(&picker_media_calls,__ATOMIC_RELAXED)==2u*3u&&opendirs==3);on_open=0;cases++;
  /* B4: start-up: the hint fails, sub/ lists: one publication of sub/ */
  populate();add("/mnt/usb/sub/");add("/mnt/usb/sub/s.srt");

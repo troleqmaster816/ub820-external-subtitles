@@ -57,7 +57,7 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": ": h->mute ? AC_PICK : 0;",
+     "old": ": h->mute && h->ack != h->last_rev ? AC_PICK : 0;",
      "new": ": h->ack || h->mute ? AC_PICK : 0;"
     }
    ]
@@ -137,8 +137,8 @@
    "edits": [
     {
      "file": "platform/supervisor/engage_bus.c",
-     "old": "   if (!t->pick || !t->route || t->state.active!=t->h.rev || t->state.pending) return 0;",
-     "new": "   if (!t->pick || !t->route || t->state.active!=t->h.rev || t->state.pending || m.pcm!=t->pcm) return 0;"
+     "old": "   if (!t->pick || !t->route || !ub_ai_plays(t) || t->state.pending) return 0;",
+     "new": "   if (!t->pick || !t->route || !ub_ai_plays(t) || t->state.pending || m.pcm!=t->pcm) return 0;"
     }
    ]
   },

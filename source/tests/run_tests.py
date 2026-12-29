@@ -116,7 +116,7 @@ ENGINE_UNITS=[l.split('"')[1] for l in (ROOT/'tests/hosts/bdplay/bdplay_units.h'
 # (named, not derived: bdplay_payload_sources checks that the units and these are the payload's sources)
 # engage's External Audio owner, which engage_bus.c always carries: its memory, the native LPCM rule and stand-ins for
 # the decoder child and the pre-main pair (a test that runs them links its own)
-ENGAGE_AUDIO=['platform/supervisor/audmem.c','features/audio/format/lpcm.c','features/audio/format/qual.c','tests/platform/supervisor/engage_audio_stubs.c']
+ENGAGE_AUDIO=['platform/supervisor/audmem.c','features/audio/clip/geometry.c','features/audio/format/lpcm.c','features/audio/format/qual.c','tests/platform/supervisor/engage_audio_stubs.c']
 # engage sources for the public launch.cfg test
 LAUNCH_FLAGS_SOURCES=['platform/delivery/module.c','platform/supervisor/engage_bus.c',*ENGAGE_AUDIO,'platform/supervisor/system.c',
      'platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c','platform/bus/server.c','platform/bus/client.c','platform/bus/dirs.c','platform/bus/blob_reap.c',
@@ -959,7 +959,7 @@ def suite_jobs():
   ('power_test',['tests/features/power/power_test.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c'],{}),
   ('policy_test',['tests/hosts/mgr/policy_test.c','platform/log/line.c'],{}),
   ('events_test',['tests/tools/events_test.c'],{}),
-  ('audio_owner_test',['tests/platform/supervisor/audio_owner_test.c','platform/supervisor/audmem.c','features/audio/format/lpcm.c','features/audio/format/qual.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','generated/payloads.c'],{'UB_PREMAIN_DIR':TMP+'/audio-receipt'}),
+  ('audio_owner_test',['tests/platform/supervisor/audio_owner_test.c','platform/supervisor/audmem.c','features/audio/clip/geometry.c','features/audio/format/lpcm.c','features/audio/format/qual.c','platform/delivery/premain.c','platform/delivery/plan_build.c','platform/delivery/injector.c','generated/payloads.c'],{'UB_PREMAIN_DIR':TMP+'/audio-receipt'}),
   ('engage_bus_test',['tests/platform/supervisor/engage_bus_test.c','platform/supervisor/engage_bus.c',*ENGAGE_AUDIO,'platform/supervisor/system.c','platform/bus/sys.c','platform/bus/link.c','platform/bus/json.c',
    'platform/bus/server.c','platform/bus/client.c','platform/bus/report.c','platform/bus/dirs.c','platform/bus/blob_reap.c','platform/bus/blob.c','platform/store/store.c','platform/store/ident.c','platform/store/engage_cfg.c','platform/store/storage_set.c','platform/supervisor/config.c',
    'platform/os/sys.c','platform/os/fs.c','platform/log/log.c','platform/log/line.c'],
@@ -1409,7 +1409,7 @@ def mutate_main(opts):
   lines=[l.strip() for l in out.splitlines()]
   # the most specific line first: a compiler error, a failed check or assertion, a sanitizer or the
   # watchdog, the deadline; a job's own "<name> FAILED" summary only when nothing else names it
-  hit=[l for l in lines if re.search(r'error:|FAIL \S+:|Assertion|Sanitizer|runtime error|watchdog|UB820 TIMEOUT',l)]
+  hit=[l for l in lines if re.search(r'error:|FAIL \S+:|Assertion|Error: |Sanitizer|runtime error|watchdog|UB820 TIMEOUT',l)]
   hit+=[l for l in lines if re.search(r'FAIL',l) and not l.startswith(('FAILURES','SELECTED'))]
   cases=sorted(set(re.findall(r': (?:watchdog: )?case (\w+)',out)))
   ev=(hit[0][:200] if hit else '')+(' {cases: '+','.join(cases)+'}' if cases else '')

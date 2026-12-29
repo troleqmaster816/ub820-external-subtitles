@@ -251,7 +251,7 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_io.c",
-     "old": " if (!r->autopcm) {\n   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE;",
+     "old": " if (!r->autopcm) {\n   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE|(why ? UB_AI_AUTO_TRACK : 0);",
      "new": " if (!r->autopcm) {\n   return UB_AUD_ADM_FORMAT;"
     }
    ]
@@ -381,7 +381,7 @@
     }
    ]
   },
-  {"name": "wire_auto_refused", "what": "the codec refuses the two bits of automatic PCM", "job": "bus_audio_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "j==10 && v<=127", "new": "j==10 && v<=15"}]},
+  {"name": "wire_auto_refused", "what": "the codec refuses the two bits of automatic PCM", "job": "bus_audio_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "j==10 && (!(v&UB_AI_AUTO_TRACK) || (v&UB_AI_AUTO_FILE))", "new": "j==10 && v<=15"}]},
   {
    "name": "page_pick_pcm_from_auto",
    "what": "PCM cannot be chosen while PCM (auto) plays",
@@ -482,11 +482,11 @@
   {"name": "original_drops_cuts", "what": "Output set to Original by hand drops the sync file's cuts", "job": "audio_memory_test", "cases": ["cuts_original_by_hand"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "   memcpy(m.edit.map,t->edit.map,sizeof m.edit.map);\n", "new": "   memcpy(m.edit.map,t->edit.map,sizeof m.edit.map);\n   if (!m.pcm) m.edit.map[1]=0;\n"}]},
   {"name": "cuts_said_as_place", "what": "the page blames the place in the film for a sync file's cuts", "job": "audio_ui_test", "cases": ["page_cuts_text"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " return ub_ai_sync_pcm(&AUD.edit)?", "new": " return !AUD.h.load?"}]},
   {"name": "original_again_unchanged", "what": "engage takes Original chosen again for no change", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " || (!m.pcm && ub_ai_auto_place(t))) {", "new": ") {"}]},
-  {"name": "original_again_for_cuts", "what": "Original chosen again restarts a track its sync file keeps in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": " && (t->objects&UB_AI_AUTO_FILE) && !ub_ai_sync_pcm(&t->edit);", "new": " && (t->objects&UB_AI_AUTO_FILE);"}]},
-  {"name": "original_again_for_outputs", "what": "Original chosen again restarts a track the outputs keep in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": "return !t->pcm && (t->objects&UB_AI_AUTO_FILE)", "new": "return !t->pcm && (t->objects&UB_AI_AUTO_PCM)"}]},
+  {"name": "original_again_for_cuts", "what": "Original chosen again restarts a track its sync file keeps in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": " && (t->objects&(UB_AI_AUTO_FILE|UB_AI_AUTO_TRACK))==UB_AI_AUTO_FILE && !ub_ai_sync_pcm(&t->edit);", "new": " && (t->objects&UB_AI_AUTO_FILE);"}]},
+  {"name": "original_again_for_outputs", "what": "Original chosen again restarts a track the outputs keep in PCM", "job": "audio_memory_test", "cases": ["original_again"], "edits": [{"file": "platform/bus/audio.h", "old": "return !t->pcm && (t->objects&(UB_AI_AUTO_FILE|UB_AI_AUTO_TRACK))==UB_AI_AUTO_FILE", "new": "return !t->pcm && (t->objects&UB_AI_AUTO_PCM)"}]},
   {"name": "page_original_again_silent", "what": "the page sends nothing for Original chosen again", "job": "audio_ui_test", "cases": ["page_original_again"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(choice==c.pcm && (choice || !ub_ai_auto_place(&AUD)))return;", "new": "if(choice==c.pcm)return;"}]},
   {"name": "page_original_again_always", "what": "the page asks again although the sync file needs PCM", "job": "audio_ui_test", "cases": ["page_original_again"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(choice==c.pcm && (choice || !ub_ai_auto_place(&AUD)))return;", "new": "if(choice==c.pcm && choice)return;"}]},
   {"name": "named_track_stays_pcm", "what": "a track asked for again never tries the original", "job": "flac_test", "cases": ["original_before_break"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "  if (!why && !r->autopcm) {", "new": "  if (!why && !r->autopcm && !io->run.token) {"}]},
-  {"name": "place_said_as_outputs", "what": "PCM behind the break is said to come from the outputs", "job": "flac_test", "cases": ["original_before_break"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE;\n   ub_log_line(\"bdv\",\"audio original refused", "new": "   r->autopcm=UB_AI_AUTO_PCM;\n   ub_log_line(\"bdv\",\"audio original refused"}]}
+  {"name": "place_said_as_outputs", "what": "PCM behind the break is said to come from the outputs", "job": "flac_test", "cases": ["original_before_break"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE|(why ? UB_AI_AUTO_TRACK : 0);\n   ub_log_line(\"bdv\",\"audio original refused", "new": "   r->autopcm=UB_AI_AUTO_PCM;\n   ub_log_line(\"bdv\",\"audio original refused"}]}
  ]
 }

@@ -11,6 +11,7 @@ static int phase,drop_kind;
 static struct lane *lane_on(void);
 static uint64_t look_ms,slow_now(void);   /* the worker's clock: every look at it takes so many ms */
 static int fault;
+enum { BAD_TIME=10, BAD_RATE, BAD_PACKET, BAD_COUNT, BAD_TOTAL, BAD_FRAME };
 enum { SILENT=8, LOOP=9 };   /* a decoder that never says a word, and one that asks for the same bytes for ever */
 static struct ub_aud_plan *mute_plan;
 static void check_fill(uint32_t);
@@ -72,6 +73,21 @@ static int test_connect(uint64_t owner) {
 }
 static int test_recv(struct ub_stream *s) {
  int n=as_receive(s);
+ if (fault>=BAD_TIME && n>=24+AS_CODED_HEADER && s->bytes[6]==AS_CODED+1) {
+  uint8_t *b=s->bytes+24;
+  if (fault==BAD_TIME) { as_put(b+4,as_u64(b+4)+2880); fault=0; }
+  else if (fault==BAD_RATE) { b[AS_CODED_HEADER+768+4]|=64; fault=0; }   /* second packet of a continuous run */
+  else if (b[12]&AS_GAP) {
+   uint8_t *sizes=b+AS_CODED_HEADER+ub_bus_get16(b+14);
+   if (fault==BAD_PACKET && b[13]>=3) {   /* same total, wrong boundaries */
+    ub_bus_put16(sizes+2,ub_bus_get16(sizes+2)+1); ub_bus_put16(sizes+4,ub_bus_get16(sizes+4)-1);
+   }
+   if (fault==BAD_COUNT) n=as_pack(s,AS_CODED+1,n-24+1);
+   if (fault==BAD_TOTAL) { b[13]--; n=as_pack(s,AS_CODED+1,n-24-2); }
+   if (fault==BAD_FRAME) b[AS_CODED_HEADER+100]^=1;
+   fault=0;
+  }
+ }
  if (n==36 && s->bytes[6]==AS_INPUT && seek_input==UINT64_MAX) seek_input=as_u64(s->bytes+24);
  if (n==36 && mute_plan && s->bytes[6]==AS_INPUT) {
   /* A newer pick mutes the plan inside this call. */
@@ -82,6 +98,12 @@ static int test_recv(struct ub_stream *s) {
   /* Revoke during the received record before the worker can publish. */
   drop_kind=0;
   ub_aud_plan_take(&aud,aud.io->run_ticket,NULL,NULL,NULL);
+ }
+ if (n>24 && (fault==3 || fault==4) && s->bytes[6]==AS_PCM+1) {
+  /* A different volume when the child's warm answer arrives, including a refusal. */
+  lane_on()->r->vol.digest^=1;
+  if (fault==4) { n=as_pack(s,AS_PCM+1,0); ub_bus_put32(s->bytes+16,(uint32_t)-EIO); }
+  fault=0;
  }
  if (n>24 && fault==2 && s->bytes[6]==AS_PCM+1) { s->bytes[28]^=1; fault=0; }   /* wrong echoed offset */
  return n;
@@ -107,7 +129,7 @@ static int64_t run_hi(const struct ub_aud_plan *p) { return p->res.to==UB_RES_NO
 /* one step of the worker for the film at plan time t; jump: stock's sound was cut, so the run may be anywhere. 0: nothing is owed there */
 static int turn(struct ub_aud_plan *p,int64_t t,int jump) {
  aud.host.core.view.clock_valid=0;
- aud.host.facts.discontinuity+=jump;
+ aud.host.film_known=0; aud.host.moved+=jump;
  aud.io->run.position=t+p->d90+UB_RES_BEHIND;
  return supply_turn(&aud,4);
 }
@@ -700,7 +722,17 @@ static void seek_index(void) {
  seek_one("idx.junk.aac",100,80);       /* no frame at byte 0: the index starts at the first chain */
  /* A real FAAC stream cut 37 bytes in: a false sync at byte 8 the demuxer
   * would take as packet 0. Child and index both start at byte 403. */
- if (getenv("UB820_PCM_CORPUS")) seek_one("faac.junk.aac",17,12);
+ if (getenv("UB820_PCM_CORPUS")) {
+  seek_one("faac.junk.aac",17,12);
+  unsigned size=long_file("he.aac");
+  struct ub_aud_plan *p=admit_at("he.aac",size,0);
+  if (!p) { reap_any(); return; }
+  while (ub_aud_io_pass(&aud)) {}
+  struct raw_index *x=((struct ub_aud_raw *)p->ctx)->index;
+  CHECK(x && x->label==2048 && x->known>100 && warm(p,12*90000));
+  put_plan(p); while (ub_aud_io_pass(&aud)) {}
+  reap_any();
+ }
 }
 /* The child's own PCM for [from,from+n) bytes, in the BD byte order the
  * packer writes. A separate admission, so the reader's plan starts cold. */
@@ -987,6 +1019,7 @@ static void pcm_lead(void) {
   int why=-1,rc=0;
   for (unsigned i=0;i<64 && !rc;i++) { ub_aud_io_pass(&aud); rc=ub_aud_plan_take(&aud,id,&p,&why,(uint8_t[32]){0}); }
   CHECK(rc==1 && !why && p && p->decoded && !p->coded && start_lines==1);
+  if (k==2) CHECK(aud.io->lead>2011); /* skip the HD part of the cut core */
   if (p) put_plan(p);
   while (ub_aud_io_pass(&aud)) {}
   reap_source();                     /* the child ends cleanly */
@@ -1126,6 +1159,20 @@ static void read_failure_stated(void) {
  int status=0;
  if (child>0) { CHECK(waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==1); child=0; }
  else CHECK(0);
+ for (int reply=3;reply<=4;reply++) {
+  p=want_pcm("Film.flac",size,0,&why);
+  CHECK(p && !why);
+  if (!p) { reap_any(); return; }
+  struct ub_aud_raw *r=p->ctx;
+  aud.io->cache_len=0;
+  uint8_t data[8];
+  CHECK(stream_input(r,0,8,data)==1 && r->drawn);
+  fault=reply;
+  CHECK(turn(p,7*90000,1) && !fault && r->lost && p->failed && !r->lane && !aud.io->cache_len);
+  put_plan(p);
+  while (ub_aud_io_pass(&aud)) {}
+  reap_source();
+ }
 }
 /* A call revoked by a newer pick is still open in the child. Nothing may follow it on the lane, which closes: the child would take it
  * for the answer to its INPUT and end with its failure exit. */
@@ -1189,7 +1236,7 @@ static void auto_one(const char *name,int t,uint32_t word,uint32_t truehd,uint32
  if (!p) { reap_any(); return; }
  printf("auto %s word=%x truehd=%x ddp=%x: decoded=%u coded=%u objects=%x\n",name,word,truehd,ddp,p->decoded,p->coded,p->objects);
  CHECK((p->objects&(UB_AI_AUTO_PCM|UB_AI_AUTO_FILE|UB_AI_FOLD))==want);
- if (want==(UB_AI_AUTO_PCM|UB_AI_FOLD)) CHECK(((struct ub_aud_raw *)p->ctx)->cbr.channels==2 && p->channels>2);   /* the file's own count stays */
+ if (want==(UB_AI_AUTO_PCM|UB_AI_FOLD)) CHECK(((struct ub_aud_raw *)p->ctx)->cbr.channels==2 && p->channels==2);
  if (!(want&UB_AI_AUTO_PCM)) { CHECK(!p->decoded || p->coded); drop_plan(p); return; }
  CHECK(AUTO_PLAN(p) && (p->objects&UB_AI_PCM));
  CHECK((n=pcm_second(p,t,a,sizeof a))>0);
@@ -1354,6 +1401,28 @@ static void form_each_start(void) {
   CHECK(p && !why && ((struct ub_aud_raw *)p->ctx)->form==(k==1?0:3) && !(p->objects&UB_AI_FOLD));   /* a stereo file is not ours */
   drop_plan(p);
  }
+ /* An unlabelled dub keeps its source count through receiver -> TV -> receiver. */
+ for (unsigned ch=6;ch<=8;ch+=2) {
+  reset(); stick_begin();
+  unsigned bytes=ch*3*48000;
+  size=wav(content,ch,48000,24,0,0,bytes,bytes);
+  stick_file("Dub.wav",content,size,0); stick_end();
+  ub_original_hdmi_event=f_hdmi_event;
+  out.table[0]=AVR;
+  for (int leg=0;leg<3;leg++) {
+   struct ub_aud_plan *p=want_pcm("Dub.wav",size,0,&why);
+   CHECK(p && !why && p->channels==(leg==1 ? 2 : ch) && !!(p->objects&UB_AI_FOLD)==(leg==1));
+   if (!p) { reap_any(); return; }
+   CHECK(((struct ub_aud_raw *)p->ctx)->cbr.channels==(leg==1?2:ch));
+   if (leg<2) {
+    out.table[0]=leg?AVR:TV;
+    ub_hook_hdmi_event(&aud);
+    while (ub_aud_io_pass(&aud)) {}
+    CHECK(p->again);
+   }
+   drop_plan(p);
+  }
+ }
 }
 /* A pick past a decoded file's known end publishes its plan, and the position check ends it (ENDED), as on the
  * native route: never a format refusal, never a child exit. */
@@ -1364,7 +1433,16 @@ static void past_end(void) {
  unsigned size=fixture("Film.flac",16);
  stick_end();
  struct ub_aud_plan *p=admit_why("Film.flac",size,v.x,&why);
- CHECK(p && !why && p->end>0 && p->end<=v.x && ub_aud_position(p,&v)==-1);
+ CHECK(p && !why && p->end>0 && p->end<=v.x && position_at(p,&v)==-1);
+ if (p) put_plan(p);
+ while (ub_aud_io_pass(&aud)) {}
+ reap_source();
+ /* A decoded WAV has no packets to seek through past the declared samples. */
+ reset(); stick_begin();
+ size=stick_wav("Film.wav",2400,1,0);
+ stick_end();
+ p=want_pcm("Film.wav",size,v.x,&why);
+ CHECK(p && !why && p->end==2400*450 && position_at(p,&v)==-1 && bytes_in()<size/4);
  if (p) put_plan(p);
  while (ub_aud_io_pass(&aud)) {}
  reap_source();
@@ -1373,7 +1451,7 @@ static void past_end(void) {
  p=want_pcm("tnd.ac3",big_file("tnd.ac3"),v.x,&why);
  CHECK(p && !why);                               /* its index came first */
  while (ub_aud_io_pass(&aud)) {}
- CHECK(p && !why && p->end>0 && p->end<=v.x && ub_aud_position(p,&v)==-1);
+ CHECK(p && !why && p->end>0 && p->end<=v.x && position_at(p,&v)==-1);
  if (p) put_plan(p);
  while (ub_aud_io_pass(&aud)) {}
  reap_source();
@@ -1425,13 +1503,14 @@ static void real_ac3(void) {
 static void real_dts(void) {
  real_one("real.ma61.dts",7,3*90000);    /* XCh core, XLL in two channel sets */
  real_one("real.hra61.dts",7,3*90000);   /* XCh core, XBR in two channel sets */
- /* PICK must reject these unsupported DTS layouts before creating a plan. */
+ /* Above the native rates, the complete track still plays as PCM. */
  if (!getenv("UB820_AUDIO_CORPUS")) return;
- static const char *const refused[]={"real.xll_51_16_192_768_0.dts","real.x96_xch_61_24_96_3840.dts"};
+ const char *names[]={"real.xll_51_16_192_768_0.dts","real.x96_xch_61_24_96_3840.dts"};
  for (unsigned i=0;i<2;i++) {
-  struct ub_aud_plan *p=NULL;
-  unsigned size=long_file(refused[i]);
-  CHECK(admit(refused[i],size,&p)==UB_AUD_ADM_FORMAT && !p);
+  unsigned size=long_file(names[i]);
+  struct ub_aud_plan *p=admit_at(names[i],size,0);
+  CHECK(AUTO_PLAN(p) && (p->objects&UB_AI_AUTO_TRACK));
+  if (p) drop_plan(p); else reap_any();
  }
 }
 /* ---------------------------------------------------------------- container bitstreams */
@@ -1442,9 +1521,9 @@ static void plan_end_shift(void) {
  struct ub_aud_plan p={.end=90000,.d90=-90000,.ticks=450};
  stocked(&p,0,1000,0);
  struct ub_ac_view v={.clock_valid=1,.x=45000};
- CHECK(ub_aud_end(&p)==1 && ub_aud_position(&p,&v)==-1);
+ CHECK(ub_aud_end(&p)==1 && position_at(&p,&v)==-1);
  p.d90=45000;
- CHECK(ub_aud_end(&p)==135000 && ub_aud_position(&p,&v)==1);
+ CHECK(ub_aud_end(&p)==135000 && position_at(&p,&v)==1);
  p.end=0;
  CHECK(!ub_aud_end(&p));
 }
@@ -1474,12 +1553,24 @@ static uint64_t big_file(const char *name) {
  tpath(dev,sizeof dev,"/dev/sda");
  int dst=open(dev,O_WRONLY);
  static uint8_t buf[1u<<20];
- ssize_t k;
- while (dst>=0 && (k=read(src,buf,sizeof buf))>0 &&
-        pwrite(dst,buf,(size_t)k,(off_t)(fat_clba(&fv,first)*512+done))==k) done+=(uint64_t)k;
- CHECK(done==n && dst>=0 && !close(dst));
+ const char *what="open";
+ errno=0;
+ /* A fixture can cross filesystems. Resume at the last byte actually written. */
+ while (dst>=0 && done<n) {
+  size_t take=n-done<sizeof buf ? (size_t)(n-done) : sizeof buf;
+  ssize_t k=TEMP_FAILURE_RETRY(pread(src,buf,take,(off_t)done));
+  what="read";
+  if (k>0) what="write", k=TEMP_FAILURE_RETRY(pwrite(dst,buf,(size_t)k,(off_t)(fat_clba(&fv,first)*512+done)));
+  if (k<=0) break;
+  done+=(uint64_t)k;
+ }
+ /* the cause belongs to the first FAIL line: the mutation runner keeps no other */
+ if (done!=n) printf("FAIL audio_test: case %s: %s: %s after %llu of %llu bytes: %s\n",ub_case_now ? ub_case_now : "setup",name,what,
+                     (unsigned long long)done,(unsigned long long)n,errno ? strerror(errno) : "the file ends");
+ int copied=dst>=0 && !close(dst) && done==n;
  close(src);
- return n;
+ CHECK(copied);
+ return copied ? n : 0;
 }
 /* One AU of a reference elementary stream from its own sync headers
  * (TrueHD length word; Dolby syncframes with their dependent substreams;
@@ -1967,9 +2058,32 @@ static void real_ddp(void) {
  passthrough("ddp71.mka","ddp71.eac3",0,4,0,(const int64_t[]){50*90000,91*90000},2);
  /* Atmos JOC 5.1 starting 1.5 s after the title (mkvmerge --sync), so its end is delayed too */
  passthrough("joc.mka","joc.ec3",135000,3,0,(const int64_t[]){40*90000,74*90000},2);
- /* DD+ 7.1 with a 10 s timestamp hole at 0:30 (two pieces, mkvmerge
-  * append with --sync): its AU count contradicts the time after it. */
- crossing("gap.mka",3,28*90000);
+ /* Removing [30,40) and restoring its duration must leave the following AUs at their original times. */
+ int why;
+ struct ub_aud_plan *p=admit_why("gap.mka",big_file("gap.mka"),28*90000,&why);
+ CHECK(p && p->coded && warm(p,28*90000));
+ if (p) {
+  while (turn(p,28*90000,0)) {}
+  CHECK(!p->res.broken && covers(p,40*90000));
+  if (covers(p,40*90000)) {
+   for (unsigned i=5625;i<7500;i++) CHECK(!p->res.unit[i].len);
+   CHECK(p->res.unit[5624].len && p->res.unit[7500].len);
+  }
+  load(3,2); test_bind(0,p,0); put_plan(p); start(2);
+  uint32_t h[3]={0};
+  struct ref R;
+  if (ref_open("ddp71.eac3",&R)) {
+   io_auto=1;
+   title_seg(39*90000,3,h); title_seg(40*90000,3,h);
+   io_auto=0;
+   unsigned i=0;
+   int64_t pt;
+   CHECK(!p->failed && ref_next(&R,480,p->d90,&i,&pt)==1 && pt==40*90000);
+   munmap((void *)R.rb,R.rn);
+  }
+  for (unsigned k=0;k<3;k++) if (h[k]) ub_aud_close(&aud,h[k]);
+ }
+ reap_any();
 }
 /* ---------------------------------------------------------------- raw Dolby and DTS files played as PCM */
 
@@ -2009,7 +2123,7 @@ static uint64_t pcm_jump(struct ub_aud_plan *p,int t,const uint8_t *ref) {
 static void raw_pcm_seek(void) {
  if (!getenv("UB820_AUDIO_CORPUS")) { printf("raw_pcm_seek skipped: set UB820_AUDIO_CORPUS\n"); return; }
  static const struct { const char *name; int at, seconds, channels; } raw[]={
-  {"real.50.ac3",40,51,5},{"ddp71.eac3",60,94,8},{"joc.ec3",50,75,6},{"movement.dts",22,31,8},{"thd20.thd",20,40,2},{"spheres.thd",12,20,8}};
+  {"real.50.ac3",40,51,6},{"ddp71.eac3",60,94,8},{"joc.ec3",50,75,6},{"movement.dts",22,31,8},{"thd20.thd",20,40,2},{"spheres.thd",12,20,8}};
  for (unsigned i=0;i<sizeof raw/sizeof *raw;i++) {
   const char *name=raw[i].name;
   int why,at=raw[i].at;
@@ -2136,36 +2250,148 @@ static void raw_junk_head_pcm(void) {
  put_plan(p); while (ub_aud_io_pass(&aud)) {}
  reap_source();
 }
-/* PCM chosen for a file the original route refuses (AC-3 at 44.1 kHz) plays through the child alone, without an index. */
+static void joined(void) {
+ /* At 32 ms per frame, 117 ms rounds to 4 slots and 3117 ms to 97.
+  * The last frame follows another 3 s. A bad return publishes no silent slots. */
+ const int cases[]={0,-1,BAD_TIME,BAD_RATE,BAD_PACKET,BAD_COUNT,BAD_TOTAL,BAD_FRAME};
+ for (unsigned j=0;j<sizeof cases/sizeof *cases;j++) {
+  int k=cases[j];
+  const char *file=k<0 ? "overlap.mka" : "gaps.mka";
+  int why;
+  struct ub_aud_plan *p=admit_why(file,long_file(file),0,&why);
+  CHECK(p && p->coded);
+  if (!p) { reap_any(); return; }
+  fault=k>=BAD_TIME ? k : 0;
+  while (turn(p,0,0)) {}
+  CHECK(!fault);
+  fault=0;
+  if (k) CHECK(p->res.broken && p->res.to==(k<0 ? 72u : k==BAD_TIME ? 33u : k==BAD_RATE ? 34u : 45u));
+  else {
+   CHECK(!p->res.broken && p->res.count==157+97+94 && p->res.to==348 && p->end==348*2880);
+   if (p->res.to==348) for (unsigned i=0;i<348;i++)
+    CHECK(!!p->res.unit[i].len==(i<45 || (i>=49 && i<94) || (i>=187 && i<253) || i==347));
+  }
+  drop_plan(p);
+ }
+ /* A time within half a slot is the same run, whichever way it lies. A clock that is 1 % fast costs one frame of 157, not the track.
+  * One block's word is no hole. */
+ const struct {const char *file; unsigned to; int broken;} times[]={{"lone.mka",157,0},{"fast.mka",156,0},{"spike.mka",72,1}};
+ for (unsigned j=0;j<sizeof times/sizeof *times;j++) {
+  int why;
+  struct ub_aud_plan *p=admit_why(times[j].file,long_file(times[j].file),0,&why);
+  CHECK(p && p->coded);
+  if (!p) { reap_any(); return; }
+  while (turn(p,0,0)) {}
+  CHECK(p->res.broken==times[j].broken && p->res.to==times[j].to);
+  if (p->res.to==times[j].to) for (unsigned i=0;i<times[j].to;i++) CHECK(p->res.unit[i].len);
+  drop_plan(p);
+ }
+ /* A DTS gap wraps the ring. While the return is held each turn adds at most one second of empty slots. */
+ {
+  int why;
+  struct ub_aud_plan *p=admit_why("minutes.mka",long_file("minutes.mka"),0,&why);
+  CHECK(p && p->coded && p->ticks==960);
+  if (!p) { reap_any(); return; }
+  for (uint32_t at=p->res.to; at<18870 && turn(p,(int64_t)at*960,0); at=p->res.to) {
+   CHECK(p->res.to>at && (p->res.to<18870 ? p->res.to : 18870)-at<=93);
+   if (p->res.to<=at) break;
+  }
+  CHECK(!p->res.broken && p->res.to>18870 && !p->res.unit[18869&(UB_RES_UNITS-1)].len && p->res.unit[18870&(UB_RES_UNITS-1)].len);
+  drop_plan(p);
+ }
+ const char *names[]={"21.ac3","21.mka","62.ac3","62.mka","ratejoin.ac3"};
+ for (unsigned i=0;i<5;i++) for (int pcm=0;pcm<=1;pcm++) {
+  const char *name=names[i];
+  unsigned size=long_file(name);
+  int why;
+  int pick=i==4 ? 14 : 7;
+  if (i==4) pcm_from_start(name,size,10,14);
+  struct ub_aud_plan *p=(pcm ? want_pcm : admit_why)(name,size,pick*90000,&why);
+  CHECK(p && !why && (p->decoded && !p->coded)==(pcm || i==4));
+  if (p) {
+   while (scan_turn(&aud)) {}
+   if (i==4) {
+    struct ub_aud_raw *r=p->ctx;
+    CHECK(r->index && r->index->stop && r->index->scan.at<walk_end(r));
+   }
+   for (int jump=0;jump<2;jump++) {
+    int sec=jump ? pick-4 : pick;
+    turn(p,sec*90000,1);
+    while (turn(p,sec*90000,0)) {}
+    CHECK(!p->failed && covers(p,sec*90000) && covers(p,(pick+1)*90000));
+    if (!pcm && i<4 && covers(p,7*90000)) {
+     const struct ub_aud_unit *u=&p->res.unit[7*90000/p->ticks];
+     CHECK(!p->fmt->prepare(p,p->res.mem+(u->pos&(UB_RES_BYTES-1)),u->len));
+    }
+    if (i==4 && jump) pcm_jump(p,10,pcm_ref[0]);
+   }
+   put_plan(p); while (ub_aud_io_pass(&aud)) {}
+  }
+  reap_any();
+ }
+}
+/* A 44.1 kHz AC-3 file has the same seek grid for automatic and explicit PCM. */
 static void raw_manual_pcm(void) {
+ /* A split HD header needs another window. A bad checksum is not a new layout. */
+ struct duration time={0};
+ /* The same 2012-byte core in little-endian 14-bit words needs a final partial word. */
+ const uint8_t packed[16]={0xff,0x1f,0,0xe8,0xf0,7,0x7d,0x3c,0x9d,0x2c,0,0x30};
+ CHECK(input_size(IN_DTS,packed,sizeof packed,2300,&time)==2300 && time.samples==512 && time.hz==48000);
+ unsigned n=xg_frame(content,0);
+ CHECK(!input_size(IN_DTS,content,2021,n,&time));
+ CHECK(input_size(IN_DTS,content,2012,2012,&time)==2012);
+ CHECK(cinema_size(IN_DTS,content,n,n,&time,1)==(int)n);
+ content[2023]^=1;
+ CHECK(cinema_size(IN_DTS,content,n,n,&time,1)<0);
  int why;
  unsigned size=long_file("rate44.ac3");
- struct ub_aud_plan *p=NULL;
- CHECK(admit("rate44.ac3",size,&p)==UB_AUD_ADM_FORMAT && !p);
- p=want_pcm("rate44.ac3",size,0,&why);
- CHECK(p && !why && p->decoded && !((struct ub_aud_raw *)p->ctx)->index && !p->failed);
+ struct ub_aud_plan *p=admit_at("rate44.ac3",size,0);
+ CHECK(AUTO_PLAN(p) && (p->objects&UB_AI_AUTO_TRACK));
+ if (p) put_plan(p);
+ while (ub_aud_io_pass(&aud)) {}
+ reap_any();
+ /* Automatic PCM asks for the first frame's checksum and for the family the name says. */
+ for (unsigned i=0;i<2;i++) {
+  static const char *const name[]={"rate44.ac3","rate44.eac3"};
+  if (!i) content[100]^=1;
+  reset(); stick_begin(); stick_file(name[i],content,60000,0); stick_end();
+  content[100]^=!i;
+  p=admit_why(name[i],60000,0,&why);
+  CHECK(!p && why==UB_AUD_ADM_FORMAT);
+  if (p) put_plan(p);
+  while (ub_aud_io_pass(&aud)) {}
+  reap_any();
+ }
+ /* The next AC-3 sync begins two bytes before the end of a fragment. */
+ unsigned lead=1022-ub_ac3_bytes(content[4]&63,1);
+ CHECK(lead<512 && size>60000);
+ if (lead>=512 || size<=60000) return;
+ memmove(content+lead,content,60000-lead); memset(content,0,lead);
+ reset(); stick_begin(); stick_file("rate44.ac3",content,60000,1); stick_end();
+ p=want_pcm("rate44.ac3",60000,0,&why);
+ while (scan_turn(&aud)) {}
+ struct raw_index *x=p ? ((struct ub_aud_raw *)p->ctx)->index : NULL;
+ CHECK(x && !why && !p->failed && p->decoded && !(p->objects&UB_AI_AUTO_PCM) && x->label==1536 && x->hz==44100);
+ CHECK(x && x->known>60 && x->scan.at==walk_end(p->ctx));
  if (p) put_plan(p);
  while (ub_aud_io_pass(&aud)) {}
  CHECK(!aud.io->charged);
  reap_any();
 }
-/* Another file of the same length keeps its own index: only the very same file's scan is taken over. */
+/* Equal size and the same first 64 KiB, but the second file has ten more frames. */
 static void raw_other_file(void) {
- if (!getenv("UB820_AUDIO_CORPUS")) { printf("raw_other_file skipped: set UB820_AUDIO_CORPUS\n"); return; }
- static uint8_t one[1u<<20];
+ static uint8_t frames[120*1792];
  int why;
- unsigned size=long_file("real.50.ac3"), n=ub_dd_bytes(content,6)*300;
- CHECK(n<=sizeof one && n<=size);
- memcpy(one,content,n);
- long_file("real.50dvb.ac3");
- CHECK(ub_dd_bytes(content,6)*300==n && memcmp(one,content,n));
  reset(); stick_begin();
- stick_file("a.ac3",one,n,0); stick_file("b.ac3",content,n,0);
+ unsigned n=mk_ac3(frames,120,30,120,30);
+ stick_file("a.ac3",frames,n,0);
+ CHECK(mk_ac3(frames,130,30,60,28)==n && !memcmp(frames,content,65536) && memcmp(frames,content,n));
+ stick_file("b.ac3",frames,n,0);
  stick_end();
  struct ub_aud_plan *a=admit_why("a.ac3",n,0,&why), *b;
  CHECK(a && !why);
  while (ub_aud_io_pass(&aud)) {}
- CHECK(a && a->end>0);
+ CHECK(a && a->end==120*2880);
  struct ub_aud_want w={.boot=1,.owner=2,.rev=4,.load=4,.media=tmedia,.media_gen=3,.size=n,.path_len=5,.path="b.ac3"};
  uint32_t id=ub_aud_plan_post(&aud,&w);
  for (int i=0;i<4;i++) plan_step(&aud);
@@ -2179,7 +2405,7 @@ int main(int argc,char **argv) {
  base=argv[1];
  ub_test_packets=mmap(NULL,sizeof *ub_test_packets,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
  if (ub_test_packets==MAP_FAILED) return 3;
- size_t total=sizeof(struct ub_aud_io)+IO_WINDOW+IO_ALIGN+MAP_CAP+
+ size_t total=sizeof(struct ub_aud_io)+IO_STORAGE+MAP_CAP+
     sizeof(struct ub_aud_seg)*UB_AUD_LOADS*UB_CLIP_PI_MAX+
     (2*(sizeof(struct ub_clip_au)+sizeof(uint64_t))+sizeof(struct ub_clip_place)+1)*UB_AUD_SEG_AUS+
     UB_AUD_STAGING+UB_AUD_PACK_MAX+UB_AUD_SIL_BUF+(UB_AUD_READERS+1)*sizeof(struct ub_aud_front);
@@ -2198,31 +2424,19 @@ int main(int argc,char **argv) {
  UB_CASE(0,edit_after_recall_queues);
  UB_CASE(0,choose_needs_choose_action);
  UB_CASE(0,recall_route_by_kind);
- UB_CASE(0,resume_moves_to_free_reserve);
  UB_CASE(0,resume_bdj_paused_clock);
+ UB_CASE(0,disc_before_dispatch);
+ UB_CASE(0,disc_before_claim);
  UB_CASE(0,resume_bdj_run4_replay);
  UB_CASE(0,resume_bdj_paused_at_claim);
- UB_CASE(0,resume_bdj_program_held_after_a);
  UB_CASE(0,resume_bdj_bound_then_paused);
- UB_CASE(0,resume_bdj_program_held_in_pause);
  UB_CASE(0,resume_bdj_program_during_switch);
  UB_CASE(0,resume_bdj_viewer_audio_preparing);
- UB_CASE(0,resume_bdj_engage_prepares);
- UB_CASE(0,resume_unpaused_selects_free_reserve);
- UB_CASE(0,resume_hdmv_program_held);
- UB_CASE(0,resume_audio_departs);
- UB_CASE(0,resume_off_returns);
- UB_CASE(0,resume_recall_impossible);
- UB_CASE(0,resume_no_recall_returns);
- UB_CASE(0,resume_no_link_returns);
- UB_CASE(0,resume_waits_for_engage);
  UB_CASE(0,scan_resumed);
  UB_CASE(0,scan_resumed_paused);
  UB_CASE(0,scan_real_child);
  UB_CASE(0,keep_real_child);
  UB_CASE(0,keep_real_ends);
- UB_CASE(0,back_carried_fallback);
- UB_CASE(0,carried_resets_at_load);
  UB_CASE(0,muted_plan_releases_decoder);
  UB_CASE(0,file_ends_with_reason);
  UB_CASE(0,fresh_pick_from_listed_file);
@@ -2263,7 +2477,7 @@ int main(int argc,char **argv) {
  UB_CASE(0,raw_switch_both_ways);
  UB_CASE(0,raw_damage_then_jump);
  UB_CASE(0,raw_junk_head_pcm);
- UB_CASE(0,raw_manual_pcm);
+ UB_CASE(0,raw_manual_pcm); UB_CASE(0,joined);
  UB_CASE(0,raw_other_file);
  if (ub_case_finish() || failures) return 1;
  puts("flac_test passed");

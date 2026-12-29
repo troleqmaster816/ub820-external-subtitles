@@ -964,6 +964,9 @@ SUBTITLES, MENU, CHANGES = 0x1092f4, 0x109280, 0x10bdf8
 class Sound(Stock):
     """Stock's change (0x115ebc) and START (0x10d3ec) of the main audio in one firmware, with the compiled hooks (hooks) or without."""
 
+    trace_calls = True
+    sites = ('ub_hook_aud_unmixed', 'ub_hook_aud_kinds', 'ub_hook_aud_getter')
+
     def __init__(self, ver, path, so, manifest, hooks=True, ready=1):
         from elftools.elf.elffile import ELFFile
         from unicorn import UC_PROT_ALL, UC_HOOK_CODE
@@ -994,12 +997,16 @@ class Sound(Stock):
         for b in manifest['bindings']:
             if b['symbol'] in sym: self.w32(self.at(b['symbol']), address('bindings', b['symbol'], b['value']))
         for i, h in enumerate(manifest['hooks']):
-            if h['replacement'] not in ('ub_hook_aud_unmixed', 'ub_hook_aud_kinds', 'ub_hook_aud_getter'): continue
+            if h['replacement'] not in self.sites: continue
             target = address('hooks', h['replacement'], h['target'])
             self.originals[ORIGINAL + 4 * len(self.originals)] = target
             self.w32(self.at(h['original_pointer']), max(self.originals) | 1)
             if hooks: self.redirect[target] = self.at(h['replacement'])
-        uc.hook_add(UC_HOOK_CODE, self._step)
+        if self.trace_calls:
+            uc.hook_add(UC_HOOK_CODE, self._step)
+        else:
+            for a in (*self.redirect, *self.originals):
+                uc.hook_add(UC_HOOK_CODE, self._step, begin=a, end=a)
         self.call(self.at('stock_sound'), 2, ready)
         self.said, self.locks = [], 0
         for a, v in ((0xb3b708, 0), (0xb3a450, 0), (0xb3a454, 100), (0xb3a5a4, 0x20), (0x9224e8, 0), (0xb3a5b8, 0)): self.w(a, v)
@@ -1013,7 +1020,10 @@ class Sound(Stock):
         self.locks += name == 'pthread_mutex_lock'
         if name in ('pthread_mutex_lock', 'pthread_mutex_unlock', 'dbg_output'): r0 = 0
         elif name == '__errno_location': r0 = ERRNO
-        elif name.startswith('AVD_'): r0 = OK
+        elif name.startswith('AVD_'):
+            if name in ('AVD_ControlAudio','AVD_Start'):
+                self.decoder = (name, self.u32(uc.reg_read(self.A.UC_ARM_REG_R2)+4))
+            r0 = OK
         else: return super()._trap(uc, addr, size, user)
         uc.reg_write(self.A.UC_ARM_REG_R0, r0)
 
@@ -1058,6 +1068,7 @@ class Sound(Stock):
         for k in range(0, 0x78, 12): self.entry(base + k)
         self.entry(base, MAIN); self.entry(base + 0x18, sub, track, 5 if sub != MAIN else 0)
         self.entry(base + 0x48, graphics); self.entry(base + 0x54, graphics)
+        if self.r(0xb3b708)==1: self.entry(base + 0x24, MAIN)   # authored commentary
         if layer: self.entry(base + 0x3c, 0, 0, 10, 3)
         return NONE if sub == MAIN else sub
 
@@ -1145,6 +1156,19 @@ def s_mixing(E, fire):
     x.w(0xb3b708, 1); x.run(0x12614c); fire('while stock mixes', x.told, (0x32, 2)); x.start(0); fire('and the disc\'s TrueHD', x.core(), 0)
 
 
+def s_commentary(E, fire):
+    """Stock 0x109578 selects the main decoder separately from the mixed commentary."""
+    x = E(True)
+    x.w(0xb3b708, 1)
+    for coding, codec in ((0x80,11), (0x81,0), (0x84,17), (0x82,5), (0x85,14), (0x86,16), (0x83,6)):
+        x.call(x.at('stock_coding'), coding)
+        x.start(2)
+        fire('main START', (x.decoder, x.core()), (('AVD_Start',codec),0))
+        x.change(1,2,False)
+        fire('main change', (x.decoder, x.core()), (('AVD_ControlAudio',codec),0))
+        fire('secondary decoder unchanged', [ch for a,ch,_ in x.said if a == CHANGES], [0])
+
+
 def s_other_calls(E, fire):
     """0x10fec8 at a START (0x1190e0) with the same record: the two words stay. It takes no lock of ours."""
     x = E(True); x.start(2); x.w(0xb3b66c, NONE, 2); x.w(0xb3a780, 1); x.w(0xb3a554, 1)
@@ -1162,7 +1186,7 @@ def s_unknown(E, fire):
 
 SOUND_ROWS = {'s_return_layer': lambda E, f: s_return(E, f, True), 's_return': lambda E, f: s_return(E, f, False), 's_reserves': s_reserves,
               's_pick': s_pick, 's_disc_sub_path': s_disc_sub_path, 's_next_sub_path': s_next_sub_path, 's_start': s_start,
-              's_slide_show': s_slide_show, 's_mixing': s_mixing, 's_other_calls': s_other_calls, 's_unknown': s_unknown}
+              's_slide_show': s_slide_show, 's_mixing': s_mixing, 's_commentary': s_commentary, 's_other_calls': s_other_calls, 's_unknown': s_unknown}
 
 
 def sound_case(row):
@@ -1174,6 +1198,314 @@ def sound_case(row):
         return 'ok'
     return case
 
+
+
+class Disc(Sound):
+    """Run the same selection on authored and composed lists. Stock parses
+    both. Supply clip status and capabilities, trap AVL and Java at enqueue."""
+    trace_calls = False
+    sites = tuple('ub_hook_aud_' + x for x in 'list count sub attr pce_change pb set mm play'.split())
+
+    def _step(self, uc, pc, size, user):
+        if pc in self.originals:
+            self.passing = self.originals[pc]
+            uc.reg_write(self.A.UC_ARM_REG_PC, self.passing | 1)
+        elif pc == self.passing:
+            self.passing = None
+        else:
+            uc.reg_write(self.A.UC_ARM_REG_PC, self.redirect[pc] | 1)
+
+    def __init__(self, env, ver, hooks):
+        super().__init__(ver, env['fws'][ver], env['hooks'], env['manifest'], hooks)
+        self.hooks, self.L = hooks, Loader(self, env['host'], ver)
+        self.mm, self.java, self.avl, self.ints = [], [], [], []
+        self.delayed = False
+        OTHER = ORIGINAL + 0x80
+        self.uc.mem_write(OTHER, b'\x70\x47'*8)
+        A = self.A
+        def ret(v):
+            def f(uc, a, s, u): uc.reg_write(A.UC_ARM_REG_R0, v & 0xffffffff); uc.reg_write(A.UC_ARM_REG_PC, uc.reg_read(A.UC_ARM_REG_LR))
+            return f
+        def fn(h):
+            def f(uc, a, s, u):
+                r = [uc.reg_read(x) for x in (A.UC_ARM_REG_R0, A.UC_ARM_REG_R1, A.UC_ARM_REG_R2, A.UC_ARM_REG_R3)]
+                uc.reg_write(A.UC_ARM_REG_R0, (h(*r) or 0) & 0xffffffff); uc.reg_write(A.UC_ARM_REG_PC, uc.reg_read(A.UC_ARM_REG_LR))
+            return f
+        for a in (0xd1c7c, 0xe9fe0, 0xa3024, 0x1710c0, 0x17d068, 0x260bb0, 0x89be4, 0xb6f04): self.at_(a, ret(0))
+        for a in (0xb8c28, 0xc28c8, 0xbe978):self.at_(a,ret(0))
+        self.at_(0xb8c08, fn(lambda p, *_: self.uc.mem_write(p, bytes(24))))
+        self.at_(0xb52f4, ret(1)); self.at_(0xb7414, ret(0))
+        self.at_(0xf8150, fn(self.avl_change))
+        self.at_(0xbfae0, fn(lambda pi,p,*_: self.w32(p,0)))
+        self.at_(0xc1470,ret(0)); self.at_(0xb8dec,ret(0));self.w(0x8af14c,0)
+        self.w(0x8af82c,0);self.retry=0
+        # One parsed playlist, supported output, no clip error. Observe real AVL requests and Java events.
+        self.at_(0xf1440, fn(self.table))
+        self.at_(0xc4bc0, ret(1))
+        self.at_(0xc25b4, fn(lambda out,*_:self.w32(out,0)))
+        self.at_(0x96784, ret(0))
+        self.at_(0xbf398, ret(1))
+        self.at_(0xbfdec, ret(1))
+        self.at_(0xc5430, ret(0))
+        self.at_(0xa2fa8, ret(0))
+        self.at_(0xea888, ret(0))
+        self.w(0xb35b98, 0x00080000)
+        self.at_(0x187990, fn(lambda b, p, v, *_: self.ints.append(v)))
+        self.at_(0x187854, fn(self.queued))
+        self.at_(OTHER, fn(self.other))
+        self.at_(0x25cb98, fn(lambda rc, *_: rc))
+        self.w(0xb35b20,1); self.w(0xb35b54,255); self.w(0x89e5ac,0xffffffff); self.w(0x89e5b0,0xffffffff)
+        self.at_(OTHER+8, fn(self.play_info))
+        self.w(0xb35a60, OTHER+9)
+        self.w(0xb35a64, 0)
+        self.w(0x89e594, 6)
+        self.w(0xb35b5c, 0x00656e67)
+        self.w(0x89e5a0, 2)
+        self.w(0x89e5a4, 1)
+        self.w(0xadfc68, 1)
+        self.w(0xadfc6c, 5)
+        self.w(0x89ef70, 2, 1); self.w(0xaf5948, 2); self.w(0xb35a8c, OTHER | 1); self.w(0xb35a94, 0x175755)
+        self.w(0xb35b58, 0xffffffff)                                # the player decodes every sound
+        self.w(0xb35b30, 0)
+        self.w(0xb35b34, 0)                    # PSR5, PSR6 as the queue snapshot reads them
+
+    def a(self, x): return x + self.g if x >= 0x89e000 else x
+
+    def table(self, core, pl, out, *_):
+        assert pl == self.pl
+        self.w32(out, self.obj)
+
+    def load(self, pl, fixture):
+        _, original, composed, _ = fixture
+        self.pl = pl
+        self.L.host.reset(90000, 0)
+        self.L.host.disc({'BDMV/PLAYLIST/%05d.mpls' % pl: composed if self.hooks else original})
+        rc, self.obj, table = self.L.mpls('%05d' % pl)
+        assert not rc, hex(rc)
+        self.scratch = self.alloc(0x1000)
+        self.w(0x89e5a8, pl)
+        if self.hooks:
+            raw = self.alloc(len(original))
+            self.uc.mem_write(raw, original)
+            assert self.call(self.at('stock_playlist'), pl, raw, len(original)) < 4
+        self.start(pl)
+
+    def select(self, stream):
+        self.call(self.at('stock_permit'), self.r(0x8b788c), stream)
+        rc = self.change(3, stream)
+        self.call(self.at('stock_permit'), 0, 0)
+        return rc
+
+    def at_(self, a, f):
+        from unicorn import UC_HOOK_CODE
+        self.uc.hook_add(UC_HOOK_CODE, f, begin=a, end=a)
+
+    def _trap(self, uc, addr, size, user):
+        if self.imports.get(addr, '?') in ('pthread_mutex_trylock','pthread_mutex_lock', 'pthread_mutex_unlock', 'pthread_cond_signal', 'dbg_output', 'fprintf', 'fwrite', 'fputc'):
+            uc.reg_write(self.A.UC_ARM_REG_R0, 0); return
+        super()._trap(uc, addr, size, user)
+
+    def avl_change(self, handle,p,*_):
+        v=struct.unpack('<7h',self.rb(p,14));self.avl.append((v[1],v[3]));return self.retry
+
+    def queued(self, *_):
+        if self.ints[2] == 2:
+            assert self.ints[3]&255==self.psr1(),(self.ints,self.psr1())
+            self.java.append(self.ints[3])
+        elif self.ints[2] in (11,): self.java.append(('second',) + tuple(self.ints[3:5]))
+        self.ints = []; return 0
+
+    def play_info(self, pl, p, *_):
+        self.info = (self.u32(p+0x2f0), self.rb(p+0x56,3), self.rb(p+0x98,3), self.u32(p+0x9c))
+
+    def other(self, t, v, lang, coding):
+        self.notice = (t, v, lang, coding)
+        if t == 2:
+            self.mm.append(v & 0xff)
+            self.declared = lang, coding & 0xffffff
+        return 0
+
+    def drain(self):
+        if self.delayed: return
+        while self.r(0x8af14c):
+            e=self.r(0x8af14c);assert self.u32(e)==0x400000
+            self.call(0xaedac,e);self.w(0x8af14c,self.u32(e+0xf4))
+
+    def events(self):
+        out, self.java = self.java, []; return out
+
+    def psr1(self): return self.r(0xb35b20, 1)
+
+    def read(self, pce):
+        self.w32(self.scratch + 0x200, 0xdeadbeef)
+        rc = self.call(0x8c180, pce, 1, self.scratch + 0x200)
+        return rc, self.u32(self.scratch + 0x200) & 0xff
+
+    def second(self, pce):
+        self.w32(self.scratch + 0x200, 0xdeadbeef)
+        rc = self.call(0x8c180, pce, 14, self.scratch + 0x200)
+        return rc, self.u32(self.scratch + 0x200)
+
+    def ask_second(self, pce, on, m): rc = self.call(0x8b7e8, pce, 2, 0xffffffff, on, m, 2); self.drain(); return rc
+
+    def java_subpath(self, pl, i):
+        for k in range(11): self.w(0xadfcc8 + k, 0, 1)
+        q, c = self.scratch + 0x300, self.scratch + 0x340
+        self.uc.mem_write(q, struct.pack('<HHBBHIIhhh', 0, 0, 1, 0x32, 0, 0, 0, pl, -1, i))
+        self.uc.mem_write(c, struct.pack('<IIII', 0x100, 0, 0, 0))
+        rc = self.call(0x25e050, q, c); row = struct.unpack('<h', self.rb(q + 2, 2))[0]
+        return rc, row >= 0 and self.rb(self.r(0xadfce0 + 4 * row), 2).hex()
+
+    def change(self, pce, s):
+        rc = self.call(0x8b18c, pce, s)
+        self.drain()
+        return rc
+
+    def start(self, pl, pi=0):
+        """stock's choice as a playlist (or its next PlayItem) starts, then what it writes and posts"""
+        assert self.r(0x89e5a8)==pl; self.w(0x8af82c,pi); where, out, fl = self.scratch + 0x240, self.scratch + 0x280, self.scratch + 0x2c0
+        self.uc.mem_write(where, struct.pack('<4I', 0, 0, pi, 0))
+        self.uc.mem_write(out, b'\0' * 64)
+        self.uc.mem_write(fl, b'\0' * 16)
+        rc = self.call(0xab714, pl, where, out)
+        assert not rc, (self.hooks,pl,hex(rc),self.unknown,self.player_count(),self.r(0x89e5a8))
+        self.call(0xc51a4, self.r(0x89e5a8), 1, pi, 0, fl)
+        a = self.u32(out); second = self.scratch + 0x2d0; self.w32(second, 0xff)       # stock's next choice of the same start (0xa927c)
+        assert not self.call(0xac460, pl, where, 1, a, a, second)
+        self.call(0xc5030,a,0,0,self.u32(second),0,0,0,0,0,0)
+        self.call(0xa6c60, fl, out)
+        if self.u32(second) & 0xff != self.r(0xb35b54, 1):
+            self.w(0xb35b54, self.u32(second), 1)
+            self.call(0xb3658, 11)
+        self.drain()
+
+    def java_list(self, pl, pi=0):
+        """the audio part of the PlayItem record Java's title information is built from (stock's SI library)"""
+        for k in range(11): self.w(0xadfcc8 + k, 0, 1)
+        q, c = self.scratch + 0x300, self.scratch + 0x340
+        self.uc.mem_write(q, struct.pack('<HHBBHIIhhh', 0, 0, 0, 0x31, 0, 0, 0, pl, pi, 0))
+        self.uc.mem_write(c, struct.pack('<IIII', 0x100, 0, 0, 0))
+        rc = self.call(0x25e89c, q, c)
+        if rc: return hex(rc), 0, ()
+        rec = self.r(0xadfce0 + 4 * struct.unpack('<h', self.rb(q + 2, 2))[0])
+        if not HEAP <= rec < HEAP + HEAP_SIZE: raise RuntimeError('SI record %#x q %s c %s flags %s' % (rec, self.rb(q, 24).hex(), self.rb(c, 16).hex(), self.rb(self.a(0xadfcc8), 11).hex()))
+        n = self.rb(rec + 0x3d, 1)[0]; p = self.u32(rec + 0x48)
+        if n and not HEAP <= p < HEAP + HEAP_SIZE: raise RuntimeError('SI rec %s' % self.rb(rec, 0x5c).hex())
+        return rc, n, tuple(self.rb(p + 0xe * i, 0xe) for i in range(min(n, 32)))
+
+    def player_count(self, pi=0):
+        b = self.scratch + 0x2e0
+        assert not self.call(0xc51a4, self.pl, 1, pi, 0, b)
+        return self.rb(b, 8)[1]
+
+def disc_tracks(env):
+    if not __debug__:
+        raise RuntimeError('disc_tracks requires enabled assertions')
+    try:
+        return compare_tracks(env)
+    except AssertionError as error:
+        import traceback
+        frame = traceback.extract_tb(error.__traceback__)[-1]
+        fail('line %d %s %s' % (frame.lineno, frame.line, error))
+        return 'mismatch'
+
+def compare_tracks(env):
+    for ver in env['fws']:
+        h, o = (Disc(env, ver, flag) for flag in (True, False))
+        def check(action, output):
+            for who in (1, 2):
+                assert h.read(who) == o.read(who) and h.second(who) == o.second(who), (action, who)
+            events = o.events()
+            for e in h.events():
+                if events and events[0] == e:
+                    events.pop(0)
+                else:
+                    assert e == o.psr1(), (action, e)
+            assert not events and not h.unknown and not o.unknown, (action, events, h.unknown, o.unknown)
+            assert h.r(0x8b788c) == output, (action, h.r(0x8b788c), output)
+            assert h.r(0x8b7898) == o.r(0x8b7898), action
+            assert [b for a,b in h.avl if b != -2] == [b for a,b in o.avl if b != -2], action
+            if h.mm:
+                assert h.mm[-1] == output, (action,h.mm)
+            h.avl.clear(); o.avl.clear(); h.mm.clear()
+
+        def load(i):
+            for w in h,o:
+                w.load(i+1, env['syn'][i])
+            check('load', o.psr1())
+            assert h.player_count() == o.player_count()+2
+            assert h.java_list(i+1) == o.java_list(i+1)
+            for k in range(4):
+                assert h.java_subpath(i+1,k) == o.java_subpath(i+1,k)
+            for w in h,o:
+                assert not w.call(0x98fe4,2,i+1,0,w.scratch)
+            assert h.rb(h.scratch+10,1) == o.rb(o.scratch+10,1)
+
+        load(5)
+        for w in h,o:
+            assert not w.change(3,2) and not w.ask_second(2,1,1)
+        check('commentary',2)
+        assert h.second(2)[1] & 255 == 1
+        assert h.change(3,7)==0xb0010006
+        for x in (7, 0x80000008):
+            assert h.change(2,x) == o.change(2,x)
+        check('absent',2)
+        assert not h.select(7) and h.mm==[7] and h.avl==[(6,-2)]
+        check('external',7)
+        assert not h.change(3,7) and not h.avl
+        assert h.declared == (0x756e64,0x010383)
+        for w in h,o:
+            w.uc.mem_write(w.scratch, struct.pack('<4I',4,1,0xffffff,0))
+            w.call(0xad808,w.scratch)
+        assert h.notice == o.notice
+        h.w32(h.scratch,6)
+        h.call(0xae158,6,h.scratch)
+        assert h.info == (7,b'\x83\x03\x01',b'\x83\x03\x01',0x756e64)
+        for w in h,o:
+            assert not w.change(2,5)
+        check('held',7)
+        assert h.second(2)[1] & 255 == 255 and not h.select(8)
+        check('edit',8)
+        for w in h,o:
+            w.start(6,1)
+        check('part',8)
+        for w in h,o:
+            assert not w.change(2,2)
+        check('program',8)
+        h.retry = 2
+        assert h.select(2) and h.r(0x8b788c)==8
+        h.retry = 0
+        # The return was already sent when the viewer paused.
+        for w in h,o:
+            w.w(0x89e594,7)
+        assert h.select(2) == o.change(3,2) == 0
+        check('paused Off',2)
+        for w in h,o:
+            w.w(0x89e594,6)
+        assert not h.select(7)
+        check('reselect',7)
+        for w in h,o:
+            w.delayed = True
+            assert not w.change(2,5) and not w.change(2,2)
+            w.delayed = False
+            w.drain()
+        check('two requests',7)
+        load(4)
+        assert h.psr1()==2
+        load(0)
+        assert h.psr1()==1
+        # Stopped SetStream selects the next title's language after a one-track bonus.
+        for w in h,o:
+            w.w(0xaf5948,1)
+            w.w(0x89e594,5)
+        assert h.change(1,3) == o.change(1,3) == 0
+        check('stopped SetStream',1)
+        for w in h,o:
+            w.w(0x89e594,6)
+            w.w(0xaf5948,2)
+        load(5)
+        assert h.psr1()==3
+    return 'disc selection and physical output'
 
 def case_refusals(env):
     """ABORT makes Loader 1 repeat the same request at once (so the read hook answers it only for a real stop); any other error
@@ -1191,7 +1523,7 @@ def case_refusals(env):
 
 
 CASES = (('synthetic', case_synthetic), ('corpus', case_corpus), ('controls', case_controls),
-         ('loader_reads', case_loader_reads), ('change_loop', case_change_loop), ('refusals', case_refusals), *((row, sound_case(row)) for row in SOUND_ROWS))
+         ('disc_tracks', disc_tracks), ('loader_reads', case_loader_reads), ('change_loop', case_change_loop), ('refusals', case_refusals), *((row, sound_case(row)) for row in SOUND_ROWS))
 
 
 def main():

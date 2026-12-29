@@ -125,6 +125,7 @@ static void topics(void) {
   /* Check every listing kind at offset 404 and reject the end marker.
    * A 404-byte body lacks this field and must fail the length check. */
   for (unsigned k = 0; k <= UB_LIST_KIND_END; k++) {
+   c.count = k == UB_LIST_FLAT || k == UB_LIST_AUDIO_FLAT ? UB_FLAT_ITEMS : UB_MAX_ITEMS;
    c.kind = k; ub_sub_cat_put(b, &c); CHECK(ub_bus_get32(b + UB_SUB_CAT_O_KIND) == k);
    CHECK(k < UB_LIST_KIND_END ? !ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) && dc.kind == k : ub_sub_cat_get(b, UB_SUB_CAT_BYTES, &dc) == -1);
   }

@@ -43,7 +43,10 @@ static const struct ub_item *find(const struct ub_catalogue *list,const char *fu
  for(uint32_t i=0;i<list->count;i++)if(!strcmp(list->items[i].path,full))return &list->items[i];
  return 0;
 }
-int main(void){
+#define UB_CASE_TEST "subtitle_catalogue_utf8_test"
+#include "tests/ub_test_case.h"
+static int failures;
+static void catalogue_rows(void){
  picker_world();
  static struct ub_catalogue list;char two[240],three[240],whole[240],split[240],ascii[240],invalid[240],full[300];
  const char *all[6]={two,three,whole,split,ascii,invalid};const size_t expected[6]={126,125,127,125,127,127};unsigned cases=0;
@@ -68,23 +71,37 @@ int main(void){
  assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==2);
  assert(find(&list,"/mnt/usb/sub/Movie \xc4\x85\xe2\x82\xac.srt")&&
         !strcmp(find(&list,"/mnt/usb/sub/Movie \xc4\x85\xe2\x82\xac.srt")->name,"Movie \xc4\x85\xe2\x82\xac.srt"));cases++;
- /* More entries than the list holds: it shows the first ones in display
-  * order (folders, then names), not the directory's own order. */
+ /* Identical clipped labels are ordered by the full path bytes. */
+ strcpy(two,ascii);two[129]='a';names[0]=ascii;names[1]=two;names[2]=0;
+ assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==3);
+ assert(!strcmp(list.items[1].name,list.items[2].name)&&!strcmp(list.items[1].path+13,two));cases++;
+ /* Directories first, then all files, even in reverse drive order. */
  generated=100;
- assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_LIMIT&&list.count==UB_MAX_ITEMS);
+ assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==102);
  assert(!strcmp(list.items[0].name,"..")&&!strcmp(list.items[1].name,"zz folder"));
- for(uint32_t i=2;i<UB_MAX_ITEMS;i++){char want[16];snprintf(want,sizeof want,"F%03u.srt",i-2);assert(!strcmp(list.items[i].name,want));}
- assert(strstr(list.message,"limited to its first 64 entries"));generated=0;cases++;
+ for(uint32_t i=2;i<102;i++){char want[16];snprintf(want,sizeof want,"F%03u.srt",i-2);assert(!strcmp(list.items[i].name,want));}
+ generated=0;cases++;
  /* The synthetic parent row stays first and survives the limit, even when
   * folder names sort before "..". */
  generated_dirs=3;
  assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==4);
  assert(!strcmp(list.items[0].name,"..")&&!strcmp(list.items[0].path,"/mnt/usb")&&!strcmp(list.items[1].name,"!Folder000"));cases++;
  generated_dirs=64;
- assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_LIMIT&&list.count==UB_MAX_ITEMS);
+ assert(scan_catalogue("/mnt/usb/sub",&list,0)==UB_OK&&list.count==65);
  assert(!strcmp(list.items[0].name,"..")&&!strcmp(list.items[0].path,"/mnt/usb"));
- for(uint32_t i=1;i<UB_MAX_ITEMS;i++){char want[16];snprintf(want,sizeof want,"!Folder%03u",i-1);assert(!strcmp(list.items[i].name,want));}
+ for(uint32_t i=1;i<65;i++){char want[16];snprintf(want,sizeof want,"!Folder%03u",i-1);assert(!strcmp(list.items[i].name,want));}
+ for(unsigned n=8191;n<=8193;n++){
+  generated_dirs=n;
+  assert(scan_catalogue("/mnt/usb/sub",&list,0)==(n<8192?UB_OK:UB_LIMIT));
+  assert(list.count==(n<8192?8192:8193)&&next_name==list.count-1&&!strcmp(list.items[0].name,".."));
+  if(n>=8192){
+   assert(!strcmp(list.message,"Stopped after 8192 entries; use subfolders"));
+   io.too_many=TOO_MANY_FOLDERS;fallback_said(&list,UB_LIMIT);
+   assert(strstr(list.message,"Stopped after 8192 entries; use subfolders; Too many folders")==list.message);
+  }
+  cases++;
+ }
  generated_dirs=0;cases++;
  printf("subtitle_catalogue_utf8_test passed: %u cases; labels cut on UTF-8 boundaries, paths intact, parent row pinned\n",cases);
- return 0;
 }
+int main(void){UB_CASE(0,catalogue_rows);return ub_case_finish();}

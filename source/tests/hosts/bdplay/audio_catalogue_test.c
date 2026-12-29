@@ -15,6 +15,14 @@ int UFS_Stat(const char *p,void *out){
  return strstr(p,"bad.")?1:0;
 }
 static void audio_listing_rows(void){
+ static const unsigned folders[]={63,64,70,300};
+ for(unsigned k=0;k<4;k++){
+  unsigned n=folders[k];
+  setup();add("/mnt/usb/Film.mka");
+  for(unsigned i=n;i;i--){char path[48];snprintf(path,sizeof path,"/mnt/usb/F%03u/",i);add(path);}
+  CHECK(rcpt(req_send(UB_SUB_Q_LIST_AUDIO,"/mnt/usb"))&&bd.state.count==n+1&&bd.state.cat_result==UB_OK);
+  CHECK(!strcmp(bd.state.items[n].path,"/mnt/usb/Film.mka")&&bd.state.items[n].size==UINT64_C(0x20000000d));
+ }
  setup();stats=0;
  add("/mnt/usb/Film/");add("/mnt/usb/Film/PL.MkA");add("/mnt/usb/Film/extra.srt");
  add("/mnt/usb/Film/bad.aac");add("/mnt/usb/Film/lOaDeR.MkV");
@@ -52,6 +60,10 @@ static void subtitle_golden(void){
  memcpy(gold+20,"/mnt/usb",8);gold[404]=1;
  ub_sub_cat_put(b,&c);
  CHECK(UB_SUB_CAT_BYTES==408 && !memcmp(b,gold,408));
+ for(unsigned kind=0;kind<UB_LIST_KIND_END;kind++){
+  c.kind=kind;c.count=65;ub_sub_cat_put(b,&c);
+  CHECK(ub_sub_cat_get(b,sizeof b,&c)==((kind==UB_LIST_FLAT||kind==UB_LIST_AUDIO_FLAT)?-1:0));
+ }
 }
 int main(void){
  picker_world();

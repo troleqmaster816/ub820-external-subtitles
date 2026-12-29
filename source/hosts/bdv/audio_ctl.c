@@ -104,10 +104,10 @@ static void stall(struct ub_ac *c) {
  c->stalled = (struct ub_ac_receipt){.binding=p->binding,.epoch=c->life.epoch,.outcome=AC_STALLED,.cause=p->cause};
 }
 
-int ub_ac_normal_rate(uint32_t ticks, int64_t elapsed_us) {
- if (!ticks || ticks > 90000 || elapsed_us < 1000 || elapsed_us > 2*SECOND) return 0;
- int64_t scaled = INT64_C(4000)*ticks;
- return 135*elapsed_us <= scaled && scaled <= 216*elapsed_us;
+/* The film is off normal speed. This can be learnt between two samples, also by the last check before a select. */
+void ub_ac_winding(struct ub_ac *c) {
+ reset_progress(c,c->view.now,0);
+ c->progress.in_trick = 1;
 }
 
 void ub_ac_sample(struct ub_ac *c, const struct ub_ac_sample *s) {
@@ -126,6 +126,10 @@ void ub_ac_sample(struct ub_ac *c, const struct ub_ac_sample *s) {
   return;
  }
  if (p->resume_pending || (p->last && s->at-p->last > FRESH_US)) reset_progress(c,s->at,p->resume_pending);
+ if (p->in_trick) {
+  p->in_trick = 0;
+  if (p->arm) p->arm = s->at+GRACE_US;
+ }
  p->last = s->at;
  uint32_t pts = s->pts & 0xfffffff0u;
  if (!p->baseline) {
@@ -155,26 +159,14 @@ void ub_ac_sample(struct ub_ac *c, const struct ub_ac_sample *s) {
  }
  if (s->record == p->record) return;
  uint32_t dt = s->title-p->title;
- /* Only consecutive normal pairs can end trick play. A stale title
-  * record or a hole in the decoder samples supplies no speed evidence. */
- if (!ub_ac_normal_rate(dt,dw)) {
+ /* A late forward record can still confirm movement. A discontinuity
+  * discards the interval without granting another startup grace. */
+ if (!dt || dt > 90000 || dw < 1000 || (int32_t)(s->record-p->record) < 0) {
   reset_progress(c,s->at,0);
-  if (!dt) return;
-  p->in_trick = p->baseline = 1;
-  p->last = p->clock_at = s->at;
-  p->record = s->record;
-  p->title = s->title;
-  p->pts = pts;
   return;
  }
- if (p->in_trick && ++p->normal_streak == 2) {
-  p->in_trick = p->normal_streak = 0;
-  if (p->arm) p->arm = s->at+GRACE_US;
- }
- /* Grace excludes only flat intervals. Positive motion can authorize
-  * a pending departure as soon as the title confirms normal playback. */
- int charge = !p->in_trick && p->clock_at >= p->arm && !p->moved;
- p->confirmed = !p->in_trick;
+ int charge = p->clock_at >= p->arm && !p->moved;
+ p->confirmed = 1;
  p->record = s->record;
  p->title = s->title;
  p->clock_at = s->at;
@@ -224,8 +216,7 @@ static void depart(struct ub_ac *c) {
  c->a.from = c->life;
  c->a.baseline = c->progress.moves;
 }
-/* A pending pick follows the unbound stream stock started. Pressing AUDIO to switch between disc
- * tracks while Preparing leaves the pick pending because ub_ac_key marks no departure. */
+/* An unclaimed pick follows disc starts, including a change after BIND. */
 static int follows(const struct ub_ac *c, uint32_t id) { return c->a.action == AC_PICK && !id; }
 void ub_ac_getter(struct ub_ac *c, uint32_t epoch, uint32_t stream, uint32_t id, uint32_t start) {
  if (!c->live || c->load.epoch != epoch || !start || !stream) return;
@@ -234,7 +225,7 @@ void ub_ac_getter(struct ub_ac *c, uint32_t epoch, uint32_t stream, uint32_t id,
  c->view.last = stream;
  c->view.start = start;
  c->getter_binding = id;
- /* any stream stock started with nothing of ours bound is a life: a disc stream, or a reserve stock restored */
+ /* The unbound getter establishes the source. A binding still needs a serving START. */
  if (!id) {
   c->life = (struct ub_ac_life){.epoch=epoch,.mm=c->load.mm,.stream=stream,.start=start};
   c->fed = c->silent = 0;
@@ -381,18 +372,11 @@ int ub_ac_claim(struct ub_ac *c, const struct ub_ac_grant *g, const struct ub_ac
  if (!gate_open || !ub_ac_permitted(c,g,actual,now)) return 0;
  c->view.now = now;
  revoke(c);
+ /* Only the final outgoing life knows which disc track preceded this pick. */
+ if (g->binding && !g->from.binding && g->from.stream <= c->load.discs)
+  binding(c,g->binding)->back = g->from.stream;
  c->a.claim = 1;
  struct ub_ac_plan *p = binding(c,c->a.from.binding);
  if (p && c->a.action != AC_PICK) p->return_sent = 1;
  return 1;
-}
-
-/* Both reserves are hidden from stock's AUDIO walk: a reserve target answers STEP while stock's
- * count is exactly the live load's discs + 2 (otherwise the word is stale and stock decides). */
-enum ub_ac_key ub_ac_key(uint64_t word, uint32_t mm, uint32_t event, uint32_t press,
-                         uint32_t target, uint32_t current, uint32_t count) {
- uint32_t n = (uint32_t)(word >> 8) & 0xffu, bound = count == n+2 && current >= 1 && current <= count;
- if (!(word & 1) || event != 0x10 || press != 1 || !mm || mm != (uint32_t)(word >> 32)) return AC_FORWARD;
- if (bound && target > n && target <= count && target != current) return AC_STEP;
- return bound && current > n && target >= 1 && target <= n ? AC_MARK : AC_FORWARD;
 }

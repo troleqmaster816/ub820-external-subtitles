@@ -8,7 +8,8 @@
  * noprobe, nobegin, noreplaced, badrc, gap2, skiplast and raw break the grammar or its exit rule on purpose.
  * It logs its argv and what it inherited to /tmp/fake/log, then behaves as the line says:
  *   ok                 every op as the real tool would on the fake stick /tmp/fake/stick (list: an empty listing)
- *   sleep MS           sleeps, then ok              hold   waits until /tmp/fake/release exists, then ok
+ *   sleep MS           sleeps, then ok              hold   waits until /tmp/fake/release exists, then ok (every
+ *                      wait for release first writes the process's number to /tmp/fake/held)
  *   holdexit           ok, then writes /tmp/fake/endack (every record, END included, delivered) and waits
  *                      for /tmp/fake/release before it exits
  *   probefail MM       the first check fails with MM: P_CHECK_FAIL, END 13, exit 13
@@ -76,7 +77,11 @@ static int copy(const char *from, const char *to) {
 static void stick_path(char *out, size_t cap, const char *p, const char *suffix) {
  snprintf(out, cap, "/tmp/fake/stick/%s%s", p + strlen(UB_UFS_STICK_PREFIX), suffix);
 }
-static void hold(void) { while (access("/tmp/fake/release", F_OK)) usleep(10000); }
+static void hold(void) {
+ FILE *f = fopen("/tmp/fake/held", "w");
+ if (f) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
+ while (access("/tmp/fake/release", F_OK)) usleep(10000);
+}
 static int late_exit;
 /* lateprobefail: the exit code, returned only after fd 3 closed and /tmp/fake/exitgo appeared */
 static int leave_late(int code) {

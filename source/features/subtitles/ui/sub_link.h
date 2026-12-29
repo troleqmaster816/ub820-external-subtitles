@@ -35,7 +35,7 @@ struct sub_view {
  uint32_t recover_engine,recover_session,text_session,text_encoding;
  char current[UB_PATH_BYTES];
  uint32_t cat_rev,count,list_kind; int32_t result; char dir[UB_PATH_BYTES],message[UB_SUB_MESSAGE_BYTES];   /* list_kind: ub_sub_list_kind */
- struct ub_item items[UB_MAX_ITEMS];
+ struct ub_item *items;   /* count rows, the link's until it takes its next event: a user copies them */
 };
 /* a ticket's state as the bus reported it last (UB_BUS_M_*; outcome, result, detail, value of its answer or
  * receipt) */
@@ -63,7 +63,7 @@ int  sub_link_ticket(uint32_t ticket, struct sub_ticket *out);   /* 1 known, 0 n
 void sub_link_release(uint32_t ticket);
 int  sub_link_abandon(uint32_t ticket);          /* 0 abandoned (it was not admitted yet) */
 /* A listing of a folder (flat: every file of the stick, path its fallback folder): 0 asked. The latest asked is
- * the one sub_link_listed follows: 1 once when its catalogue is complete (sub_link_view has it), -1 once when it
+ * the one sub_link_listed follows: 1 once when its catalogue is complete (sub_link_view has it), -2 on allocation failure, -1 once when it
  * was superseded or lost (another listing, another engine), 0 while it runs or none. */
 int  sub_link_list(int flat, const char *path);
 int sub_link_audio_list(int flat,const char *path);

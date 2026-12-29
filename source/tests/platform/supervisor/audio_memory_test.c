@@ -244,6 +244,11 @@ static void save_off_forget(void) {
  CHECK(auto_row() == -1 && t->saved);
 }
 static void departure(void) {
+ open_world(NULL,0,0);verified();CHECK(new_load(5));
+ struct ub_ai_topic p={.h=t->h,.action=UB_AI_PICK,.size=3,.path=(const uint8_t *)"one.flac",.length=8};
+ CHECK(request(UB_AUD_SET,&p) && !t->pick && a->submit);
+ report((struct ub_ai_status){.actual=UB_AI_DISC,.reason=UB_AI_DEPARTED},0);
+ CHECK(a->departed==t->h.rev && !a->submit && !a->ticket && !t->state.pending);
  uint8_t m[2048];
  open_world(m,memory(m,UB_AM_AUTO,3,0),0);
  verified();
@@ -575,50 +580,6 @@ static void pick_settings_explicit(void) {
  CHECK(request(UB_AUD_SET,&edit) && t->h.rev == rev+1 && !ub_bus_get32(t->edit.v) && !t->edit.v[4] &&
        t->action == UB_AI_EDIT);
 }
-/* A reserve of ours current with nothing bound and no automatic row: engage states "no recall" with its reason, so
- * BDV returns; never while the stick's memory is still being read, and nothing without such a report. */
-static void no_recall_stated(void) {
- uint8_t m[2048];
- open_world(m,memory(m,0,3,0),"hold\n");                      /* the stick's first run waits: no view yet */
- PUMP_UNTIL(t->h.boot);
- CHECK(new_load(5) && !t->h.rev);
- struct ub_ai_topic r = {.h=t->h,.state={.actual=UB_AI_UNKNOWN},.stranded=1};
- CHECK(request(UB_AUD_REPORT,&r) && a->stranded);
- ub_engage_idle(50);
- CHECK(!t->h.rev);                                            /* the memory is still being read: no word yet */
- sh("touch /tmp/fake/release");
- PUMP_UNTIL(t->h.rev);
- CHECK(t->h.rev == 1 && !t->state.pending && !t->action && t->state.reason == UB_AI_OK);
- /* the same load reported without a stranded reserve: engage says nothing */
- open_world(m,memory(m,0,3,0),0);
- verified();
- CHECK(new_load(5));
- ub_engage_idle(50);
- CHECK(!t->h.rev && !a->stranded);
-}
-/* The return target BDV states for its binding is kept per disc and edition, not per load (pid, birth and load all
- * change with a new apl_bdv); another disc hears none. */
-static void back_carried(void) {
- uint8_t m[2048], wire[4096];
- open_world(m,memory(m,0,3,0),0);
- verified();
- CHECK(new_load(5));
- struct ub_ai_topic r = {.h=t->h,.state={.actual=UB_AI_DISC},.back=2};
- CHECK(request(UB_AUD_REPORT,&r));
- uint32_t rev = 0;
- struct ub_ai_topic d;
- uint16_t n = render(NULL,UB_AUD_TOPIC,&rev,wire,sizeof wire);
- CHECK(n && ub_ai_body(&d,UB_AUD_TOPIC,NULL,wire,n) && d.back == 2);
- struct ub_ai_topic other = {.h=t->h,.state={.actual=UB_AI_DISC}};   /* a new load of the same disc */
- other.h.load = t->h.load+1; other.h.rev = 0;
- CHECK(request(UB_AUD_REPORT,&other));
- n = render(NULL,UB_AUD_TOPIC,&rev,wire,sizeof wire);
- CHECK(n && ub_ai_body(&d,UB_AUD_TOPIC,NULL,wire,n) && d.back == 2 && d.h.load == other.h.load);
- other.h.disc[0] ^= 1; other.h.load++;                       /* another disc */
- CHECK(request(UB_AUD_REPORT,&other));
- n = render(NULL,UB_AUD_TOPIC,&rev,wire,sizeof wire);
- CHECK(n && ub_ai_body(&d,UB_AUD_TOPIC,NULL,wire,n) && !d.back);
-}
 static void eviction(void) {
  static uint8_t m[65536], b[65536];
  uint8_t path[896], zero[32] = {0};
@@ -686,12 +647,6 @@ static void memory_description(void) {
  struct ub_ai_topic d=snapshot();
  CHECK(d.remembered && !d.path && !d.token && !d.tracks.n);
  CHECK(d.view.token==9 && d.view.multi && d.view.route==1 && !memcmp(d.view.track,r.tracks.row[1],56));
-}
-static void no_recall_invalid(void) {
- open_world((const uint8_t *)"broken",6,0); verified(); CHECK(new_load(5));
- struct ub_ai_topic r={.h=t->h,.stranded=1};
- CHECK(request(UB_AUD_REPORT,&r)); PUMP_UNTIL(t->h.rev);
- CHECK(snapshot().state.reason==UB_AI_NO_RECALL);
 }
 static void settings_reset(void) {
  uint8_t m[2048],body[4096];
@@ -851,6 +806,17 @@ static void again_reruns(void) {
  playing(9,2);
  CHECK(t->h.rev==rev+1 && t->state.active==rev+1 && !t->state.pending && named(9) && ub_bus_get32(t->edit.v)==120);
 }
+/* A chapter jump: the track is held but gives no sound yet. No edit is taken, no output decides anew and no route is believed. */
+static void held_is_not_playing(void) {
+ open_world(NULL,0,0); verified(); CHECK(new_load(5));
+ pick_named("one.flac",0); playing(9,2); PUMP_UNTIL(t->saved);
+ uint32_t rev=t->h.rev;
+ struct ub_ai_topic r={.h=t->h,.state={.actual=UB_AI_UNKNOWN,.active=rev},.route=1,.again=1};
+ CHECK(request(UB_AUD_REPORT,&r) && t->h.rev==rev && t->state.active==rev && !t->state.pending && t->route==2 && named(9));
+ struct ub_ai_topic e={.h=t->h,.action=UB_AI_EDIT}; ub_bus_put32(e.edit.v,120);
+ CHECK(!request(UB_AUD_SET,&e) && t->h.rev==rev && !t->state.pending);
+ playing(9,2); CHECK(request(UB_AUD_SET,&e) && t->h.rev==rev+1);
+}
 /* The viewer's change is on the way: it wins, and the answer to it decides the outputs anew. */
 static void again_pending(void) {
  open_world(NULL,0,0); verified(); CHECK(new_load(5));
@@ -914,8 +880,8 @@ static void original_again(void) {
 /* A WAV with cuts plays through the decoder: the native route has none. */
 static void wav_cuts_play(void) {
  static const char cuts[]="ub820-sync 1\nat 0:00:00.000 offset +0.000\nat 0:01:00.000 offset +2.000\n", offset[]="ub820-sync 1\nat 0:00:00.000 offset +0.500\n";
- static const uint8_t wav[48]={'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0,
-                               0x80,0xbb,0,0,0,0x65,4,0,6,0,24,0,'d','a','t','a',4,0,0,0,0,0,0,0};
+ static const uint8_t wav[50]={'R','I','F','F',42,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,2,0,
+                               0x80,0xbb,0,0,0,0x65,4,0,6,0,24,0,'d','a','t','a',6,0,0,0};
  for (int k=0;k<2;k++) {
   open_world(NULL,0,0); put("one.wav",wav,sizeof wav); put("one.wav.sync",k?offset:cuts,(k?sizeof offset:sizeof cuts)-1);
   verified(); CHECK(new_load(5));
@@ -930,8 +896,8 @@ static void wav_cuts_play(void) {
 }
 /* A 5.1 WAV plays through the decoder on every output, also one whose saved route is native. */
 static void wav_six_recall(void) {
- static const uint8_t wav[48]={'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,6,0,
-                               0x80,0xbb,0,0,0,0x2f,0x0d,0,18,0,24,0,'d','a','t','a',4,0,0,0,0,0,0,0};
+ static const uint8_t wav[62]={'R','I','F','F',54,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,1,0,6,0,
+                               0x80,0xbb,0,0,0,0x2f,0x0d,0,18,0,24,0,'d','a','t','a',18,0,0,0};
  for (uint8_t route=1;route<3;route++) {
   open_world(NULL,0,0); put("one.wav",wav,sizeof wav); verified(); CHECK(new_load(5));
   struct ub_ai_topic p={.h=t->h,.action=UB_AI_PICK,.size=sizeof wav,.path=(const uint8_t *)"one.wav",.length=7};
@@ -941,13 +907,29 @@ static void wav_six_recall(void) {
   CHECK(t->action==UB_AI_RECALL && t->pcm==1 && t->route==1 && a->granted==1);
  }
 }
-/* A remembered raw file at the film's start: no track of ours is there to go on. */
+/* A recall that has begun can be kept even while Sync delays its first sample. */
 static void recall_keeps_nothing(void) {
+ uint8_t m[2048];
+ open_world(m,memory(m,UB_AM_AUTO,3,0),0);
+ put(files[1][0],files[1][1],4);
+ verified();
+ CHECK(new_load(5));
+ settle_pick();
+ report((struct ub_ai_status){.actual=UB_AI_UNKNOWN,.active=1},0);   /* begun, no sound yet: its Sync delay */
+ CHECK(!t->state.pending && t->h.rev == 1);
+ struct ub_ai_topic p = {.h=t->h,.action=UB_AI_PICK,.size=4,.path=(const uint8_t *)files[1][0],.length=8};
+ CHECK(request(UB_AUD_SET,&p));
+ CHECK(a->previous && t->keep);
+ settle_pick();
+ struct ub_ai_topic r = {.h=t->h,.state={.actual=UB_AI_UNKNOWN,.active=t->h.rev,.reason=UB_AI_FORMAT},.keep=1};
+ CHECK(request(UB_AUD_REPORT,&r));
+ CHECK(live_is(0) && t->state.reason == UB_AI_FORMAT);
+ /* A remembered raw file still pending over disc has no previous track. */
  open_world(NULL,0,0); put("one.mp3","abc",3); verified(); CHECK(new_load(5));
  pick_named("one.mp3",0); CHECK(!t->keep); playing(9,1); PUMP_UNTIL(t->saved);
  CHECK(new_load(6)); settle_pick();
  CHECK(t->action==UB_AI_RECALL && t->state.pending==UB_AI_PICK && !t->keep);
- struct ub_ai_topic r={.h=t->h,.state={.pending=UB_AI_PICK}};                  /* leaving the disc for it: not heard yet */
+ r=(struct ub_ai_topic){.h=t->h,.state={.pending=UB_AI_PICK}};                  /* leaving the disc for it: not heard yet */
  CHECK(request(UB_AUD_REPORT,&r)); put("two.mp3","abc",3); pick_named("two.mp3",0); CHECK(!a->previous && !t->keep);
 }
 /* The disc plays and nothing of ours is on the way: the page must not show the old file's tracks. */
@@ -959,8 +941,19 @@ static void stale_list_after_disc(void) {
  report((struct ub_ai_status){.actual=UB_AI_DISC,.reason=UB_AI_DEPARTED},0);   /* AUDIO */
  CHECK(!t->tracks.n);
  pick_named("one.flac",9); playing(9,2); CHECK(named(9));
- report((struct ub_ai_status){.actual=UB_AI_DISC,.reason=UB_AI_LOST},0);       /* the stick is gone */
- CHECK(!t->tracks.n);
+ struct ub_ai_status lost={.actual=UB_AI_DISC,.reason=UB_AI_LOST};
+ report(lost,0);CHECK(!t->tracks.n && !snapshot().usb_lost);
+ t->h.media++;audio_pass(a);CHECK(!snapshot().usb_lost);   /* a later attachment change */
+ for(int early=0;early<2;early++){
+  pick_named("one.flac",9);playing(9,2);
+  CHECK(!rename(W "/sys/block/sda",W "/out"));PUMP_UNTIL(!t->h.media);CHECK(!t->h.media);
+  if(!early){report(lost,0);CHECK(snapshot().usb_lost);}
+  CHECK(!rename(W "/out",W "/sys/block/sda"));verified();
+  report(lost,0);CHECK(snapshot().usb_lost);
+ }
+ pick_named("one.flac",9);report(lost,0);CHECK(!snapshot().usb_lost);
+ pick_named("one.flac",9);t->h.media++;audio_pass(a);CHECK(snapshot().usb_lost);   /* replaced before REPORT */
+ CHECK(new_load(6) && !a->interrupted);
 }
 /* The viewer chooses Ignore for a malformed .sync file, selects other tracks and picks the original
  * file again from FILES. If the .sync file is unchanged, playback starts without another prompt.
@@ -1037,18 +1030,15 @@ int main(int argc, char **argv) {
  UB_CASE(0,set_actions);
  UB_CASE(0,pcm_remembered);
  UB_CASE(0,pick_settings_explicit);
- UB_CASE(0,no_recall_stated);
- UB_CASE(0,back_carried);
  UB_CASE(0,token_settings);
  UB_CASE(0,memory_description);
- UB_CASE(0,no_recall_invalid);
  UB_CASE(0,settings_reset);
  UB_CASE(0,failed_sync_pick);
  UB_CASE(0,old_view);
  UB_CASE(0,recall_keeps_description);
  UB_CASE(0,ignore_remembered);
  UB_CASE(0,repick_keeps_track); UB_CASE(0,memory_route_auto); UB_CASE(0,cuts_original_by_hand); UB_CASE(0,original_again);
- UB_CASE(0,again_reruns); UB_CASE(0,again_says_why); UB_CASE(0,again_pending); UB_CASE(0,again_viewer_pcm);
+ UB_CASE(0,held_is_not_playing); UB_CASE(0,again_reruns); UB_CASE(0,again_says_why); UB_CASE(0,again_pending); UB_CASE(0,again_viewer_pcm);
  UB_CASE(0,wav_cuts_play); UB_CASE(0,wav_six_recall); UB_CASE(0,recall_keeps_nothing); UB_CASE(0,stale_list_after_disc);
  ub_engage_bus_close();
  if (ub_case_finish() || failures) return 1;

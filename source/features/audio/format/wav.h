@@ -1,22 +1,26 @@
-/* RIFF/WAVE and Sony Wave64. One forward walk for a contiguous probe
+/* RIFF/WAVE, RF64 and Sony Wave64. One forward walk for a contiguous probe
  * and for a reader that can fetch later headers. No I/O or allocation. */
 #ifndef UB_AUDIO_FORMAT_WAV_H
 #define UB_AUDIO_FORMAT_WAV_H
 #include <stdint.h>
+#include "features/audio/clip/geometry.h"
 static inline int ub_wav_same(const uint8_t *a, const void *b, unsigned n) {
  const uint8_t *p=b;
  for (unsigned i=0; i<n; ++i) if (a[i]!=p[i]) return 0;
  return 1;
 }
 
+static inline int ub_wav_riff(const uint8_t *p) {
+ return ub_wav_same(p,"RIFF",4) || ub_wav_same(p,"RF64",4);
+}
 enum ub_wav_result { UB_WAV_OK, UB_WAV_UNKNOWN, UB_WAV_UNSUPPORTED, UB_WAV_SHORT, UB_WAV_MORE };
 struct ub_wav_pcm {
  uint64_t data_off, data_bytes;
  uint32_t rate, mask;
- uint8_t channels, container_bits, valid_bits, floating;
+ uint8_t channels, container_bits, valid_bits, floating, cut;
 };
 struct ub_wav_walk {
- uint64_t size, at;
+ uint64_t size, at, rf64_bytes;
  struct ub_wav_pcm pcm;
  uint8_t wave64;
 };
@@ -64,8 +68,20 @@ static inline enum ub_wav_result ub_wav_step(struct ub_wav_walk *w, const uint8_
  uint64_t base=w->at;
  if (!p || base>w->size || n>w->size-base) return UB_WAV_SHORT;
  if (!base) {
-  if (n>=12 && ub_wav_same(p,"RIFF",4) && ub_wav_same(p+8,"WAVE",4)) w->at=12;
-  else if (n>=40 && ub_wav_same(p,riff,16) && ub_wav_id(p+24,"wave",1)) {
+  if (n>=12 && ub_wav_riff(p) && ub_wav_same(p+8,"WAVE",4)) {
+   w->at=12;
+   if (ub_wav_same(p,"RF64",4)) {
+    /* EBU Tech 3306: ds64 comes first. Its optional table has
+     * twelve bytes per entry. Only the PCM extent is needed. */
+    if (n<48) return UB_WAV_SHORT;
+    uint32_t len=ub_wav_u32(p+16);
+    if (!ub_wav_same(p+12,"ds64",4) || len<28 || (len&1) ||
+        len>w->size-20 || (uint64_t)ub_wav_u32(p+44)*12>len-28) return UB_WAV_UNKNOWN;
+    w->rf64_bytes=ub_wav_u64(p+28);
+    if (!w->rf64_bytes) return UB_WAV_SHORT;
+    w->at=20+(uint64_t)len;
+   }
+  } else if (n>=40 && ub_wav_same(p,riff,16) && ub_wav_id(p+24,"wave",1)) {
    w->wave64=1; w->at=40;
   } else return UB_WAV_UNKNOWN;
  }
@@ -85,9 +101,21 @@ static inline enum ub_wav_result ub_wav_step(struct ub_wav_walk *w, const uint8_
    if (!w->pcm.channels) return UB_WAV_UNKNOWN;
    /* Streaming files can have no patched length. Restore whole lost
     * 4 GiB multiples for writers with a wrapped 32-bit data size. */
-   if (!len || (!wide && len==UINT32_MAX)) len=avail;
-   if (len>avail || !len) return UB_WAV_SHORT;
-   if (!wide) len+=(avail-len) & ~UINT64_C(0xffffffff);
+   if (w->rf64_bytes) {
+    if (len!=UINT32_MAX && len!=w->rf64_bytes) return UB_WAV_UNKNOWN;
+    len=w->rf64_bytes;
+   } else if (!len || (!wide && len==UINT32_MAX)) len=avail;
+   /* A complete data header can outlive an interrupted copy. Only
+    * whole interleaved frames that the file really has are playable. */
+   uint32_t frame=w->pcm.channels*(w->pcm.container_bits>>3);
+   if (len>avail) {
+    uint32_t tail;
+    ub_clip_div(avail,frame,&tail);
+    len=avail-tail;
+    w->pcm.cut=1;
+   }
+   if (!wide && !w->rf64_bytes) len+=(avail-len) & ~UINT64_C(0xffffffff);
+   if (len<frame) return UB_WAV_SHORT;
    w->pcm.data_off=body; w->pcm.data_bytes=len;
    return UB_WAV_OK;
   }

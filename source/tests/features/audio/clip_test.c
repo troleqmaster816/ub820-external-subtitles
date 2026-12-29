@@ -34,7 +34,7 @@ struct syn {
  uint32_t n_pi;
  uint32_t in[300], out[300];
  uint8_t cc[300], still[300], angles[300], n_audio[300];
- uint32_t n_sp;
+ uint32_t n_sp, commentary;
  uint8_t sp_type[8], sp_count[8];
  uint32_t n_marks;
  uint32_t n_ext;
@@ -78,11 +78,15 @@ static uint32_t mk_mpls(const struct syn *s, uint8_t *buf) {
   w8(0); w8(s->still[k]); w16(0);
   if (s->angles[k] > 1) { w8(s->angles[k]); w8(0); for (j = 1; j < s->angles[k]; j++) { wraw("00099", 5); wraw("M2TS", 4); w8(0); } }
   stn_len = wp; w16(0); w16(0);
-  w8(1); w8(s->n_audio[k]); w8(2); w8(1); w8(0); w8(0); w8(0); for (j = 0; j < 5; j++) w8(0);
+  w8(1); w8(s->n_audio[k]); w8(2); w8(1); w8(s->commentary); w8(0); w8(0); for (j = 0; j < 5; j++) w8(0);
   w_entry(0x1011, 0x1b, "", 0);
   for (j = 0; j < s->n_audio[k]; j++) w_entry(0x1100 + j, 0x81, "eng", 1);
   w_entry(0x1200, 0x90, "eng", 0); w_entry(0x1201, 0x90, "fra", 0);
   w_entry(0x1400, 0x91, "eng", 0);
+  if (s->commentary) { /* secondary 1 allowed alongside primaries 1 and 2 */
+   w_entry(0x1a00,0xa1,"fra",1);
+   w8(2); w8(0); w8(1); w8(2);
+  }
   wpatch16(stn_len, (uint32_t)(wp - stn_len - 2));
   wpatch16(pi_len, (uint32_t)(wp - pi_len - 2));
  }
@@ -1491,6 +1495,7 @@ static int do_dump(const char *dir) {
  for (i = 0; i < 6; i++) {
   uint32_t P = i == 0 ? 1 : i == 1 ? 3 : i == 2 ? 255 : i == 3 ? 12 : i == 4 ? 2 : 5;
   syn_basic(&s, P, i == 4 ? 30 : 1 + i);
+  if (i == 5) s.commentary = 1;
   if (i == 3) for (k = 0; k < P; k += 3) s.angles[k] = 3;
   if (i == 5) { s.n_sp = 2; s.sp_type[1] = 7; s.sp_count[1] = 1; s.n_ext = 1; s.ext_id[0][0] = 3; s.ext_id[0][1] = 5; s.pad_after_pl = 3; }
   if (i == 0) { s.in[0] = 0; s.out[0] = 45000u * 7u + 11u; s.n_sp = 0; }

@@ -89,7 +89,7 @@
    "edits": [
     {
      "file": "platform/supervisor/engage_bus.c",
-     "old": " audio_recall(a,st.media_state);",
+     "old": " audio_recall(a);",
      "new": ""
     }
    ]
@@ -231,67 +231,6 @@
    ]
   },
   {
-   "name": "hook_shows_reserve",
-   "what": "Let stock's AUDIO walk land on a reserve",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_ctl.c",
-     "old": " if (bound && target > n && target <= count && target != current) return AC_STEP;\n",
-     "new": ""
-    }
-   ]
-  },
-  {
-   "name": "hook_ignores_count",
-   "what": "Skip reserves without checking stock's count word",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_ctl.c",
-     "old": "bound = count == n+2 && current >= 1",
-     "new": "bound = current >= 1"
-    }
-   ]
-  },
-  {
-   "name": "mark_never",
-   "what": "Never mark a press leaving a reserve",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk",
-    "audio_departure"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_hooks.c",
-     "old": " if (k == AC_MARK) __atomic_store_n(&aud.host.mark, mark, __ATOMIC_RELEASE);\n",
-     "new": ""
-    }
-   ]
-  },
-  {
-   "name": "mark_kept_on_refusal",
-   "what": "Keep the mark when MM refuses the press",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_hooks.c",
-     "old": " if (k == AC_MARK && rc && rc != AUD_MM_E_VK)\n  __atomic_compare_exchange_n(&aud.host.mark, &mark, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);\n",
-     "new": ""
-    }
-   ]
-  },
-  {
    "name": "any_departure_is_audio",
    "what": "Count a disc program's own change as the viewer's AUDIO departure",
    "job": "audio_test",
@@ -301,53 +240,8 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": "if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) == ((uint64_t)c->load.mm<<32 | c->life.stream))",
+     "old": "if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) == c->load.epoch)",
      "new": "if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) || 1)"
-    }
-   ]
-  },
-  {
-   "name": "mark_survives_binding",
-   "what": "Keep a press mark across a new external binding",
-   "job": "audio_test",
-   "cases": [
-    "stale_mark"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_host.c",
-     "old": "   __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);   /* a press before this binding is not its departure */\n",
-     "new": ""
-    }
-   ]
-  },
-  {
-   "name": "key_not_published",
-   "what": "Never publish the hook's key word",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio_host.c",
-     "old": " uint64_t key = live && h->selection ?",
-     "new": " uint64_t key = 0 && h->selection ?"
-    }
-   ]
-  },
-  {
-   "name": "key_survives_load",
-   "what": "Keep the key word across a load change",
-   "job": "audio_test",
-   "cases": [
-    "hook_walk"
-   ],
-   "edits": [
-    {
-     "file": "hosts/bdv/audio.c",
-     "old": " ub_ah_changed(&a->host);\n ub_ah_unkey(&a->host);\n memset(a->edition, 0, sizeof a->edition);",
-     "new": " ub_ah_changed(&a->host);\n memset(a->edition, 0, sizeof a->edition);"
     }
    ]
   },

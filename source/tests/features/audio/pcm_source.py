@@ -70,7 +70,7 @@ class Source:
     def pcm(self,off,n):
         ans=self.call(12,struct.pack('<IQI',1,off,n)+self.options[:24]+struct.pack('<QQ',*self.hint))
         assert len(ans)==36+n and struct.unpack_from('<IQ',ans)==(1,off)
-        self.end=struct.unpack_from('<q',ans,28)[0]
+        self.lo,self.hi,self.end=struct.unpack_from('<qqq',ans,12)
         return ans[36:]
     def read(self,off,n):
         self.pcm(off//self.au*self.au,0)
@@ -172,6 +172,20 @@ def two_hours(tmp):
                 assert abs(np.argmax(abs(tail))-1500)<=hz//65 and abs(tail).max()>1000000
                 assert d.end==math.ceil(Q(frames*90000,hz)),(ratio,d.end,frames)
 def keep_pitch(tmp):
+    # A short repeating ramp puts the first window one or two samples
+    # short of a full 5 ms unit. Ask for the same last unit as fill_pcm.
+    for hz,ch,period,src,dst,ms in ((96000,6,343,1,3,3),(192000,2,500,3,1,4)):
+        x=(np.arange(period,dtype=np.int32)-period//2)*5000
+        with wave.open(str(tmp/'pitch.wav'),'wb') as f:
+            f.setparams((ch,3,hz,0,'NONE',''))
+            f.writeframes(pack(np.repeat(x,ch))*(2*hz//period))
+        with Source((tmp/'pitch.wav').read_bytes(),True,edit=struct.pack('<i',ms)+rateset(src,dst,1)[4:]) as d:
+            d.pcm(0,0)
+            to=d.hi//450
+            assert d.end==-1 and to>0 and any(d.pcm((to-1)*d.au,d.au))
+            d.pcm(to*d.au,0)
+            assert d.hi==d.end>to*450
+            assert len(d.pcm(((d.end-1)//450)*d.au,d.au))==d.au
     for hz,ch in [(48000,2),(96000,8),(192000,2)]:
         # Below one 16-bit LSB. All channels must share every overlap.
         t=np.arange(hz*2)%(hz//400)   # repeat one identical period including rounding ties
@@ -303,14 +317,89 @@ def layouts(tmp):
             assert d.end==math.ceil(len(src)*90000/48000)
             off=expect.size*3
             assert not any(d.pcm(off,d.au-off%d.au))
-    # Same six channels named as sides and as backs.
-    for mask in (0x60f,0x3f):
-        x=np.zeros((2048,6),dtype=np.int32)
-        for k in range(6): x[80*k,k]=300000+k
+    # The same impulses after a cold jump and +25 ms Sync, on a receiver and
+    # a TV. Each surround has a separate time and sign, including side vs back.
+    def wave(ch,data,mask=None):
+        fmt=struct.pack('<HHIIHH',1 if mask is None else 65534,ch,48000,144000*ch,3*ch,24)
+        if mask is not None:
+            fmt+=struct.pack('<HHI',22,24,mask)+bytes.fromhex('0100000000001000800000aa00389b71')
+        body=b'WAVEfmt '+struct.pack('<I',len(fmt))+fmt+b'data'+struct.pack('<I',len(data))+data
+        return b'RIFF'+struct.pack('<I',len(body))+body
+    def refused(data):
+        d=Source(data,True)
+        try:
+            d.__enter__()
+        except AssertionError as error:
+            assert error.args==(('premature EOF',1),),error
+        else:
+            raise AssertionError('unsupported layout accepted')
+        finally:
+            d.sock.close()
+            assert d.p.wait(timeout=10)==72
+    # All named beds. One impulse per speaker, at separate times even for a shared output.
+    masks=[4,12]+[3|centre|sub|pair|cs for centre in (0,4) for sub in (0,8)
+                  for pair in (0,48,1536,1584) for cs in (0,256) if not (pair==1584 and cs)]
+    assert len(set(masks))==30
+    for mask in masks:
+        bits=[1<<i for i in range(11) if mask>>i&1]
+        src=np.zeros((4800,len(bits)),dtype=np.int32)
+        for k in range(len(bits)):src[120+300*k,k]=100000
+        for fold in (0,2):
+            ch=1 if mask==4 else 2 if mask==3 or fold else 8 if mask&1584 and (mask&256 or mask&1584==1584) else 6
+            want=np.zeros((len(src),ch))
+            for k,bit in enumerate(bits):
+                out=want[120+300*k]
+                if ch==1:out[0]=100000
+                elif fold and bit in (4,8,256):out[:]={4:70711,8:0,256:50000}[bit]
+                elif fold:out[int(bit in (2,32,1024))]=100000 if bit<=2 else 70711
+                elif bit==256:out[4:6]=70711
+                elif bit<=8:out[bit.bit_length()-1]=100000
+                else:
+                    at=6 if ch==8 and (mask&256 or bit>=512) else 4
+                    out[at+(bit in (32,1024))]=100000
+            with Source(wave(len(bits),pack(src),mask),1|fold) as d:
+                assert d.ch==ch and np.max(np.abs(unpack(d.read(0,want.size*3),ch)-want))<=3,(mask,fold)
+    for ch in (3,4,5,7): refused(wave(ch,bytes(12000*ch)))
+    for ch,mask in ((6,0x3f),(8,0x63f)):
+        x=np.zeros((4800,ch),dtype=np.int32)
+        for k in range(ch): x[120+450*k,k]=(-1)**k*(1200000+k*1000)
         raw=pack(x)
-        fmt=struct.pack('<HHIIHHHHI',65534,6,48000,864000,18,24,22,24,mask)+bytes.fromhex('0100000000001000800000aa00389b71')
-        wav=b'RIFF'+struct.pack('<I',60+len(raw))+b'WAVEfmt '+struct.pack('<I',40)+fmt+b'data'+struct.pack('<I',len(raw))+raw
-        with Source(wav,True) as d: assert d.read(0,len(raw))==raw
+        for bad in (mask^1,0xff if ch==8 else 0xcf): refused(wave(ch,raw,bad))
+        data=bytes(3*48000*ch*3)+raw
+        named=wave(ch,data,mask)
+        f=tmp/'dub.wav'
+        f.write_bytes(named)
+        cli('ffmpeg','-v','error','-y','-i',f,'-c:a','copy','-metadata:s:a','title='+'X'*40,'-write_crc32','0',tmp/'dub.mka')
+        mka=(tmp/'dub.mka').read_bytes()
+        for bits in (16,32):
+            cli('ffmpeg','-v','error','-y','-i',f,'-c:a',f'pcm_s{bits}le',tmp/'other.mka')
+            with Source((tmp/'other.mka').read_bytes(),True) as d:
+                assert d.ch==ch and d.read(3*48000*ch*3,len(raw))==(pack(x & ~255) if bits==16 else raw)
+        # An ACM wrapper can carry a real WAVE mask. Replace the title with
+        # CodecPrivate and pad CodecID with Void to preserve all cue offsets.
+        def acm(mask):
+            header=wave(ch,b'',mask)[20:60]
+            track=mka.replace(b'\x86\x8dA_PCM/INT/LIT',b'\x86\x88A_MS/ACM\xec\x83\0\0\0',1)
+            assert track!=mka and b'\x53\x6e\xa8'+b'X'*40 in track
+            return track.replace(b'\x53\x6e\xa8'+b'X'*40,b'\x63\xa2\xa8'+header,1)
+        refused(acm(mask^1))
+        cli('ffmpeg','-v','error','-y','-i',f,'-f','lavfi','-i','color=s=16x16:d=4',
+            '-map','1:v','-map','0:a','-c:v','mpeg4','-c:a','copy',tmp/'dub.mkv')
+        cli('ffmpeg','-v','error','-y','-i',f,'-c:a','copy','-f','w64',tmp/'dub.w64')
+        w64=bytearray((tmp/'dub.w64').read_bytes())
+        fmt=w64.index(b'fmt ')+24
+        assert struct.unpack_from('<H',w64,fmt)[0]==65534
+        struct.pack_into('<I',w64,fmt+20,0)
+        fold=x[:,:2].copy()
+        fold+=np.rint((x[:,2:3]+x[:,4:6]+(x[:,6:8] if ch==8 else 0))*math.sqrt(.5)).astype(np.int32)
+        for audio in (named,wave(ch,data),wave(ch,data,0),w64,mka,(tmp/'dub.mkv').read_bytes()):
+            for form,want in ((1,x),(3,fold)):
+                with Source(audio,form,edit=struct.pack('<i8x',25)) as d:
+                    assert d.ch==want.shape[1] and d.rate==48000
+                    got=unpack(d.read((3*48000+1200)*d.ch*3,want.size*3),d.ch)
+                    assert np.max(np.abs(got-want))<=(3 if form==3 else 0),(ch,form)
+        if ch==6:
+            with Source(wave(ch,raw,0x60f),True) as d: assert d.read(0,len(raw))==raw
 
 def rates(tmp):
     for hz,ch,out in [(32000,2,48000),(44100,2,48000),(88200,2,96000),(96000,8,96000),
@@ -547,13 +636,115 @@ def seekcost(tmp):
     del os.environ['UB820_PACKETS']
 
 def wav_child(tmp):
+    # Signed, unsigned and float storage of the same stereo signal.
+    raw=pack(np.tile(np.array([[4194304,-2097152]],dtype=np.int32),(4800,1)))
+    for codec in ('u8','f64le','s16be','s24be','s32be'):
+        path=tmp/('signal.aiff' if codec.endswith('be') else 'signal.wav')
+        cli('ffmpeg','-v','error','-y','-f','s24le','-ar','48000','-ac','2','-i','-','-c:a','pcm_'+codec,path,data=raw)
+        with Source(path.read_bytes(),True) as d:
+            assert d.ch==2 and d.read(0,len(raw))==raw,codec
+    # A shorter dub, including a partial final unit. The jump must not
+    # read the intervening sound. A subsequent seek returns the last samples.
+    hz=48000
+    frames=hz*12+113
+    data=pack(np.arange(frames*6,dtype=np.int32))
+    fmt=struct.pack('<HHIIHHHHI',65534,6,hz,hz*18,18,24,22,24,0x3f)+bytes.fromhex('0100000000001000800000aa00389b71')
+    wav=b'RIFF'+struct.pack('<I',60+len(data))+b'WAVEfmt '+struct.pack('<I',40)+fmt+b'data'+struct.pack('<I',len(data))+data
+    for trim in (0,-125,375):
+        with Source(wav,True,edit=struct.pack('<i8x',trim)) as d:
+            before=d.bytes
+            d.pcm(25*200*d.au,0)
+            end=frames+trim*48
+            assert d.lo==d.hi==d.end==math.ceil(end*90000/hz) and d.bytes==before,(trim,d.lo,d.hi,d.end,d.bytes-before)
+            assert d.read((end-113)*18,113*18)==data[-113*18:]
+            assert not any(d.pcm(end*18,127*18))
+    stale=wav[:28]+struct.pack('<I',hz*9)+wav[32:]
+    with Source(stale,True) as d:
+        assert d.read((frames-113)*18,113*18)==data[-113*18:]
+    # Footer bytes are not samples. A cut data chunk may have only
+    # whole frames left, with the original size still in its header.
+    tail=b'JUNK'+struct.pack('<I',17992)+bytes(17992)  # 1000 frames including the header
+    tagged=wav[:4]+struct.pack('<I',len(wav)+len(tail)-8)+wav[8:]+tail
+    with Source(tagged,True) as d:
+        before=d.bytes
+        d.pcm(25*200*d.au,0)
+        assert d.end==math.ceil(frames*90000/hz) and d.bytes==before
+    # An embedded cover is a stream of its own beside the sound. Of two data
+    # chunks the demuxer plays the last one, so the first is not the end.
+    apic=b'\0image/png\0\3\0'+bytes(501)
+    tag=b'ID3\3\0\0\0\0'+bytes([(len(apic)+10)>>7,(len(apic)+10)&127])+b'APIC'+struct.pack('>I',len(apic))+b'\0\0'+apic
+    with Source(wav+b'id3 '+struct.pack('<I',len(tag))+tag,True) as d:
+        before=d.bytes
+        d.pcm(25*200*d.au,0)
+        assert d.end==math.ceil(frames*90000/hz) and d.bytes==before,('cover',d.end,d.bytes-before)
+    with Source(wav+b'data'+struct.pack('<I',hz*18)+data[:hz*18],True) as d:
+        d.pcm(25*200*d.au,0)
+        assert d.end==90000,('two data chunks',d.end)
+    # A copy stops inside an interleaved frame. Read every complete
+    # sample, then only padding to the end of the last access unit.
+    for missing in (hz*18,hz*18+1):
+        kept=frames-(missing+17)//18
+        with Source(wav[:-missing],True) as d:
+            before=d.bytes
+            d.pcm(25*200*d.au,0)
+            assert d.end==math.ceil(kept*90000/hz) and d.bytes==before,(d.end,d.bytes-before)
+            assert d.read((kept-1)*18,18)==data[(kept-1)*18:kept*18]
+            assert not any(d.pcm(kept*18,18))
+    for keep in (0,1):
+        # 25 -> 24, then a cut which removes the remaining audio.
+        edits=bytes([0,1])+struct.pack('<Ii',11000,-2500)
+        with Source(wav,True,edit=rateset(3,2,keep),anchors=edits) as d:
+            before=d.bytes
+            d.pcm(25*200*d.au,0)
+            assert d.end==11000*90 and d.bytes-before<2*hz*18,(keep,d.end,d.bytes-before)
+
     # WAV and Wave64 through the child (PCM asked, or a setting on the native route): 44.1 kHz resampled, 32-bit
     # float and Wave64 decoded and compared with FFmpeg's own reading.
     for name,args in (('w441.wav',['-ar','44100','-c:a','pcm_s16le']),('wf32.wav',['-c:a','pcm_f32le']),
+                      ('rf64.wav',['-c:a','pcm_s24le','-rf64','always']),
                       ('w24.w64',['-c:a','pcm_s24le','-f','w64'])):
         f=tmp/name
         cli('ffmpeg','-v','error','-y','-f','lavfi','-i','sine=frequency=440:duration=8:sample_rate=48000','-ac','2',*args,f)
         compare(f)
+    # A Wave64 data chunk above 4 GiB without allocating its contents.
+    header=bytearray((tmp/'w24.w64').read_bytes())
+    at=header.index(b'data')+24
+    del header[at:]
+    frames=hz*16000
+    size=at+frames*6
+    struct.pack_into('<Q',header,16,size)
+    struct.pack_into('<Q',header,at-8,size-at+24)
+    class Sparse:
+        def __len__(self): return size
+        def __getitem__(self,s): return header[s].ljust(s.stop-s.start,bytes(1))
+    with Source(Sparse(),True) as d:
+        before=d.bytes
+        d.pcm((frames+hz)*6,0)
+        assert d.end==16000*90000 and d.bytes==before
+        assert d.read((frames-1)*6,6)==bytes(6)
+
+    # Same six-channel extent, explicit in RF64 or wrapped in RIFF.
+    low=hz*18+14
+    count=(1<<32)+low
+    frames=count//18
+    class Large:
+        def __len__(self): return size
+        def __getitem__(self,s): return header[s].ljust(s.stop-s.start,b'\2' if s.start>=1<<32 else b'\1')
+    ds=b'RF64\xff\xff\xff\xffWAVEds64'+struct.pack('<IQQQI',28,96+count,count,frames,0)
+    for header in (ds+wav[12:64]+bytes([255])*4,b'RIFF'+struct.pack('<I',60+low)+wav[8:64]+struct.pack('<I',low)):
+        size=len(header)+count
+        with Source(Large(),True) as d:
+            before=d.bytes
+            assert before<low,(header[:4],'spurious footer scan',before)
+            d.pcm((frames+hz)*18,0)
+            assert d.end==math.ceil(frames*90000/hz) and d.bytes==before,(header[:4],d.end,d.bytes-before)
+            assert d.read((frames-1)*18,18)==bytes([2])*18
+            assert d.read(2*hz*18,18)==bytes([1])*18
+    # Extra bytes beyond the restored length cannot be included as sound.
+    size+=18
+    with Source(Large(),True) as d:
+        d.pcm(3*200*d.au,0)
+        assert d.end==90000,('ambiguous length',d.end)
 
 def damaged(tmp):
     # A damaged frame plays as silence of its length and playback goes on (the clean file's sample count kept, the
@@ -762,12 +953,38 @@ def tv_level(tmp):
             for form,db in ((1,plain),(5,tv)):
                 got=20*math.log10(loud(data,form)[1]/full)
                 assert abs(got-db)<0.05,(codec,level,form,got)
-    # byte-swapped AC-3 has no level to read there: as built
+    # The same programme stored in swapped words keeps its TV dialogue level.
     swapped=np.frombuffer(dd['ac3',19],dtype='>u2').astype('<u2').tobytes()
-    assert abs(20*math.log10(loud(swapped,5)[1]/loud(dd['ac3',19])[1]))<0.01
+    assert abs(20*math.log10(loud(swapped,5)[1]/loud(dd['ac3',19],5)[1]))<0.01
     raw=encoded(tmp,'truehd')
     full=loud(thd_level(raw,30,5,31))[1]
     for level,db in ((27,0),(19,-4)): assert abs(20*math.log10(loud(thd_level(raw,30,5,level),5)[1]/full)-db)<0.01,level
+
+def joins(tmp):
+    # 555 DTS frames put the join exactly on the limiter grid, but the
+    # last unscaled decoder window can stop between two 5 ms blocks.
+    def tone(ch):
+        return cli('ffmpeg','-v','error','-f','lavfi','-i',
+                   'aevalsrc='+'|'.join(f'.95*sin(2*PI*{200+37*i}*t)*(.55+.45*sin(2*PI*3*t))' for i in range(ch))+':s=48000:d=6',
+                   '-c:a','dca','-strict','-2','-b:a','1509k','-f','dts','-')
+    stereo,six=tone(2),tone(6)
+    def read(raw,edit,at,n):
+        with Source(raw,3,edit=edit) as d:
+            assert d.ch==2
+            return np.concatenate([unpack(d.read(i*288000,288000),2) for i in range(at,at+n)])
+    for edit in (bytes(12),rateset(3,1,1)):
+        before=read(six,edit,4,2)[:88800]
+        joined=read(six+stereo,edit,4,4)
+        assert np.max(abs(joined[:len(before)]-before))<=4
+        after=read(stereo,edit,0,3)[48000:96000]
+        assert abs(np.std(joined[-48000:])/np.std(after)-1)<.08
+        # up to the join, 6 s of the file, a mix that needs more headroom changes nothing, not even what the tempo stage still holds
+        end=(6.25 if edit[4+1] else 6)-4
+        assert np.max(abs(read(stereo+six,edit,4,3)-read(stereo+stereo,edit,4,3))[:int(end*48000)])<=4
+    frame=1+((int.from_bytes(stereo[5:8],'big')>>4)&16383)
+    joined=read(stereo[:555*frame]+six,bytes(12),4,4)
+    start=555*512-3*48000
+    assert np.max(abs(joined[start:start+48000]-read(six,bytes(12),0,2)[48000:]))<=4
 
 def tv_stereo(tmp):
     # L + 0.707 (C + left surrounds), the back centre at half to each side, no LFE, at the file's own level.
@@ -789,7 +1006,7 @@ def tv_stereo(tmp):
 if __name__=='__main__':
     failed=False
     with tempfile.TemporaryDirectory() as t:
-        for fn in [trim_gain,exact_options,peer_close,cuts,programme,keep_pitch,seek_grid,two_hours,layouts,rates,lossy,aac,cinema,alac,movie,tracks,origins,m4a,seekcost,wav_child,damaged,dialogue_level_dd,dialogue_level_thd,dialogue_level_dts,dialogue_level_31_exact,tv_level,tv_stereo]:
+        for fn in [trim_gain,exact_options,peer_close,cuts,programme,keep_pitch,seek_grid,two_hours,layouts,rates,lossy,aac,cinema,alac,movie,tracks,origins,m4a,seekcost,wav_child,damaged,dialogue_level_dd,dialogue_level_thd,dialogue_level_dts,dialogue_level_31_exact,tv_level,tv_stereo,joins]:
             if cases and fn.__name__ not in cases:continue
             try:
                 fn(Path(t))
@@ -800,5 +1017,5 @@ if __name__=='__main__':
                 print('FAIL pcm_source: case '+fn.__name__+': '+str(exc),flush=True)
                 failed=True
                 if failfast:break
-    if failed or (cases and not cases.intersection(['trim_gain','exact_options','peer_close','cuts','programme','keep_pitch','seek_grid','two_hours','layouts','rates','lossy','aac','cinema','alac','movie','tracks','origins','m4a','seekcost','wav_child','damaged','dialogue_level_dd','dialogue_level_thd','dialogue_level_dts','dialogue_level_31_exact','tv_level','tv_stereo'])):sys.exit(1)
+    if failed or (cases and not cases.intersection(['trim_gain','exact_options','peer_close','cuts','programme','keep_pitch','seek_grid','two_hours','layouts','rates','lossy','aac','cinema','alac','movie','tracks','origins','m4a','seekcost','wav_child','damaged','dialogue_level_dd','dialogue_level_thd','dialogue_level_dts','dialogue_level_31_exact','tv_level','tv_stereo','joins'])):sys.exit(1)
     print('pcm_source passed')

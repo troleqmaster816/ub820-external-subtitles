@@ -171,12 +171,19 @@ static void clear_evidence(struct ub_bdv_audio *a) {
  a->ev.start_k = UB_AUD_NONE;
 }
 
+/* aud_mtx held. The film's place is unknown until a clock record newer than this one, noted here: the next pass may already see it. */
+static void film_left(struct ub_bdv_audio *a) {
+ uint32_t x, record;
+ a->host.film_known = 0;
+ if (a->stock->title_clock && !a->stock->title_clock(&x,&record) && record) a->host.old_clock = record;
+}
 /* A fresh load: nothing of the previous one carries over (no implicit "disc" start, no continuation, no
  * attempt evidence: an unsettled attempt is judged at its deadline). */
 static void fresh_marks(struct ub_bdv_audio *a) {
  uint32_t r;
  ub_ah_changed(&a->host);
- ub_ah_unkey(&a->host);
+ ub_ah_retire_output(&a->host);
+ film_left(a);
  memset(a->edition, 0, sizeof a->edition);
  a->host.facts.announced = a->host.facts.stream = 0;
  __atomic_store_n(&a->host.facts.refused, 0, __ATOMIC_RELEASE);   /* a playlist without audio makes no start call */
@@ -211,7 +218,7 @@ static uint32_t free_load_locked(struct ub_bdv_audio *a) {
 }
 
 uint32_t ub_aud_load_commit(struct ub_bdv_audio *a, const struct ub_clip_mpls *m, const struct ub_clip_geom *g, uint32_t first,
-                           uint32_t mm_id) {
+                           uint32_t mm_id, uint32_t playlist) {
  uint32_t i, l = UB_AUD_NONE, n = 2u * m->n_pi, slot;
  if (!m->n_pi || m->n_pi > UB_CLIP_PI_MAX || first < UB_CLIP_NAME_FIRST || first + n - 1u > UB_CLIP_NAME_LAST) return UB_AUD_NONE;
  LOCK(a);
@@ -227,6 +234,7 @@ uint32_t ub_aud_load_commit(struct ub_bdv_audio *a, const struct ub_clip_mpls *m
                                     { m->version[0], m->version[1], m->version[2], m->version[3] }, a->segs + l * UB_CLIP_PI_MAX };
  a->cur = l;
  fresh_marks(a);
+ __atomic_store_n(&a->host.projection, ub_ah_projection(a->cur_epoch,playlist,m->pi[0].n_audio,m->n_sp), __ATOMIC_RELEASE);
 out:
  UNLOCK(a);
  if (l != UB_AUD_NONE) ub_aud_wake(a->ctl_fd);
@@ -356,6 +364,7 @@ int ub_aud_getter(struct ub_bdv_audio *a, uint32_t idx, int start, uint8_t fmt[3
  if (start) {
   ub_ah_changed(&a->host);
   a->host.facts.getter++;
+  film_left(a);
   __atomic_store_n(&a->host.facts.refused, 0, __ATOMIC_RELEASE);   /* a jump, a change and a PlayItem's new clock all start with this call */
   /* a retry of a busy start (0x115ebc: while 0x10bdf8(0) == 4) is another start call and refreshes the mark; a start
    * of another index is a new selection (a queued restore's fence sees it) */
@@ -509,6 +518,7 @@ int ub_aud_cancel(struct ub_bdv_audio *a, uint32_t n) {
  LOCK(a);
  ub_ah_changed(&a->host);
  a->host.facts.discontinuity++;
+ film_left(a);
  for (i = 0; i < UB_AUD_READERS; i++) {
   if (a->rd[i].open && a->rd[i].plan) a->rd[i].plan->res.at = UB_RES_NONE;   /* the film may be elsewhere now */
   if (a->rd[i].open && a->rd[i].h6 != UB_AUD_H6_IDLE) { a->rd[i].cancelled = 1; ub_aud_wake(a->rd[i].wake_fd); hit = 1; }
@@ -584,7 +594,7 @@ enum { FETCH_OK = 0, FETCH_ABORT = 1, FETCH_PARK = 2, FETCH_FAIL = 3 };
  * UB_AUD_STAND_MS of it (*stood: ms of this wait in which the film stood, *seen: its place). In a pause nothing is late. */
 static int late(struct ub_bdv_audio *a, int64_t t, uint32_t waited, int64_t *seen, uint32_t *stood) {
  const struct ub_ac_view *v = &a->host.core.view;
- int64_t film = v->clock_valid && v->clock_seq != a->host.old_clock ? v->x : -1;
+ int64_t film = a->host.film_known ? v->x : -1;
  if (v->now && !v->play) return 0;
  *stood = film == *seen ? *stood+waited : 0;
  *seen = film;
@@ -617,11 +627,11 @@ static int locate(struct ub_bdv_audio *a, struct ub_aud_reader *rd, struct ub_au
    uint64_t off = v->unit[first & (UB_RES_UNITS-1u)].pos;
    for (uint32_t i = 0; i < end-first; i++) {
     const struct ub_aud_unit *u = &v->unit[(first+i) & (UB_RES_UNITS-1u)];
-    a->fau[i] = (struct ub_clip_au){ .t = (int64_t)(first+i)*p->ticks, .dur = p->ticks, .len = u->len, .independent = u->timing >> 16, .lead = (uint16_t)u->timing };
-    a->fau_off[i] = off;
+    if (!u->len) continue;   /* covered time without bytes: fill() supplies this slot */
+    a->fau[*count] = (struct ub_clip_au){ .t = (int64_t)(first+i)*p->ticks, .dur = p->ticks, .len = u->len, .independent = u->timing >> 16, .lead = (uint16_t)u->timing };
+    a->fau_off[(*count)++] = off;
     off += u->len;
    }
-   *count = (int)(end-first);
    v->read = 1; v->silent = 0;
    break;
   }
@@ -1428,7 +1438,7 @@ int ub_ah_bind(struct ub_bdv_audio *a, const struct ub_ac_effect *e, struct ub_a
  expire_start(a);
  int ok = a->cur < a->n_loads && a->cur_epoch == c->load.epoch && !a->closing &&
           a->load[a->cur].mm_id == c->load.mm && h->observed == h->facts.version &&
-          ub_aud_position(p,&c->view)==1 && p->media_gen == c->load.h.media && p->size == h->waiting.size &&
+          ub_aud_position(p,h)==1 && p->media_gen == c->load.h.media && p->size == h->waiting.size &&
           a->bgen[r] < UINT32_MAX-1 && a->att.id == a->att.settled &&
           rebind_idle(a,1) && rebindable(a,r,h->facts.announced-1u);
  if (ok) {
@@ -1577,7 +1587,7 @@ int ub_aud_judge(struct ub_bdv_audio *a, uint32_t announced, struct ub_aud_recei
     settle(a, UB_AUD_SETTLE_FAILED_START, UB_AUD_RSN_BUSY, out);
     got = 1;
    } else if (t->refused) {
-    soon(wake_at, t->retry_at);
+    if (t->r == UB_AUD_NONE || at < t->retry_at) soon(wake_at, t->retry_at);
     if (t->r != UB_AUD_NONE) soon(wake_at, t->begun_at + UB_AUD_DEADLINE_MS);
    }
   } else if (t->returned == UB_AUD_RET_REFUSED) { settle(a, UB_AUD_SETTLE_REFUSED, UB_AUD_RSN_NONE, out); got = 1; }
@@ -1650,11 +1660,16 @@ int ub_aud_select(struct ub_bdv_audio *a, uint32_t id) {
   ub_aud_wake(a->ctl_fd);
   return UB_AUD_SEL_ENDED;
  }
+ if (a->att.r != UB_AUD_NONE && a->att.refused && now(a) < a->att.retry_at) {
+  UNLOCK(a);
+  return UB_AUD_SEL_BUSY;
+ }
  f = (struct ub_aud_fence){ a->att.epoch, a->att.mm_id };
  UNLOCK(a);
  /* no lock held: the gate takes MMEX and the AVL mutex by trylock only, and nothing of ours is held across the call;
   * with MMEX held it checks the fence again just before the request (a reload or a native selection meanwhile) */
  sel = a->stock->select(stream, &f, &rc);
+ if (sel == UB_AUD_SEL_SPEED) return sel;   /* no native attempt or Busy charge */
  if (sel > 0) {
   LOCK(a);
   if (id == a->att.id && id != a->att.settled && !a->att.returned) a->att.ended = UB_AUD_RSN_STALE;
@@ -1682,7 +1697,6 @@ void ub_aud_close_enter(struct ub_bdv_audio *a) {
  if (!__atomic_load_n(&a->ready, __ATOMIC_ACQUIRE) && !ub_ah_running(&a->host)) return;
  LOCK(a);
  ub_ah_changed(&a->host);
- ub_ah_unkey(&a->host);
  a->closing = 1;
  if (a->ready) for (i = 0; i < UB_AUD_READERS; i++) ub_aud_wake(a->rd[i].wake_fd);
  UNLOCK(a);

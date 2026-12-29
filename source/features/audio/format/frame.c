@@ -36,16 +36,18 @@ static uint32_t parity(const uint8_t *p, uint32_t n) { uint32_t x = 0, i; for (i
 
 /* ---------------------------------------------------------------- AC-3 and E-AC-3 (ATSC A/52, Annex E) */
 
-/* At 48 kHz frmsizecod determines the whole AC-3 frame length. */
-static unsigned ac3_bytes(unsigned code) {
+/* AC-3 frmsizecod alternates between two word counts at 44.1 kHz. */
+unsigned ub_ac3_bytes(unsigned code,unsigned fs) {
  static const uint16_t kbps[]={32,40,48,56,64,80,96,112,128,160,192,224,256,320,384,448,512,576,640};
- return code<38 ? 4u*kbps[code>>1] : 0;
+ if (code>=38 || fs>2) return 0;
+ unsigned k=kbps[code>>1];
+ return fs==0 ? 4*k : fs==2 ? 6*k : 2*((unsigned)ub_clip_div(320*k,147,NULL)+(code&1));
 }
 /* Six bytes identify one syncframe. Grouping belongs to the AU reader. */
 unsigned ub_dd_bytes(const uint8_t *p, unsigned n) {
  if (n<6 || be16(p)!=0x0b77) return 0;
  unsigned id=p[5]>>3;
- if (id==8 || id==6) return ac3_bytes(p[4]);
+ if (id==8 || id==6) return ub_ac3_bytes(p[4],0);
  return id>=11 && id<=16 && !(p[4]&0xc0) ? 2*((be16(p+2)&2047)+1) : 0;
 }
 
@@ -56,7 +58,7 @@ static int ub_dd_frame(const uint8_t *p, uint32_t n, struct ub_aud_dd_frame *f) 
  *f=(struct ub_aud_dd_frame){.bsid=p[5]>>3};
  struct br b={p,0,0};
  if (f->bsid==8 || f->bsid==6) {
-  f->bytes=ac3_bytes(p[4]);
+  f->bytes=ub_ac3_bytes(p[4],0);
   if (!f->bytes || f->bytes>n) return UB_AUD_FRAME_BAD;
   unsigned split=2u*((f->bytes>>2)+(f->bytes>>4));
   if (ub_aud_crc(p+2,split-2,0x8005,16,0) || ub_aud_crc(p+split,f->bytes-split,0x8005,16,0))
@@ -86,7 +88,7 @@ static int ub_dd_frame(const uint8_t *p, uint32_t n, struct ub_aud_dd_frame *f) 
   f->acmod=(p[4]>>1)&7;
   f->lfeon=p[4]&1;
   if (f->strmtyp>1 || (p[2]&0x38) || (p[4]&0xc0) ||
-      (f->strmtyp ? (p[4]&15)!=10 : (p[4]&15)!=15 && (p[4]&15)!=2 && (p[4]&15)!=4)) return UB_AUD_FRAME_BAD;
+      (f->strmtyp ? (p[4]&15)!=10 : (p[4]&15)<14 && (p[4]&15)!=2 && (p[4]&15)!=4)) return UB_AUD_FRAME_BAD;
   unsigned blocks=f->numblkscod==3 ? 6 : f->numblkscod+1;
   b=(struct br){p,50,f->bytes*8u};    /* through dialnorm */
   if (take(&b,1)) skip(&b,8);
@@ -111,7 +113,7 @@ static int ub_dd_frame(const uint8_t *p, uint32_t n, struct ub_aud_dd_frame *f) 
    if (take(&b,1)) skip(&b,8);
    skip(&b,1);
   }
-  if (!f->strmtyp && blocks!=6) skip(&b,1);
+  if (!f->strmtyp && blocks!=6) { f->group_bit=b.pos; skip(&b,1); }
   if (take(&b,1)) {
    unsigned extra=take(&b,6);
    if (take(&b,8)&1) f->joc_bit=b.pos-1;               /* ec3_extension_type_a */
@@ -155,8 +157,8 @@ int ub_dts_key(const uint8_t *p,struct ub_aud_struct *key) {
  if (be32(p)!=0x7ffe8001 || (be16(p+4)&0x1fc)!=15*4 || ((p[4]&128) && (p[4]&124)!=124)) return 0;
  unsigned bytes=((be32(p+4)>>4)&16383)+1;
  unsigned m=(be16(p+7)>>6)&63, l=(p[10]>>1)&3, ext=p[10]>>5;
- if (bytes<96 || bytes>2032 || (m!=0 && m!=2 && m!=8 && m!=9) ||
-     (p[8]&0x3c)!=0x34 || (p[9]&16) || l==3 || (l && m!=9)) return 0;
+ if (bytes<96 || bytes>2032 || !ub_dts_bed(m) ||
+     (p[8]&0x3c)!=0x34 || (p[9]&16) || l==3) return 0;
  if (!(p[10]&16)) ext=0;
  else if (m!=9 || !l || (ext && ext!=2)) return 0;
  else if (!ext) ext=1;
@@ -168,16 +170,15 @@ static unsigned ones(unsigned m) {
  for (;m;m&=m-1) n++;
  return n;
 }
-static unsigned speakers(unsigned m) { return ones(m)+ones(m&0xae66); }
+unsigned ub_dts_speakers(unsigned m) { return ones(m)+ones(m&0xae66); }
 
 /* One asset with explicit speaker assignments. Bound all metadata by
  * the declared descriptor, including optional downmix and remaps. */
 unsigned ub_exss(const uint8_t *core,const uint8_t *ex,struct ub_aud_xll *h) {
  struct ub_aud_struct key;
  unsigned split=ub_dts_key(core,&key);
- /* Only an XCh core (6.1) may carry an extension under the ExSS. */
- unsigned xch=key.u.dts[4]==1;
- if (!split || key.u.dts[4]>1 || key.u.dts[1]==8 || be32(ex)!=0x64582025 || ex[5]>>5) return 0;
+ if (!split || !ub_dts_hd(ex) || ex[5]>>5) return 0;
+ unsigned xch=key.u.dts[4]==1, x96=key.u.dts[4]==2;
  struct br b={ex,43,72};
  unsigned hs=take(&b,8)+1, size=take(&b,16)+1;
  if (hs<10 || (hs&3) || size<=hs || (size&3)) return 0;
@@ -190,7 +191,7 @@ unsigned ub_exss(const uint8_t *core,const uint8_t *ex,struct ub_aud_xll *h) {
   skip(&b,2);
   unsigned width=4*(take(&b,2)+1);
   nm=take(&b,2)+1;
-  for (unsigned i=0;i<nm;i++) mix[i]=speakers(take(&b,width));
+  for (unsigned i=0;i<nm;i++) mix[i]=ub_dts_speakers(take(&b,width));
  }
  *h=(struct ub_aud_xll){.core=split,.hs=hs,.asset_pos=b.pos};
  if (take(&b,16)+1!=size-hs) return 0;
@@ -203,17 +204,23 @@ unsigned ub_exss(const uint8_t *core,const uint8_t *ex,struct ub_aud_xll *h) {
  h->depth=take(&b,5)+1; h->rate=take(&b,4);
  unsigned ch=take(&b,8)+1, mode=key.u.dts[1];
  if ((h->depth!=16 && h->depth!=24) || (h->rate!=12 && h->rate!=13) ||
-     (mode==9 ? ch!=(key.u.dts[3] ? 6u : 5u) && !((ch==7 || ch==8) && key.u.dts[3]) : ch!=(mode ? 2u : 1u)) ||
-     xch!=(ch==7) || !take(&b,1)) return 0;
- h->channels=ch; h->sets=ch==8 ? 2 : ch==7 ? 3 : 1; /* XLL reads its own count; HRA silence layout */
+     ch>8 || (xch && ch!=7) || (x96 && h->rate!=13)) return 0;
+ h->channels=ch; h->xch=xch;
+ h->sets=ch==8 ? 2 : xch ? 3 : 1; /* HRA layout. XLL supplies its own set count. */
+ unsigned mapped=take(&b,1);
+ if (!mapped && (mode!=4 || ch!=2 || take(&b,3)!=2)) return 0; /* matrix stereo */
  unsigned stereo=ch>2 && take(&b,1), six=ch>6 && take(&b,1);
- if (!take(&b,1)) return 0;
- unsigned width=(take(&b,2)+1)*4, mask=take(&b,width);
- h->speakers=mask;
- if (speakers(mask)!=ch || (ch==1 && mask!=1) || (ch==2 && mask!=2) ||
-     (ch>=5 && (mask&3)!=3) || (ch>=6 && !(mask&8)) || (ch==7 && mask!=0x1f)) return 0;
- unsigned sets=take(&b,3), sp[7];
- for (unsigned i=0;i<sets;i++) sp[i]=speakers(take(&b,width));
+ if (mapped && !take(&b,1)) return 0;
+ unsigned width=mapped ? 4*(1+take(&b,2)) : 0;
+ unsigned mask=mapped ? take(&b,width) : 2;
+ unsigned bed=ub_dts_bed(mode) | (key.u.dts[3] ? 8 : 0);
+ /* A surround pair may have another name. An extended bed starts with 5.1. */
+ if (ub_dts_speakers(mask)!=ch) return 0;
+ if (ch<=6 ? ub_dts_speakers(bed)!=ch || ((mask^bed)&0x1b) :
+     bed!=15 || (mask&11)!=11 || (ch==7 && mask!=0x1f)) return 0;
+ h->speakers=mapped ? mask : UB_EXSS_LTRT;
+ unsigned sets=mapped ? take(&b,3) : 0, sp[7];
+ for (unsigned i=0;i<sets;i++) sp[i]=ub_dts_speakers(take(&b,width));
  for (unsigned i=0;i<sets;i++) {
   unsigned n=take(&b,5)+1;
   for (unsigned j=0;j<sp[i];j++) skip(&b,5*ones(take(&b,n)));
@@ -232,13 +239,13 @@ unsigned ub_exss(const uint8_t *core,const uint8_t *ex,struct ub_aud_xll *h) {
  if (take(&b,2)) return 0;
  unsigned ext=take(&b,12);
  h->pos_xll=b.pos;
- /* The XCh core adds mask bit 8: 0x29 HRA, 0x209 MA. */
- if (ext==0x21+8*xch || ext==0x61) {
-  h->xbr=take(&b,14)+1;
+ /* The component mask includes the core extensions XCh (8) and X96 (4). */
+ if (ext==0x21+8*xch || ext==0x61 || ext==0x41) {
+  if (ext&32) h->xbr=take(&b,14)+1;
   if (ext&64) h->xxch=take(&b,14)+1;
   if (ch!=(h->xxch ? 8u : xch ? 7u : 6u) || h->rate!=12 || h->xbr+h->xxch!=size-hs || split+size>8000) return 0;
  } else {
-  if (ext!=0x201+8*xch || take(&b,16)+1!=size-hs) return 0;
+  if (ext!=0x201+8*xch+4*x96 || take(&b,16)+1!=size-hs) return 0;
   if (take(&b,1)) {
    skip(&b,4);
    unsigned delay=take(&b,take(&b,5)+1);
@@ -279,10 +286,10 @@ int ub_dts_check(const uint8_t *p,unsigned n,struct ub_aud_struct *key) {
  if (n==core) return 0;
  struct ub_aud_xll h;
  const uint8_t *e=p+core;
- if (n-core<9 || (((be16(e+5)>>5)&255)+1)>n-core || ub_exss(p,e,&h)!=n || !h.xbr) return -1;
+ if (n-core<9 || (((be16(e+5)>>5)&255)+1)>n-core || ub_exss(p,e,&h)!=n || !(h.xbr || h.xxch)) return -1;
  if (ub_xg_crc(e+5,h.hs-5)) return 1;
  const uint8_t *x=e+h.hs;
- int rc=xbr_header(x,h.xbr);
+ int rc=h.xbr ? xbr_header(x,h.xbr) : 0;
  if (rc) return rc;
  if (h.xxch) {
   const uint8_t *y=x+h.xbr;
@@ -302,7 +309,7 @@ int ub_dts_check(const uint8_t *p,unsigned n,struct ub_aud_struct *key) {
 uint32_t ub_xg_size(const uint8_t *core,const uint8_t *ex) {
  struct ub_aud_xll h;
  unsigned total=ub_exss(core,ex,&h);
- return total && !h.xbr ? total : 0;
+ return total && !h.xbr && !h.xxch ? total : 0;
 }
 
 uint16_t ub_xg_crc(const uint8_t *p, uint32_t n) { return (uint16_t)ub_aud_crc(p,n,0x1021,16,0xffff); }
@@ -321,8 +328,16 @@ static int xg_set(const uint8_t *p, uint32_t n, unsigned k, unsigned lsb, uint32
  if (take(&b,4)!=ch-1) return -1;
  b.pos+=ch; /* per-frame residual mask */
  unsigned pcm=take(&b,5)+1;
- if (pcm>h->depth || take(&b,5)+1!=h->depth || take(&b,4)!=h->rate || take(&b,4) || take(&b,1)!=!k) return -1;
+ if (pcm>h->depth || take(&b,5)+1!=h->depth || take(&b,4)!=h->rate || take(&b,4)) return -1;
+ if (h->speakers==UB_EXSS_LTRT) {
+  if (take(&b,1)) return -1; /* no coefficients */
+  set->static_end=b.pos;
+  goto coding;
+ }
+ if (take(&b,1)!=!k) return -1;
  unsigned mix=take(&b,1), rows=6;
+ /* Without fold-down coefficients only an XCh core preserves the rear centre on 5.1. */
+ if (k && h->channels==7 && !h->xch && !mix) return -1;
  if (mix) {
   static const uint8_t count[]={1,2,2,3,3,4,4,0};
   skip(&b,1);
@@ -334,8 +349,9 @@ static int xg_set(const uint8_t *p, uint32_t n, unsigned k, unsigned lsb, uint32
  set->mask=take(&b,h->mask_bits);
  set->static_end=b.pos;
  if (ones(set->mask)!=ch || (k && (set->mask & h->set[0].mask))) return -1;
+coding:
  if (take(&b,1) && ch>1) {
-  for (unsigned i=0; i<ch; i++) if (take(&b,ch==2 ? 1 : 3)>=ch) return -1;
+  for (unsigned i=0; i<ch; i++) if (take(&b,ch==2 ? 1 : ch<=4 ? 2 : 3)>=ch) return -1;
   for (unsigned i=0; i<ch/2; i++) if (take(&b,1)) b.pos+=7;
  }
  unsigned bits=0;
@@ -351,13 +367,15 @@ int ub_xg_read(const uint8_t *au, uint32_t len, struct ub_aud_struct *key, struc
  struct ub_aud_struct base;
  if (len<UB_DTS_HEADER || len>32768) return -1;
  unsigned split=ub_dts_key(au,&base);
- if (!split || len<split+9) return -1;
+ /* Stock MA sync (AVCORE 1.82 and 1.85, 0x8139c4) needs a dword-sized core.
+  * ub_exss accepts padding too: the PCM decoder reads the dialogue level through it. */
+ if (!split || (split&3) || len<split+9) return -1;
  if ((au[4]&2) && ub_xg_crc(au+4,9)) return UB_AUD_FRAME_CORRUPT;
  const uint8_t *ex=au+split;
  unsigned hs=((be16(ex+5)>>5)&255)+1;
  if (hs<10 || hs>=len-split) return -1;
  if (ub_xg_crc(ex+5,hs-5)) return 1;
- if (ub_exss(au,ex,h)!=len || h->xbr) return -1;
+ if (ub_exss(au,ex,h)!=len || h->xbr || h->xxch) return -1;
  *key=(struct ub_aud_struct){.coding=0x86,.u.xll={base.u.dts[1],base.u.dts[3],h->sets,h->depth},
                             .speakers=h->speakers};
  const uint8_t *p=ex+hs;

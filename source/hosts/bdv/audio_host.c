@@ -22,6 +22,7 @@ int ub_ah_queue(struct ub_aud_host *h, const struct ub_ai_topic *t) {
  h->waiting = *t;
  h->waiting.path = h->path;
  h->last_rev = t->h.rev;
+ h->scan = 0;
  h->reason = t->action == UB_AI_EDIT && c->silent ? UB_AI_STALLED : UB_AI_OK;   /* it starts the silent file again, whoever asked for it */
  if (!h->reason) h->rerun_x = 0;
  h->ack = h->kept = h->choosing = 0;
@@ -47,14 +48,14 @@ void ub_ah_mute(struct ub_bdv_audio *a, int all) {
   * the revision heard and the deadline stay the first change's */
  if (h->mute != c->life.binding && c->life.binding && r < 2 && c->bound[r].binding == c->life.binding &&
      a->bind[r].plan && h->binding_gen[r] == a->bgen[r]) {
-  if (!h->mute) { h->mute_rev = c->bound[r].revision; h->mute_us = h->mute_at = 0; }
+  if (!h->mute) h->mute_us = h->mute_at = 0;
   h->mute = c->life.binding;
  }
  pthread_mutex_unlock(&a->mtx);
  ub_aud_wake(a->w.wake_fd);
 }
-/* Ours is what the viewer hears: bound, not silenced, not failed and not at its end; now: nor waiting for its index. */
-static int heard(struct ub_bdv_audio *a, int now) {
+/* The track before the pick can go on when the pick is refused, also while it searches its own index after a jump. */
+static int heard(struct ub_bdv_audio *a) {
  const struct ub_aud_host *h = &a->host;
  const struct ub_ac *c = &h->core;
  unsigned r = c->life.stream-c->load.discs-1u;
@@ -62,7 +63,7 @@ static int heard(struct ub_bdv_audio *a, int now) {
      (c->bound[r].end && c->view.x >= c->bound[r].end)) return 0;
  pthread_mutex_lock(&a->mtx);
  const struct ub_aud_plan *p = h->binding_gen[r] == a->bgen[r] ? a->bind[r].plan : NULL;
- int plays = p && !p->failed && !p->muted && !(now && p->res.waits);
+ int plays = p && !p->failed && !p->muted;
  pthread_mutex_unlock(&a->mtx);
  return plays;
 }
@@ -72,23 +73,35 @@ static int heard(struct ub_bdv_audio *a, int now) {
 void ub_ah_drop(struct ub_bdv_audio *a, uint32_t pick) {
  struct ub_aud_host *h = &a->host;
  struct ub_ac *c = &h->core;
- if (heard(a,0) && !h->unnamed) {
+ if (heard(a) && !h->unnamed) {
   uint32_t *rev = &c->bound[c->life.stream-c->load.discs-1u].revision;
   h->stays |= !pick || *rev != pick;   /* a track kept already may carry the pick's revision */
   *rev = c->revision = h->last_rev;
   h->dirty = 1;
+  h->ack = 0;
   return;
  }
  ub_ah_mute(a,1);
- ub_ah_unmute(a,1);
+ if (!h->ack) ub_ah_unmute(a,1);   /* a late CANCEL waits for engage to restore the previous file */
 }
-/* A pick waits, for its file's index pct so far. The sound under it goes on: ours, or the disc. Without one the disc plays
- * meanwhile: ours ended or failed, a resumed film's reserve is unbound, or an earlier change silenced it a while ago.
- * What to tell: nothing for a silent change, it is only Applying. */
-static unsigned waits(struct ub_bdv_audio *a, unsigned pct) {
+/* A change mute can close the decoder of the outgoing file. Nothing
+ * about that file, even reaching its end, should select the disc then. */
+static int over(struct ub_bdv_audio *a) {
  const struct ub_aud_host *h = &a->host;
- if (!heard(a,1) && !(h->mute && h->mute_us < UB_AH_SILENT_US) && h->core.view.play && h->core.view.clock_valid)
-  ub_ac_bridge(&a->host.core,ub_ah_back(h));
+ const struct ub_ac *c = &h->core;
+ unsigned r = c->life.stream-c->load.discs-1u;
+ if (!c->life.binding || r >= 2 || c->bound[r].binding != c->life.binding || h->mute == c->life.binding) return 0;
+ pthread_mutex_lock(&a->mtx);
+ const struct ub_aud_plan *p = h->binding_gen[r] == a->bgen[r] ? a->bind[r].plan : NULL;
+ int ended = p && (p->failed || c->silent == c->life.binding || (c->bound[r].end && c->view.x >= c->bound[r].end));
+ pthread_mutex_unlock(&a->mtx);
+ return ended;
+}
+static unsigned waits(struct ub_bdv_audio *a, unsigned pct) {
+ struct ub_aud_host *h = &a->host;
+ h->search = pct != 0;
+ if (h->core.view.play && h->core.view.clock_valid && over(a))
+  ub_ac_bridge(&h->core,ub_ah_back(h));
  return h->mute ? 0 : pct;
 }
 /* Without a successor the mute ends in its binding's failure: the reason is already set and the
@@ -116,6 +129,7 @@ static unsigned prepare(struct ub_bdv_audio *a) {
  struct ub_aud_host *h = &a->host;
  struct ub_ac *c = &h->core;
  unsigned scan = 0;
+ h->search = 0;
  if (h->ticket) {
   int why = 0;
   uint8_t digest[32];
@@ -145,7 +159,7 @@ static unsigned prepare(struct ub_bdv_audio *a) {
  }
  if (c->a.stage==AC_POSITION && h->candidate) {
   pthread_mutex_lock(&a->mtx);
-  int ready=ub_aud_position(h->candidate,&c->view);
+  int ready=ub_aud_position(h->candidate,h);
   ub_aud_wake(a->w.wake_fd);   /* its reserve follows the film */
   const struct ub_aud_plan *p=h->candidate;
   unsigned why=p->failed ? UB_AI_LOST : p->res.outrun>=UB_RES_TRIES ? UB_AI_SLOW : p->res.broken ? UB_AI_LOST : UB_AI_ENDED;
@@ -160,21 +174,13 @@ static unsigned prepare(struct ub_bdv_audio *a) {
   }
  }
  if (c->a.stage != AC_POSITION && !c->a.bridge) release_candidate(a);
- /* Our reserve current unbound (stock restored it): back to the disc once engage stated this load's decision (a
-  * revision ended, "no recall" included) or no engage is connected (LOST); never before, its recall may still come. */
- int stranded = !h->action && !c->a.id && !c->terminal.outcome && c->live && c->life.stream > c->load.discs &&
-                !c->life.binding && (h->last_rev || c->link != AC_CONNECTED);
- if (stranded) {
-  h->action = AC_OFF;
-  if (c->link != AC_CONNECTED && !h->reason) h->reason = UB_AI_LOST;
- }
  uint32_t back = ub_ah_back(h);
  if (!h->action || !back || c->a.id || c->terminal.outcome ||
      (h->action == AC_PICK && c->link != AC_CONNECTED)) return scan;
  if (!ub_ac_offer(c,h->action,back,h->last_rev)) return scan;
  c->revision = h->last_rev;
  h->action = 0;
- if (!stranded && !(h->rerun_x && h->reason == UB_AI_STALLED)) h->reason = UB_AI_OK;   /* a return for a stated decision keeps its reason */
+ if (!(h->rerun_x && h->reason == UB_AI_STALLED)) h->reason = UB_AI_OK;
  if (c->a.action != AC_PICK) return scan;
  struct ub_ai_topic *t = &h->waiting;
  struct ub_aud_want want = {.media_gen=t->h.media,.size=t->size,.path_len=t->length,.sha_known=1};
@@ -193,32 +199,21 @@ static unsigned prepare(struct ub_bdv_audio *a) {
 struct ub_ai_status ub_ah_status(struct ub_aud_host *h) {
  struct ub_ac *c = &h->core;
  struct ub_ai_status state = {.reason=h->reason};
- unsigned action = h->action ? h->action : c->a.action ? c->a.action : h->mute ? AC_PICK : 0;
- /* a pick begun before the newest one is what the viewer hears next: engage keeps its decoder */
- uint32_t begun = c->a.claim && c->a.action == AC_PICK ? c->a.revision :
-                  c->life.binding && c->life.binding != h->mute ? c->bound[c->life.stream-c->load.discs-1u].revision : 0;
- if (action) {
-  state.pending = action == AC_PICK ? UB_AI_PICK : UB_AI_OFF;
-  if (begun != h->last_rev) state.active = begun;
- }
+ unsigned action = h->action ? h->action : c->a.action ? c->a.action : h->mute && h->ack != h->last_rev ? AC_PICK : 0;
+ unsigned r = c->life.stream-c->load.discs-1u;
+ /* A claimed file owns its decoder before the getter changes. A bridge goes to the disc. */
+ int claimed = c->a.claim && c->a.action == AC_PICK && !c->a.bridge;
+ if (action) state.pending = action == AC_PICK ? UB_AI_PICK : UB_AI_OFF;
+ if (claimed) state.active = c->a.revision;
+ else if (r < 2 && c->life.binding && c->bound[r].binding == c->life.binding)
+  state.active = c->bound[r].revision;
  if (c->view.wedged || c->view.refused) state.reason = UB_AI_BUSY;
- if (c->view.refused) return state;   /* no track of either side plays: no "disc" */
+ if (claimed || c->view.refused || (h->mute && state.active)) return state;
  if (c->a.claim && c->a.action != AC_PICK && !c->life.binding) return state;
- /* A change is Applying until the new revision's first file AU; a disc stream shows as it is */
- if (h->mute && (c->life.binding || c->life.stream > c->load.discs)) {
-  state.actual = UB_AI_EXTERNAL;
-  if (!state.active) state.active = h->mute_rev;
-  return state;
- }
  if (!c->live || !c->life.stream || c->life.stream != c->view.announced ||
      c->life.stream != c->view.last || c->life.start != c->view.start) return state;
- unsigned r = c->life.stream-c->load.discs-1u;
  if (!c->life.binding && c->life.stream <= c->load.discs) state.actual = UB_AI_DISC;
- else if (r < 2 && c->life.binding && c->bound[r].binding == c->life.binding &&
-          !c->bound[r].cause && c->fed && c->view.serving) {
-  state.actual = UB_AI_EXTERNAL;
-  state.active = c->bound[r].revision;
- }
+ else if (state.active && !c->bound[r].cause && c->fed && c->view.serving) state.actual = UB_AI_EXTERNAL;
  return state;
 }
 
@@ -266,17 +261,25 @@ int ub_ah_dispatch(struct ub_bdv_audio *a, const struct ub_ac_effect *e) {
           a->start_seq == g->from.start && h->facts.announced == g->from.stream &&
           (!e->binding || (a->bgen[r] == h->binding_gen[r] && a->bind[r].plan && !a->bind[r].plan->failed));
  if (ok && e->binding) {
-  int ready=ub_aud_position(a->bind[r].plan,&c->view);
+  int ready=ub_aud_position(a->bind[r].plan,h);
   if (!ready) { ub_aud_wake(a->w.wake_fd); pthread_mutex_unlock(&a->mtx); return 0; }
   ok=ready>0;
  }
+ /* A disc start can invalidate this observation between poll and dispatch. The
+  * next pass will have a new source. A failed plan or a replacement is terminal. */
+ int follow = !ok && e->binding && !g->from.binding && !a->closing && !a->wedge.latched &&
+              a->cur_epoch == g->from.epoch && a->att.id == h->native_attempt &&
+              a->bgen[r] == h->binding_gen[r] && a->bind[r].plan && !a->bind[r].plan->failed &&
+              h->observed != h->facts.version;
  if (ok) {
   h->grant = *g;
   __atomic_store_n(&h->permit,g->serial,__ATOMIC_SEQ_CST);
  }
  pthread_mutex_unlock(&a->mtx);
+ if (follow) return 0;
  int result = ok ? ub_aud_select(a,h->native_attempt) : UB_AUD_SEL_ENDED;
  __atomic_store_n(&h->permit,0,__ATOMIC_SEQ_CST);
+ if (result == UB_AUD_SEL_SPEED) { ub_ac_winding(c); return 0; }
  if (result == UB_AUD_SEL_BUSY) return 0;
  if (result != UB_AUD_SEL_DONE) {
   ub_aud_attempt_drop(a,h->native_attempt);
@@ -299,6 +302,21 @@ static uint32_t binding_id(struct ub_bdv_audio *a, uint32_t stream) {
  return r < 2 && a->bind[r].plan && h->binding_gen[r] == a->bgen[r] ? h->core.bound[r].binding : 0;
 }
 
+/* A pass reads the clock before it takes aud_mtx, so its record can be older than the mark a getter set meanwhile. */
+static int newer(uint32_t record, uint32_t mark) {
+ return record && (!mark || (int32_t)(record-mark) > 0);
+}
+
+/* The viewer's AUDIO also ends a pick that engage has announced (ack) and still checks. */
+static void departed(struct ub_aud_host *h) {
+ h->reason = UB_AI_DEPARTED;
+ h->dirty = 1;
+ if (h->ack > h->last_rev) h->last_rev = h->ack;
+ h->ack = h->choosing = 0;
+ if (h->action == AC_PICK) h->action = 0;
+ if (!h->core.a.claim && h->core.a.action == AC_PICK) ub_ac_finish(&h->core,AC_SUPERSEDED);
+}
+
 /* aud_mtx held. Consume only actual getter and serving START edges.
  * A boundary prefetch or an allocation alone cannot create a lifecycle. */
 static void observe(struct ub_bdv_audio *a, struct ub_ac_view *v) {
@@ -312,8 +330,17 @@ static void observe(struct ub_bdv_audio *a, struct ub_ac_view *v) {
  v->refused = (uint8_t)__atomic_load_n(&f->refused,__ATOMIC_ACQUIRE);
  /* A cancel alone is a measurement hole. A later serving START is the
   * positive restart edge, including the first one after a seek. */
- if (h->discontinuity != f->discontinuity) v->clock_valid = 0, h->old_clock = v->clock_seq;
+ if (h->discontinuity != f->discontinuity) v->clock_valid = 0;
  h->discontinuity = f->discontinuity;
+ /* Only a known place can show a jump. The clock's value can change under the same record number, so compare the value.
+  * A step up to a second longer than the time played is no jump. */
+ if (v->play) h->film_ran += v->now-c->view.now;
+ if (!v->clock_valid || !newer(v->clock_seq,h->old_clock)) h->film_known = 0;
+ else if (!h->film_known || v->x != h->film_x) {
+  int64_t by = v->x-h->film_x;
+  if (!h->film_known || by < 0 || (by-90000)*100 > h->film_ran*9) h->moved++;
+  h->film_known = 1; h->film_x = v->x; h->film_ran = 0;
+ }
  h->again = 0;
  for (unsigned r=0; r<2; r++) {
   if (a->open_count[r] || a->starting_slot == r || a->pending_target == r) v->guarded |= 1u << r;
@@ -321,7 +348,9 @@ static void observe(struct ub_bdv_audio *a, struct ub_ac_view *v) {
   if (p && c->bound[r].binding && h->binding_gen[r]==a->bgen[r]) {
    if (c->bound[r].binding==c->life.binding) h->again=p->again;
    if (!p->failed && v->clock_valid && p->res.at!=UB_RES_NONE && ub_aud_ran_out(p,v->x)) p->failed=1;   /* heard up to its damage */
-   c->bound[r].end=ub_aud_end(p);
+   c->bound[r].end=h->mute == c->bound[r].binding ? 0 : ub_aud_end(p);
+   /* A file taken back between its select and its START begins silent. The change's silence and its deadline are this binding's then. */
+   if (h->mute && p->muted && c->bound[r].binding==c->life.binding) h->mute=c->life.binding;
    /* silenced for good unless a change is on its way from it: a change that ended leaves no track silent for ever */
    if ((p->failed || p->muted) && h->mute != c->bound[r].binding) {
     if (p->muted && c->bound[r].binding == c->life.binding) h->kept = 1;   /* the change that ended has said why, or needs no reason */
@@ -342,16 +371,12 @@ static void observe(struct ub_bdv_audio *a, struct ub_ac_view *v) {
  if (h->getter != f->getter) {
   h->getter = f->getter;
   ub_ac_getter(c,v->epoch,v->last,binding,v->start);
-  /* The viewer's AUDIO from our reserve (the hook's mark) met its disc START: this load's departure. A pending first
-   * switch-on ends; a later RECALL does not run (audio_event). */
+  /* A viewer can leave after PB took the reserve but before its first
+   * file unit. Record that departure even if the pick has settled. */
   if (!h->external && v->last <= c->load.discs &&
-      __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) == ((uint64_t)c->load.mm<<32 | v->last)) {
+      __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) == c->load.epoch) {
    __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);
-   h->departed = 1;
-   if (h->action == AC_PICK || (c->a.action == AC_PICK && !c->a.claim)) {
-    h->dirty = 1; h->action = 0; h->reason = UB_AI_DEPARTED;
-    if (!c->a.claim) ub_ac_finish(c,AC_SUPERSEDED);
-   }
+   departed(h);
   }
  }
  if (v->last && v->last == v->announced && v->last <= c->load.discs) h->back = v->last;
@@ -360,9 +385,9 @@ static void observe(struct ub_bdv_audio *a, struct ub_ac_view *v) {
   struct ub_ac_life life = {v->epoch,v->mm,v->last,binding,v->start,f->serving,a->alloc_gen,v->gate,1};
   ub_ac_start(c,&life,f->part,v->serving);
   if (c->life.serving == f->serving) {
-   __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);   /* a press before this binding is not its departure */
    h->serving = f->serving;
-   h->fed = h->copied = h->raises = 0; h->old_clock = v->clock_seq;
+   h->fed = h->copied = h->raises = 0; h->film_known = 0;
+   if (newer(v->clock_seq,h->old_clock)) h->old_clock = v->clock_seq;
   }
  }
  if (c->life.binding && v->gate && c->life.allocation != a->alloc_gen)
@@ -467,12 +492,20 @@ static void feed_log(struct ub_bdv_audio *a, const struct ub_ac_sample *s, int n
  tally_line(a,start ? "start" : "gap",s->life.binding,more);
  h->tally.told = 1;
 }
+/* Stock 1.82 and 1.85, apl_bdv: a stop during play, from the remote or the disc's program, is 11 and then 5 (0x93798, 0xb554c).
+ * 0xb64f0 names the error events. 20 never outlasts its command: 0xb554c makes an error state of it before it returns. */
+static const char *film_state(unsigned n) {
+ static const char *const names[] = {[5]=" stopped", " playing", " paused", " disc still", [11]=" stopping",
+                                     [21]=" error", " VFS error", " CPS error", " AWM error"};
+ return n<sizeof names/sizeof *names && names[n] ? names[n] : "";
+}
 void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  struct ub_aud_host *h = &a->host;
  struct ub_ac *c = &h->core;
  struct ub_ac_view v = {.now=at,.mm=ub_bdv_mm_open_id()};
  if (at < 0 || at > INT64_MAX-1800000000) return;
  ub_bdv_apts_view(&v);
+ uint32_t epoch = __atomic_load_n(&a->cur_epoch,__ATOMIC_ACQUIRE);
  unsigned pce = a->stock->pce_state();   /* 6 plays, at any speed; 7 paused; 8 a disc still */
  v.play = pce == 6;
  v.clock_valid = !a->stock->title_clock(&v.clock45,&v.clock_seq) && v.clock_seq;
@@ -493,9 +526,11 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  }
  pthread_mutex_lock(&a->mtx);
  v.epoch = a->cur_epoch;
+ if (a->cur==UB_AUD_NONE || epoch!=v.epoch) epoch=0;
  int live = c->live && v.mm && v.epoch == c->load.epoch && v.mm == c->load.mm && !a->closing;
  if (c->live && (v.epoch != c->load.epoch || (v.mm && v.mm != c->load.mm))) {
   ub_ac_load(c,NULL);
+  h->film_known = 0;
   h->action = h->back = h->mute = h->ack = 0;
  }
  if (live) observe(a,&v);
@@ -506,27 +541,17 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
   if (!c->live) ub_ac_observe(c,&v);
  }
  struct ub_ac_life life = c->life;
+ if (live && life.binding && v.play && trick) ub_ac_winding(c);
  int sample = live && life.binding && life.binding == binding_id(a,v.announced) &&
               v.announced == v.last && life.stream == v.last && life.start == v.start &&
               life.allocation == a->alloc_gen && at >= h->next_sample;
- /* The hooks' word: set only here, for the load just observed under aud_mtx. 4u holds the disc's programs' audio
-  * changes (0x8b18c) while ours plays or is prepared: bound (a mute bridge's binding included), queued, preparing,
-  * or a pick engage reports pending while it is connected. */
- uint64_t lock = c->life.binding || h->action == AC_PICK || c->a.action == AC_PICK || (h->ack && c->link == AC_CONNECTED) ? 4u : 0u;
- uint64_t key = live && h->selection ? (uint64_t)c->load.mm<<32 | c->load.discs<<8 | lock | (c->silent ? 2u : 0u) | 1u : 0,
-          was = __atomic_load_n(&h->key,__ATOMIC_RELAXED);
- if (key != was) {
-  __atomic_store_n(&h->key,key,__ATOMIC_RELEASE);
-  if ((key ^ was) & ~(uint64_t)6) __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);
- }
  uint32_t since = h->feed.start;
+ __atomic_store_n(&h->quick,live && h->selection && c->silent,__ATOMIC_RELEASE);
  pthread_mutex_unlock(&a->mtx);
+ if (epoch && h->log_epoch==epoch && h->log_pce!=pce)
+  ub_log_line("bdv","film state %u%s -> %u%s",h->log_pce,film_state(h->log_pce),pce,film_state(pce));
+ h->log_epoch=epoch; h->log_pce=pce;
  tally_turn(a,since,c->life.binding);
- uint32_t held = __atomic_load_n(&h->held,__ATOMIC_ACQUIRE), what = __atomic_load_n(&h->held_what,__ATOMIC_RELAXED);
- if (held != h->held_logged && h->log_budget) {   /* the explicit record of each held change */
-  h->log_budget--; h->held_logged = held;
-  ub_log_line("bdv","audio disc change held pce=%u stream=%u count=%u",what>>16,what&0xffffu,held);
- }
  if (sample) {
   struct ub_ac_sample s = ub_bdv_apts_read(life,at,trick);
   h->next_sample = at+50000;
@@ -544,8 +569,8 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
   const struct ub_aud_load *ld = &a->load[a->cur];
   while (k < ld->n_pi && !(s.title >= ld->seg[k].f && s.title-ld->seg[k].f < ld->seg[k].out-ld->seg[k].in)) k++;
   /* normal play by stock's own flags; a clock newer than the start or the cut, once a block of this start is in stock's buffer */
-  int item = s.valid && k < ld->n_pi, normal = s.play && !a->stock->off_speed();
-  int follow = item && normal && s.record != h->old_clock && h->facts.copied;
+  int item = s.valid && k < ld->n_pi, normal = s.play && !trick;
+  int follow = item && normal && h->film_known && h->facts.copied;
   uint32_t in = item ? ld->seg[k].in : 0;
   if (item) { h->film_tag = k & 7u; h->film45 = in+(uint32_t)(s.title-ld->seg[k].f); }
   pthread_mutex_unlock(&a->mtx);
@@ -588,7 +613,8 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
   /* Helper's own return is no departure, unless the viewer's AUDIO went to that very track meanwhile (an Off is theirs anyway) */
   int home = receipt.action != AC_PICK && receipt.outcome == AC_OK;
   if (home) h->mute = 0;
-  if (home && (receipt.action == AC_OFF || __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) != ((uint64_t)c->load.mm<<32 | c->life.stream))) h->external = 0;
+  if (home && receipt.action == AC_OFF) __atomic_store_n(&h->mark,0,__ATOMIC_RELEASE);
+  if (home && (receipt.action == AC_OFF || __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) != c->load.epoch)) h->external = 0;
   /* A queued newer choice supersedes the lost source it replaces. */
   if (receipt.action == AC_PICK && receipt.outcome != AC_OK && !h->action && !h->ack) ub_ah_drop(a,0);
   if (receipt.action == AC_RESTORE) { if (!h->action && !h->kept) h->reason = UB_AI_LOST; h->kept = 0; }
@@ -615,10 +641,8 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  }
  if (c->silent && h->rerun_x && c->view.x-h->rerun_x >= 180000 && !h->mute && !h->ack && !h->action && !c->a.id)
   ub_ac_failure(c,c->load.epoch,c->silent,AC_STALL);   /* engage has not taken the restart up within 2 s of film: the disc */
- /* A departure: the confirmed external revision gave way to a disc track by stock's own change.
-  * Only the viewer's AUDIO press marks it (the hook); a disc program's own change does not. */
  if (h->mute) {   /* 15 s of normal play before the new binding serves: STALLED first, then disc */
-  if (h->mute_at && v.play && !a->stock->off_speed() && !v.seek && c->life.binding == h->mute) h->mute_us += at-h->mute_at;
+  if (h->mute_at && v.play && !trick && !v.seek && c->life.binding == h->mute && !h->search && !h->choosing) h->mute_us += at-h->mute_at;
   h->mute_at = at;
   if (h->mute_us >= 15000000) {
    h->reason = UB_AI_STALLED; h->action = 0;
@@ -630,7 +654,7 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
   }
  }
  unsigned r = c->life.stream-c->load.discs-1u;
- if (!scan && c->life.binding && !h->mute && r < 2 && c->view.clock_valid) {   /* ours after a long jump: silent until its index is there */
+ if (!scan && !h->action && c->a.action != AC_PICK && !h->ack && c->life.binding && !h->mute && r < 2 && c->view.clock_valid) {   /* ours after a long jump: silent until its index is there */
   pthread_mutex_lock(&a->mtx);
   if (a->bind[r].plan) scan = a->bind[r].plan->res.waits;
   pthread_mutex_unlock(&a->mtx);
@@ -639,24 +663,16 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  struct ub_ai_status s = ub_ah_status(h);
  /* Nothing is left to read or prepare, but no select goes out in a pause, nor off normal speed from ours (authorized), and
   * a new binding is not read then. Without a title clock (a resume in a pause) only the film can make the place known. */
- int ready = !(h->action && c->life.stream) && (c->a.stage != AC_POSITION || !c->view.clock_valid);   /* not a change still to be taken up */
- if (!ready && h->candidate) {
-  pthread_mutex_lock(&a->mtx);
-  ready = ub_aud_position(h->candidate,&c->view) > 0;
-  pthread_mutex_unlock(&a->mtx);
- }
- h->film = !s.pending || h->ack || h->ticket || !ready ? 0 : pce == 7 ? 1 : c->life.binding && a->stock->off_speed() ? 2 : 0;
+ pthread_mutex_lock(&a->mtx);
+ int ready = (!(h->action && c->life.stream) && (c->a.stage != AC_POSITION || !h->film_known)) ||   /* not a change still to be taken up */
+             (h->candidate && ub_aud_position(h->candidate,h) > 0);
+ pthread_mutex_unlock(&a->mtx);
+ h->film = !s.pending || h->ack || h->ticket || !ready ? 0 : pce == 7 ? 1 : c->life.binding && trick ? 2 : 0;
+ /* A departure: the confirmed external revision gave way to a disc track by stock's own change.
+  * Only the viewer's AUDIO press marks it (the hook); a disc program's own change does not. */
  if (s.actual == UB_AI_EXTERNAL) h->external = s.active;
  else if (s.actual == UB_AI_DISC && h->external && s.pending != UB_AI_OFF) {
-  if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) == ((uint64_t)c->load.mm<<32 | c->life.stream)) {
-   h->reason = UB_AI_DEPARTED;
-   if (s.pending || h->ack) {   /* the viewer's AUDIO also leaves the change in progress, its file still being read included */
-    h->action = 0;
-    if (h->ack > h->last_rev) h->last_rev = h->ack;
-    h->ack = 0;
-    if (!c->a.claim) ub_ac_finish(c,AC_SUPERSEDED);
-   }
-  }
+  if (__atomic_exchange_n(&h->mark,0,__ATOMIC_ACQ_REL) == c->load.epoch) departed(h);
   h->external = h->mute = 0;
  }
 }

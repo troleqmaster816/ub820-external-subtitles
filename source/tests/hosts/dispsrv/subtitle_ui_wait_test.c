@@ -21,6 +21,9 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#define UB_CASE_TEST "subtitle_ui_wait_test"
+#include "tests/ub_test_case.h"
+#include "tests/item_rows_fake.h"
 static uint32_t seconds=100;
 static int failed_clock;
 static int test_clock(clockid_t id,struct timespec *out){assert(id==CLOCK_MONOTONIC);if(failed_clock)return -1;out->tv_sec=seconds;out->tv_nsec=0;return 0;}
@@ -53,7 +56,8 @@ VOID(gtk_widget_show,(Widget w)) VOID(gtk_widget_hide,(Widget w))
 VOID(gtk_widget_set_usize,(Widget w,int width,int height)) VOID(gtk_widget_set_uposition,(Widget w,int x,int y))
 VOID(gtk_widget_set_state,(Widget w,int state)) VOID(gtk_widget_set_sensitive,(Widget w,int enabled)) VOID(gtk_widget_destroy,(Widget w))
 VOID(gtk_container_add,(Widget w,Widget child)) VOID(gtk_fixed_put,(Widget w,Widget child,int x,int y))
-VOID(gtk_label_set_text,(Widget w,const char *text)) VOID(gtk_label_set_justify,(Widget w,int alignment))
+static char strip[512];
+void gtk_label_set_text(Widget w,const char *text){if(w&&w==m.info)ui_copy(strip,text,sizeof strip);} VOID(gtk_label_set_justify,(Widget w,int alignment))
 VOID(CTK_window_set_layer,(Widget w,int layer)) VOID(CTK_fixed_set_shape,(Widget w,int shape)) VOID(CTK_fixed_set_alpha,(Widget w,int alpha))
 VOID(CTK_button_set_text,(Widget w,const char *text)) VOID(CTK_button_set_shape,(Widget w,int shape))
 VOID(CTK_imagebutton_set_bgpixmap,(Widget w,int state,const char *path))
@@ -75,7 +79,7 @@ unsigned int gtk_signal_connect(Widget w,const char *name,void (*fn)(Widget,void
 static void up(void){
  memset(&m,0,sizeof m);fl_reset();fl_up(1);
  fl_status()->flags=UB_SUB_F_ACTIVE|UB_SUB_F_ENABLED;fl_status()->display_intent=1;
- snprintf(fl_status()->current,sizeof fl_status()->current,"/mnt/usb/sub/a.srt");strcpy(sl.dir,"/mnt/usb/sub");
+ snprintf(fl_status()->current,sizeof fl_status()->current,"/mnt/usb/sub/a.srt");strcpy(sl.done.dir,"/mnt/usb/sub");
  m.kind=PAGE_SUBS;read_status();m.needs_list=0;
  assert(m.epoch==1&&m.server&&!m.pending);
 }
@@ -134,6 +138,10 @@ static void w2_select(void){
  printf("  W2 passed\n");
 }
 static void w3_gone(void){
+ memset(&m,0,sizeof m);memset(&subs_view,0,sizeof subs_view);fl_reset();
+ m.kind=PAGE_SUBS;m.active=1;m.info=(Widget)&m;
+ assert(send_request(UB_SUB_Q_LIST_FLAT,"/mnt/usb")<0);render_subs();
+ assert(!strcmp(strip,"Subtitle helper is not ready: start playback of a disc."));
  up();m.active=1;m.overlay=1;m.ov_gen=0;
  fl_down();read_status();assert(!m.server&&m.needs_list&&strstr(m.notice,"has ended"));
  assert(!subs_engine_live()&&subs_engine_gone());
@@ -251,13 +259,30 @@ static void w7_flat_words(void){
  fl_catalogue_kind(UB_LIST_FALLBACK,UB_OK,2,dirs,"/mnt/usb","More than 64 subtitle files: showing folders");read_status();
  assert(m.view==VIEW_FOLDERS&&!strcmp(m.notice,"More than 64 subtitle files: showing folders"));
  /* 65 files at the stick's root: the fallback is the root's own listing, no folder row in it, and
-  * partial; the view is still Folders, with bdplay's reason (the kind is bdplay's word, never the rows') */
- {static struct ub_item root[UB_MAX_ITEMS];
-  for(unsigned i=0;i<UB_MAX_ITEMS;i++){root[i].kind=UB_KIND_FILE;snprintf(root[i].name,sizeof root[i].name,"r%03u.srt",i);snprintf(root[i].path,sizeof root[i].path,"/mnt/usb/r%03u.srt",i);}
+  * complete; the view is still Folders, with bdplay's reason (the kind is bdplay's word, never the rows') */
+ {static struct ub_item root[65u];
+  for(unsigned i=0;i<65u;i++){root[i].kind=UB_KIND_FILE;snprintf(root[i].name,sizeof root[i].name,"r%03u.srt",i);snprintf(root[i].path,sizeof root[i].path,"/mnt/usb/r%03u.srt",i);}
   m.view=VIEW_ALL;m.notice[0]=0;assert(!send_request(UB_SUB_Q_LIST_FLAT,"/mnt/usb"));
-  fl_catalogue_kind(UB_LIST_FALLBACK,UB_LIMIT,UB_MAX_ITEMS,root,"/mnt/usb","More than 64 subtitle files: showing folders; Folder limited to its first 64 entries; use subfolders");read_status();
+  fl_catalogue_kind(UB_LIST_FALLBACK,UB_OK,65u,root,"/mnt/usb","More than 64 subtitle files: showing folders");read_status();
   if(!(m.view==VIEW_FOLDERS&&strstr(m.notice,"More than 64 subtitle files"))){printf("  FAIL W7 root fallback: view %u notice \"%s\"\n",m.view,m.notice);fflush(stdout);assert(0);}}
  m.active=0;
+ up();m.active=1;m.view=VIEW_FOLDERS;m.info=(Widget)&m;
+ struct ub_item *big=calloc(301,sizeof *big);assert(big);
+ for(unsigned i=0;i<300;i++){
+  big[i].kind=UB_KIND_DIR;snprintf(big[i].name,128,"D%03u",i+1);snprintf(big[i].path,256,"/mnt/usb/D%03u",i+1);
+ }
+ big[300]=files[0];
+ fl_catalogue(UB_LIMIT,301,big,"/mnt/usb","Stopped after 8192 entries; use subfolders");read_status();
+ m.needs_list=0;strcpy(m.notice,"Loaded");render_subs();assert(strstr(strip,"Loaded")&&!strstr(strip,"8192"));
+ m.notice[0]=0;render_subs();assert(strstr(strip,"8192"));
+ m.header=1;subs_key(KEY_UP);assert(!m.header&&m.selected==300&&row_item[300]==300);
+ subs_key(KEY_BLUE);assert(m.selected==0&&row_item[0]==300);subs_key(KEY_BLUE);
+ m.selected=299;choose_sub();assert(!strcmp(fl_listing.path,"/mnt/usb/D300"));
+ m.selected=300;choose_sub();assert(!strcmp(fl_select_path(),files[0].path));
+ fl_done(fl_last.ticket);fl_catalogue(UB_OK,0,NULL,"/mnt/usb/D300",NULL);read_status();
+ m.header=1;subs_key(KEY_UP);assert(!m.header&&!m.selected&&sub_rows()==1&&row_type[0]==R_RESCAN);
+ go_up();fl_catalogue(UB_OK,301,big,"/mnt/usb",NULL);read_status();assert(m.selected==299);
+ free(big);m.active=0;
  printf("  W7 passed\n");
 }
 /* W8 the catalogue's page walk across a new engine. The bus client keeps a query request across the incarnation and asks
@@ -292,9 +317,13 @@ static void w8_walk_new_engine(void){
   assert(w8_pages==2);          /* no second walk while the request is out */
   assert(!sub_link_list(0,"/mnt/usb/sub")&&sub_link_listing()&&fl_lists==n);   /* a listing waits for it */
   w8_answer(102,2,0,&z,1);      /* asked again of the new engine: a page from the old walk's cursor */
-  assert(!sl.count&&!sl.have_rev);   /* not this engine's list */
+  assert(!sl.done.count&&!sl.done.rev);   /* not this engine's list */
   assert(fl_lists==n+1u&&w8_pages==3&&!w8_cursor&&w8_rev==2);   /* the listing went; the walk again from the first page */
-  w8_answer(103,2,0,two,2);assert(sl.count==2&&sl.have_rev==2&&!strcmp(sl.dir,"/mnt/usb/sub"));}
+  w8_answer(103,2,0,two,2);assert(sl.done.count==2&&sl.done.rev==2&&!strcmp(sl.done.dir,"/mnt/usb/sub"));}
+ read_status();assert(subs_view.count==2);
+ uint32_t old=sl.done.rev;
+ fl_new_engine(1);sl.cat.rev=old-1;fl_catalogue(UB_OK,1,&z,"/mnt/usb/sub",NULL);read_status();
+ assert(subs_view.count==1&&!strcmp(subs_view.items[0].path,z.path));
  /* the relist after an engine change: no file, and no folder of the new engine yet: it waits; its catalogue read, the
   * relist reads that folder */
  up();m.active=1;sl_test_page=w8_page;w8_pages=0;
@@ -305,6 +334,36 @@ static void w8_walk_new_engine(void){
   auto_list();assert(fl_lists==n&&!m.pending);   /* never the stick's root for want of the folder */
   w8_cat(1);assert(w8_pages==1);w8_answer(101,1,0,two,2);read_status();
   auto_list();assert(fl_lists==n+1u&&m.pending&&!strcmp(fl_listing.path,"/mnt/usb/sub"));}
+ /* A read error is asked again once by the page itself, then only by the viewer. */
+ up();m.active=1;m.needs_list=1;m.view=VIEW_FOLDERS;list_open();fl_catalogue(UB_IO_ERROR,0,NULL,"/mnt/usb/sub","No USB stick");read_status();
+ {unsigned n=fl_lists;assert(!m.pending&&!strcmp(subs_view.message,"No USB stick"));auto_list();assert(m.pending&&fl_lists==n+1u);
+  fl_catalogue(UB_IO_ERROR,0,NULL,"/mnt/usb/sub","No USB stick");read_status();auto_list();assert(!m.pending&&fl_lists==n+1u);}
+ /* The controller keeps its list and answers busy: the page says so beside the rows it has. */
+ fl_catalogue(UB_OK,2,two,"/mnt/usb/sub","");read_status();
+ {struct ub_sub_cat c=sl.done;uint8_t b[UB_SUB_CAT_BYTES];c.result=UB_STALE;snprintf(c.message,sizeof c.message,"USB busy; try again");
+  ub_sub_cat_put(b,&c);on_topic(UB_SUB_T_CATALOGUE,b,sizeof b);read_status();assert(subs_view.count==2&&subs_view.result==UB_STALE&&!strcmp(subs_view.message,c.message));}
+ m.active=0;
+ /* Both staging areas and the private copy can each be first use. */
+ for(unsigned site=0;site<3;site++){
+  up();m.active=1;sl_test_page=w8_page;w8_pages=0;
+  if(site){w8_cat(1);w8_answer(101,1,0,two,2);read_status();}
+  if(site==2)forget_rows(&subs_view.items);else forget_rows(&sl.walk);
+  assert(!send_request(UB_SUB_Q_LIST,"/mnt/usb/sub"));
+  sl.list_id=2;sl.list_server=sl.server;sl.list_state=2;w8_cat(2);
+  if(site!=2)refuse_rows=1;
+  w8_answer(sl.walk_ticket,2,0,two,2);refuse_rows=1;read_status();refuse_rows=0;
+  read_status();auto_list();
+  assert(!m.pending&&!sub_link_listed()&&!sl.walk_ticket&&!subs_view.count&&!subs_view.cat_rev);
+  assert(subs_view.result==UB_IO_ERROR&&!strcmp(subs_view.message,UB_LIST_MEMORY)&&!strcmp(empty_text(),"Press OK to read it again."));
+  assert(sub_rows()==1&&row_type[0]==R_RESCAN);choose_sub();assert(m.pending);
+  sl.list_id=3;sl.list_server=sl.server;sl.list_state=2;w8_cat(3);
+  w8_answer(sl.walk_ticket,3,0,two,2);read_status();assert(!m.pending&&subs_view.count==2&&!subs_view.result);
+ }
+ /* A superseded walk cannot fail the queued listing. */
+ up();sl_test_page=w8_page;w8_pages=0;forget_rows(&sl.walk);w8_cat(1);
+ assert(!send_request(UB_SUB_Q_LIST,"/mnt/usb/sub")&&sl.list_next.want);refuse_rows=1;
+ w8_answer(101,1,0,two,2);refuse_rows=0;assert(sub_link_listing()&&!sub_link_listed());
+ fl_catalogue(UB_OK,2,two,"/mnt/usb/sub",NULL);read_status();assert(!m.pending&&subs_view.count==2);
  m.active=0;
  printf("  W8 passed\n");
 }
@@ -314,21 +373,39 @@ static void w9_empty_fallback(void){
  struct ub_item two[2]={{UB_KIND_FILE,"a.srt","/mnt/usb/sub/a.srt",0},{UB_KIND_FILE,"b.srt","/mnt/usb/sub/b.srt",0}};
  struct ub_sub_cat c;uint8_t b[UB_SUB_CAT_BYTES];static struct sub_view view;struct sub_view *v=&view;
  up();m.active=1;sl_test_page=w8_page;w8_pages=0;
- w8_cat(1);assert(w8_pages==1);w8_answer(101,1,0,two,2);assert(sl.count==2&&sl.kind==UB_LIST_FOLDER);
- memset(&c,0,sizeof c);c.rev=2;c.list_id=2;c.result=UB_OK;c.count=0;c.kind=UB_LIST_FALLBACK;
+ w8_cat(1);assert(w8_pages==1);w8_answer(101,1,0,two,2);assert(sl.done.count==2&&sl.done.kind==UB_LIST_FOLDER);
+ read_status();w8_cat(3);w8_answer(102,3,1,two+1,1);read_status();
+ assert(subs_view.cat_rev==1&&subs_view.count==2&&!strcmp(subs_view.items[0].path,two[0].path));
+ w8_answer(103,3,0,two,1);
+ m.selected=0;choose_sub();assert(!strcmp(fl_select_path(),two[0].path));
+ read_status();assert(subs_view.cat_rev==3&&!strcmp(subs_view.items[0].path,two[1].path));
+ memset(&c,0,sizeof c);c.rev=4;c.list_id=4;c.result=UB_OK;c.count=0;c.kind=UB_LIST_FALLBACK;
  snprintf(c.dir,sizeof c.dir,"/mnt/usb");snprintf(c.message,sizeof c.message,"More than 64 subtitle files: showing folders");
  ub_sub_cat_put(b,&c);on_topic(UB_SUB_T_CATALOGUE,b,sizeof b);
- assert(w8_pages==2&&!w8_cursor&&w8_rev==2);   /* the walk asked; the old list, its kind and folder stay until it completes */
- sub_link_view(v);assert(v->cat_rev==1&&v->count==2&&v->list_kind==UB_LIST_FOLDER&&!strcmp(v->dir,"/mnt/usb/sub"));
- w8_answer(102,2,0,0,0);
+ assert(w8_pages==4&&!w8_cursor&&w8_rev==4);   /* the walk asked; the old list, its kind and folder stay until it completes */
+ sub_link_view(v);assert(v->cat_rev==3&&v->count==2&&!v->message[0]&&v->list_kind==UB_LIST_FOLDER&&!strcmp(v->dir,"/mnt/usb/sub"));
+ w8_answer(104,4,0,0,0);
  sub_link_view(v);
- assert(v->cat_rev==2&&!v->count&&v->list_kind==UB_LIST_FALLBACK&&!strcmp(v->dir,"/mnt/usb")&&
+ assert(v->cat_rev==4&&!v->count&&v->list_kind==UB_LIST_FALLBACK&&!strcmp(v->dir,"/mnt/usb")&&
         !strcmp(v->message,"More than 64 subtitle files: showing folders"));
  m.active=0;
+ fl_catalogue_kind(UB_LIST_AUDIO_FOLDER,UB_OK,0,NULL,"/mnt/usb/music",NULL);read_status();
+ assert(!subs_view.count&&!subs_view.cat_rev&&!strcmp(subs_view.dir,"/mnt/usb"));
+ fl_catalogue(UB_OK,1,two,"/mnt/usb/sub",NULL);read_status();assert(subs_view.count==1&&!strcmp(subs_view.items[0].path,two[0].path));
  printf("  W9 passed\n");
 }
 int main(void){
- w1_red();w2_select();w3_gone();w4_sync();w5_enc();w6_list();w7_flat_words();w8_walk_new_engine();w9_empty_fallback();
+ int failures=0;
+ UB_CASE(0,w1_red);
+ UB_CASE(0,w2_select);
+ UB_CASE(0,w3_gone);
+ UB_CASE(0,w4_sync);
+ UB_CASE(0,w5_enc);
+ UB_CASE(0,w6_list);
+ UB_CASE(0,w7_flat_words);
+ UB_CASE(0,w8_walk_new_engine);
+ UB_CASE(0,w9_empty_fallback);
+ if(ub_case_finish())return 1;
  puts("subtitle_ui_wait_test passed: W1 RED, W2 SELECT and its own Preparing, W3 the engine gone, W4 the Synchronization link, W5 the encoding link, W6 listings, W7 the All view's words, W8 the page walk across a new engine and the relist's folder, W9 an empty folder fallback through the link's own walk");
  return 0;
 }

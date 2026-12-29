@@ -167,16 +167,20 @@ channel layout.
 
 | Sound or file type | Extensions |
 | --- | --- |
-| Dolby Digital, Dolby Digital Plus, Dolby TrueHD | `.ac3`, `.eac3`, `.ec3`, `.thd` |
-| DTS and DTS-HD | `.dts` |
-| PCM and FLAC | `.wav`, `.w64`, `.flac` |
-| MP3, MP2 and AAC | `.mp3`, `.mp2`, `.aac` (ADTS), `.loas`, `.latm` (LOAS) |
+| Dolby Digital, Dolby Digital Plus, Dolby TrueHD | `.ac3`, `.eac3`, `.ec3`, `.thd`, `.truehd` |
+| DTS and DTS-HD | `.dts`, `.dtshd`, `.dtsma`, `.dtshr` |
+| PCM and FLAC | `.wav`, `.w64`, `.aif`, `.aiff`, `.flac` |
+| MP3, MP2 and AAC | `.mp3`, `.mp2`, `.mpa`, `.aac` (ADTS), `.loas`, `.latm` (LOAS) |
 | Ogg Vorbis and Opus | `.ogg`, `.oga`, `.opus` |
-| Matroska, WebM and MP4, including files with video | `.mka`, `.mkv`, `.webm`, `.m4a`, `.mp4` |
+| Matroska, WebM and MP4, including files with video | `.mka`, `.mkv`, `.webm`, `.m4a`, `.m4b`, `.mp4`, `.mov` |
 
 A container such as `.mka` can hold several of these tracks. Helper also plays Apple Lossless (ALAC),
 for example in an `.m4a`. Use unencrypted files with **up to 16 audio tracks**. For raw TrueHD, use a
-`.thd` file without an interleaved AC-3 track.
+`.thd` or `.truehd` file without an interleaved AC-3 track.
+
+Files with other endings don’t appear in the list. Put the soundtrack from an `.m2ts` or `.ts` file into an
+`.mka`. Convert `.wv`, `.ape`, `.wma` or `.mlp` to FLAC. Renaming a file won’t convert it.
+A `.dtshd` file from DTS’s own encoder can play about 20 ms late. If you notice it, move [Sync](#sync) 20 ms earlier.
 
 Use one Helper stick, formatted as FAT32 or exFAT. Choose exFAT for files of 4 GiB or more.
 
@@ -193,7 +197,8 @@ the file to find the one-hour mark. The further into the film you are, the longe
 The same goes for raw Dolby Digital (`.ac3`), Dolby Digital Plus (`.eac3`, `.ec3`), DTS or DTS-HD (`.dts`),
 MP3, MP2 and AAC (`.aac`).
 
-The sound you were hearing goes on until the new track is ready: the disc or your previous track. While
+The sound you were hearing goes on until the new track is ready: the disc or your previous track.
+If your previous track is silent after a skip, you hear nothing until the new one starts. While
 Helper finds your place, **External Audio** shows a percentage. The new track then starts by itself.
 If your previous track is playing and you’d rather stay with it, press **YELLOW** for **Keep previous track**
 while the percentage shows.
@@ -234,7 +239,7 @@ files, Helper switches to folders. Try a short filename in a folder near the top
 fast-forwarding too. If **Choose a track** is open, make a choice or press **RETURN**.
 
 **The sound went quiet.** A short silence at the change itself is normal. While **Preparing...** or
-**Applying...** is on screen, you still hear the disc or your previous track. If a track stops by itself,
+**Applying...** is on screen, you usually still hear the disc or your previous track. If a track stops by itself,
 Helper starts it once more and shows **Restarting external audio...**. If that doesn’t help, the disc sound
 comes back. If you never hear the new track at all, see
 [When your TV or receiver can’t play a track](#when-your-tv-or-receiver-cant-play-a-track).
@@ -251,9 +256,9 @@ If your previous track can go on, it does.
 | **The player can’t keep up with this file.** | Try a faster stick or a lighter track, such as Dolby Digital instead of TrueHD. If the file contains video, copy just the audio tracks into an `.mka`. |
 | **Audio is stuck. Skipping a chapter may free it.** | Skip to the next chapter. |
 | **Cannot read the file.** | If you replaced the audio file or edited its `.sync` file, select the audio file again and check your settings. Otherwise, check the file on your computer and copy it to the stick again. |
+| **USB connection lost. Pick the file again.** | Pick the file again. If it keeps happening, try another stick. |
 | **This format is not supported.** | Try another track or convert the audio to a common format such as 48 kHz stereo FLAC. |
 | **External audio ended** | The film may already be past the end of the track. Check its length and try an earlier chapter. A cut-off file can end early too. |
-| **The remembered audio is not available.** | Choose the soundtrack again from the file list. |
 | **Sync file: line … is wrong** | Correct the indicated line, or choose **Sync file > Ignore** to play without it. Helper remembers that choice for the unchanged file and sync file. |
 
 ## Audio specifications
@@ -263,19 +268,33 @@ If your previous track can go on, it does.
 These are the main combinations to look for when choosing a Dolby or DTS track. They apply to the track
 inside a container as well as to a separate audio file. The channel count describes the mix. What
 reaches your speakers also depends on the player’s digital audio settings and your receiver.
+Some programs write three front channels and one surround as 3/1, and two of each as 2/2.
 
 | Format | Sample rate | Channel layouts and variants |
 | --- | --- | --- |
-| Dolby Digital (AC-3) | 48 kHz | Mono, stereo, 2.1, 3.1, 4.0 (three front, one surround), 5.0 and 5.1. Up to 640 kb/s. |
-| Dolby Digital Plus (E-AC-3) | 48 kHz | Mono, stereo and 5.1. Also 7.1 with a 5.1 base and a dependent stream, and Dolby Atmos in DD+ (JOC). |
-| Dolby TrueHD | 48 or 96 kHz | Mono, stereo, 5.1 and 7.1, including compatible Atmos tracks. A separate `.thd` must contain TrueHD alone. |
-| DTS | 48 kHz, or 96 kHz for DTS 96/24 | Mono, stereo, 4.0, 5.0 and 5.1. Also DTS-ES with an extra rear centre channel. |
-| DTS-HD High Resolution Audio | 48 kHz | 5.1, 6.1 and 7.1 with a DTS core. |
-| DTS-HD Master Audio | 48 or 96 kHz | 16-bit or 24-bit. Mono, stereo, 5.0, 5.1, 6.1 and 7.1 with a DTS core, including compatible DTS:X tracks. |
+| Dolby Digital (AC-3) | 48 kHz | Mono, 1.1, stereo, 2.1, 3.0 and 3.1 (three front, or two front and one surround), 4.0 and 4.1 (three front and one surround, or two front and two surround), 5.0 and 5.1. Up to 640 kb/s. |
+| Dolby Digital Plus (E-AC-3) | 48 kHz | Mono, stereo, 5.0 and 5.1. Also 7.1 with a 5.1 base and a dependent stream, and Dolby Atmos in DD+ (JOC). |
+| Dolby TrueHD | 48 or 96 kHz | Mono, stereo, 5.1 and 7.1, including compatible Atmos tracks. A separate `.thd` or `.truehd` must contain TrueHD alone. |
+| DTS | 48 kHz, or 96 kHz for DTS 96/24 | Mono, stereo, 2.1, 3.0 and 3.1 (three front), 4.0 (three front and one surround, or two front and two surround), 4.1 (three front, one surround), 5.0 and 5.1. Also DTS-ES with an extra rear centre channel. |
+| DTS-HD High Resolution Audio | 48 kHz | 5.1, 6.1 and 7.1 with a DTS core, including 7.1 stored as XXCH alone. |
+| DTS-HD Master Audio | 48 or 96 kHz | 16-bit or 24-bit with a DTS core. Mono, stereo (also Lt/Rt), 2.1, 3.0 (three front, or two front and one surround), 3.1 (three front), 4.0 and 4.1 (three front and one surround, or two front and two surround), 5.0, 5.1, 6.1 and 7.1, including compatible DTS:X tracks. 5.1 at 96 kHz can have a DTS 96/24 core. 6.1 can have a DTS-ES or an ordinary 5.1 core. |
 
-A track can match the rate and channel count and still use an unsupported layout. Inside a container
-such as `.mka`, Helper then plays it as **PCM** by itself. If a separate file won’t start in **Original**,
-you can’t switch it to **PCM** from the menu. Try another track or convert it first.
+If a Dolby or DTS track uses another layout or sample rate, such as 44.1 kHz, Helper plays it as **PCM** by
+itself, from a container such as `.mka` or from a separate file. **Output** then shows **PCM (auto)**.
+Two kinds of DTS-HD Master Audio play this way too: 6.1 without the data for mixing the rear centre into 5.1,
+and tracks whose DTS core has an unusual frame length.
+
+Dolby Digital, Dolby Digital Plus and DTS files joined from several parts can go from stereo to 5.1, for example,
+and stay in **Original**. If the sample rate changes, or DTS changes to DTS-HD, **Original** stops at the join.
+Start the track before that point and choose **Output > PCM**.
+
+A recording can have a gap where the signal dropped out. In an `.mka` or `.mkv`, Dolby Digital, Dolby Digital
+Plus and DTS fall silent there and carry on in time with the film. A file made with FFmpeg can still stop at
+the gap. Make it again from the original recording with MKVToolNix, or choose **PCM** before the gap.
+TrueHD with a gap needs **PCM**.
+
+Don’t stretch a track in MKVToolNix to match the film. In **Original** it can play with many small gaps.
+Leave the track as it was and set [Film speed](#film-speed) instead.
 
 If a TrueHD track stops at the same scene change every time, go back to a point **before the scene**.
 Start the track there, then choose **Output > PCM** while it’s playing. Tracks assembled from
@@ -288,14 +307,21 @@ as **PCM** by itself. To get **Original** back, go to a point before the scene a
 
 | Source | What Helper can use |
 | --- | --- |
-| WAV and Sony Wave64 | Little-endian PCM. For playback at the original rate and depth, use 16-bit or 24-bit PCM at 48 or 96 kHz (mono, stereo, 5.1 or 7.1) or 192 kHz (stereo). Other supported inputs include 44.1 kHz, 32-bit integer and 32-bit float. |
+| WAV and Sony Wave64 | Little-endian PCM, including WAV files over 4 GB (RF64). For playback at the original rate and depth, use 16-bit or 24-bit PCM at 48 or 96 kHz (mono, stereo, 5.1 or 7.1) or 192 kHz (stereo). Other supported inputs include 44.1 kHz, 8-bit, 32-bit integer, and 32-bit or 64-bit float. |
+| AIFF | 16-bit, 24-bit or 32-bit integer PCM. |
 | Lossless compression | FLAC and Apple Lossless (ALAC). |
 | Lossy compression | MP3, MP2, AAC (including ADTS and LOAS/LATM), Vorbis and Opus. |
-| Dolby and DTS decoded to PCM | Use this for **Level**, **Film speed** or a change of offset partway through the film. Atmos and DTS:X object information is lost. |
+| Dolby and DTS decoded to PCM | Use this for **Level**, **Film speed** or a change of offset partway through the film. Helper also uses it for tracks that can’t play in **Original**. Atmos and DTS:X object information is lost. |
 
 For tracks Helper decodes to PCM, the input range is **8–192 kHz** and **1–8 channels**, depending on
 the codec. Multichannel files need a recognised speaker layout. Helper uses 24-bit PCM and places
-the sound in mono, stereo, 5.1 or 7.1. Unused channels stay silent.
+the sound in mono, stereo, 5.1 or 7.1. Unused channels stay silent. A single surround channel plays from both
+surround speakers. A joined file keeps the channel count of its first part, so one that starts in stereo stays stereo.
+
+Some 5.1 and 7.1 PCM tracks in WAV, Wave64 or Matroska files don’t name their speakers. Helper then uses the usual
+order: front left, front right, centre, LFE and the surrounds, with the back pair before the side pair in 7.1.
+PCM with 3, 4, 5 or 7 channels has to name them. If it doesn’t, save it again as WAV or FLAC with the
+speakers assigned.
 
 | Input sample rate | PCM sample rate after decoding |
 | --- | --- |

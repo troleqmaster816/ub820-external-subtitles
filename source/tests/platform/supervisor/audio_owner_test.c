@@ -163,11 +163,11 @@ static void head_completion(void) {
  bus_event(&link);
  CHECK(!a->topic.h.load && !a->topic.action && a->topic.h.boot==1);
 }
-/* A WAV head as an encoder writes it: RIFF/WAVE, fmt (PCM 1 or float 3), data of 4 bytes; 48 bytes in all. */
+/* A WAV head as an encoder writes it: RIFF/WAVE, fmt (PCM 1 or float 3), 24 bytes of whole stereo frames. */
 static void wav_head(uint8_t *b, unsigned tag, unsigned rate, unsigned bits) {
- static const uint8_t h[48]={'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,0,0,2,0,
-                             0,0,0,0,0,0,0,0,0,0,0,0,'d','a','t','a',4,0,0,0,0,0,0,0};
- memcpy(b,h,48);
+ static const uint8_t h[68]={'R','I','F','F',60,0,0,0,'W','A','V','E','f','m','t',' ',16,0,0,0,0,0,2,0,
+                             0,0,0,0,0,0,0,0,0,0,0,0,'d','a','t','a',24,0,0,0};
+ memcpy(b,h,sizeof h);
  b[20]=(uint8_t)tag; ub_bus_put32(b+24,0); b[24]=rate&255; b[25]=(rate>>8)&255; b[26]=(rate>>16)&255;
  b[32]=(uint8_t)(2*bits/8); b[34]=(uint8_t)bits;
  unsigned byte_rate=rate*2*bits/8; b[28]=byte_rate&255; b[29]=(byte_rate>>8)&255; b[30]=(byte_rate>>16)&255; b[31]=byte_rate>>24;
@@ -184,13 +184,13 @@ static void wav_decoded_route(void) {
   store_state=serving=1;
   a->topic.h=(struct ub_ai_scope){.boot=1,.media=2,.pid=3,.birth=4,.load=5};
   peer=(struct ub_bus_peer){UB_BUS_ROLE_CTL,3,4};
-  uint8_t head[48];
+  uint8_t head[68];
   wav_head(head,v[i].tag,v[i].rate,v[i].bits);
-  head_size=48; head_path=v[i].path;
-  struct ub_ai_topic pick={.h=a->topic.h,.action=UB_AI_PICK,.size=48,.path=(const uint8_t *)v[i].path,.length=7};
+  head_size=sizeof head; head_path=v[i].path;
+  struct ub_ai_topic pick={.h=a->topic.h,.action=UB_AI_PICK,.size=sizeof head,.path=(const uint8_t *)v[i].path,.length=7};
   CHECK(request(UB_AUD_SET,&pick) && audio_pass(a) && a->ticket==9);
   struct ub_store_event ev={.verified=1,.kind=UB_STORE_EV_JOB_DONE};
-  ev.u.job.res.media_gen=2; ev.u.job.job_id=9; ev.u.job.bytes=head; ev.u.job.n=48;
+  ev.u.job.res.media_gen=2; ev.u.job.job_id=9; ev.u.job.bytes=head; ev.u.job.n=sizeof head;
   audio_head(&a->head,&ev); companion(NULL);
   CHECK(a->topic.action==UB_AI_PICK && a->wav_decoded==v[i].decoded && a->topic.pcm==v[i].decoded &&
         a->granted==1);   /* a native pick too: its outputs may need PCM */
@@ -297,6 +297,11 @@ static void ec3_receipts(void) {
 /* An MKA pick without PCM may pass its cinema track through, so it needs
  * the libavd pair like a coded suffix. With PCM, or as FLAC, it does not. */
 static void mka_receipts(void) {
+ const char *alias[]={"a.TrueHD","a.dtshd","a.DTSMA","a.dtshr","a.MPA","a.MOV","a.M4B","a.aif","a.AIFF"};
+ for (unsigned i=0;i<sizeof alias/sizeof *alias;i++) {
+  const struct ub_ai_kind *k=ub_ai_kind(alias[i],strlen(alias[i]));
+  CHECK(k && k->coding==(i==0 ? 0x83 : i<4 ? 0x82 : 0) && k->decode==(i>=4) && k->cinema==(i==5 || i==6));
+ }
  struct audio_owner *a=&endpoint.audio;
  static const char *const path[]={"one.MkA","one.WebM","one.mka","one.flac"};
  static const uint8_t pcm[]={0,0,1,0};

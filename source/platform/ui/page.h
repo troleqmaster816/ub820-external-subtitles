@@ -43,18 +43,20 @@ enum { PK_DONE, PK_CLOSE, PK_EXIT, PK_OTHER, PK_ROOM, PK_SYNC, PK_CODE };   /* R
  * the page's own pick and SET, its view, dialog and the bar's draft. */
 struct ui_audio {
  struct ub_ai_topic state;
- char path[UB_AI_PATH_MAX+1],memory[UB_AI_PATH_MAX+1],failed[UB_AI_PATH_MAX+1],picked[UB_AI_PATH_MAX+1];
+ char path[UB_AI_PATH_MAX+1],memory[UB_AI_PATH_MAX+1],failed[UB_AI_PATH_MAX+1];
  struct ub_ai_scope sent,own,listing;
  uint32_t ticket,server,epoch,revision;
  unsigned action,known,dirty,flat,listed,leave,dialog,choice,top,shown,view,row,bar,items,list_row,press_key,go_now;
  uint32_t cancelled;   /* the own pick's revision whose CANCEL went (once) */
  struct ub_ai_scope fixed;    /* the revision an edit from this page made PCM the choice in, for its status line */
  struct ub_ai_scope played;   /* the revision last seen playing ours, or whose wait was told (rev 0: none), for the notice */
- uint64_t picked_size,press_ms,wait_ms;   /* wait_ms: when the shown wait for a file's index began, 0: none */
+ unsigned obsolete;
+ uint64_t press_ms,wait_ms;   /* wait_ms: when the shown wait for a file's index began, 0: none */
  int32_t draft;
  uint8_t pending[12],rate[4],fixing;
  uint32_t told;             /* the revision whose wait had its notice */
  char item[4][64];
+ char list_error[128];
  const char *error,*what,*note;   /* note: an unexpected stop's line, until the tick offers it */
  Widget question,button[6],say,barw,bar_value,bar_fill,bar_text,bar_apply,notice;
 };
@@ -107,6 +109,7 @@ struct menu_state {
  uint16_t picker_said;      /* the picker option changed last on the page (its row says how it went) */
  unsigned int close_seq;    /* overlay: close when this ticket succeeds */
  unsigned int auto_epoch;   /* engine generation listed automatically */
+ uint32_t failed_rev;       /* listing the picker could not copy on this server */
  uint32_t auto_server;      /* and the engine incarnation (a replacement may reuse the generation) */
  char came_from[256];            /* folder left with Left: focused in its parent (a USB path with its NUL) */
 };

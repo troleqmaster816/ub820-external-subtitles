@@ -77,7 +77,7 @@ TESTS = {
                          'platform/bus/json.c', 'platform/bus/sys.c', 'platform/store/volume.c'], ''),
     # engage's loop with the real store, bus, SYSTEM and CONFIG owners
     'engage_loop_test': (['tests/platform/supervisor/engage_loop_test.c', 'platform/supervisor/engage_bus.c',
-                          'platform/supervisor/audmem.c', 'features/audio/format/lpcm.c', 'features/audio/format/qual.c',
+                          'platform/supervisor/audmem.c', 'features/audio/clip/geometry.c', 'features/audio/format/lpcm.c', 'features/audio/format/qual.c',
                           'tests/platform/supervisor/engage_audio_stubs.c',
                           'platform/supervisor/system.c', 'platform/supervisor/config.c', 'platform/store/storage_set.c', 'platform/store/engage_cfg.c', 'platform/store/store.c',
                           'platform/store/ident.c', 'platform/bus/server.c', 'platform/bus/client.c', 'platform/bus/link.c',
@@ -88,7 +88,7 @@ TESTS = {
     'audmem_test': (['tests/platform/supervisor/audmem_test.c', 'platform/supervisor/audmem.c'], ''),
     # engage's audio owner and memory overlay on the real store (its bus boundary stubbed in the test)
     'audio_memory_test': (['tests/platform/supervisor/audio_memory_test.c', 'platform/supervisor/audmem.c', 'platform/store/store.c',
-                           'features/audio/format/lpcm.c', 'features/audio/format/qual.c',
+                           'features/audio/clip/geometry.c', 'features/audio/format/lpcm.c', 'features/audio/format/qual.c',
                            'platform/store/ident.c', 'platform/store/volume.c', 'platform/bus/json.c', 'platform/bus/sys.c',
                            'platform/os/sys.c', 'platform/os/fs.c', 'platform/log/log.c', 'platform/log/line.c'],
                           '-ffunction-sections -fdata-sections -Wl,--gc-sections'),
