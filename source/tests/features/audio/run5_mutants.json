@@ -159,12 +159,12 @@
    "what": "Take any disc START for the viewer's departure (no mark): the disc program's change ends the load's external audio",
    "job": "flac_test",
    "cases": [
-    "resume_bdj_program_held_after_a"
+    "disc_before_claim"
    ],
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": "  if (!h->external && v->last <= c->load.discs &&\n      __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) == ((uint64_t)c->load.mm<<32 | v->last)) {",
+     "old": "  if (!h->external && v->last <= c->load.discs &&\n      __atomic_load_n(&h->mark,__ATOMIC_ACQUIRE) == c->load.epoch) {",
      "new": "  if (v->last <= c->load.discs) {"
     }
    ]
@@ -209,7 +209,7 @@
    "what": "The select line names the destination as the origin",
    "job": "flac_test",
    "cases": [
-    "resume_bdj_program_held_in_pause"
+    "resume_bdj_viewer_audio_preparing"
    ],
    "edits": [
     {

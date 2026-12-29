@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#define UB_CASE_TEST "subtitle_flat_catalogue_test"
+#include "tests/ub_test_case.h"
 
 /* The tree: "path/" is a folder, anything else a file. */
 #define TREE_MAX 4200
@@ -124,6 +126,16 @@ int main(void){
  uint32_t clock_value=1;unsigned char loaded=1;
  bindings.clock=&clock_value;bindings.loaded=&loaded;
  ub_test_bind(&bindings);ub_test_reset();
+ if(ub_case_begin("flat_files",NULL)){
+  /* Exactly 64 files: one list. 65: FLAT_TOO_MANY, and nothing stays open. */
+  clear();for(int i=0;i<64;i++){snprintf(name,sizeof name,"/mnt/usb/S/e%03d.srt",i);add(name);}add("/mnt/usb/S/");
+  assert(scan_flat(&list,0)==UB_OK&&list.count==UB_FLAT_ITEMS&&!strcmp(list.items[0].name,"e000.srt")&&!strcmp(list.items[63].name,"e063.srt"));
+  add_text("/mnt/usb/S/last.txt","0:00:01:Hello\n");
+  assert(scan_flat(&list,0)==FLAT_TOO_MANY&&io.too_many==TOO_MANY_FILES&&file_opens==1&&!files_open&&!open_dirs);
+  add("/mnt/usb/e999.srt");assert(scan_flat(&list,0)==FLAT_TOO_MANY&&open_dirs==0&&file_opens==1);cases++;
+  ub_case_end(0,0);
+ }
+ if(!ub_case_begin("flat_catalogue",NULL))return ub_case_finish();
  /* Storage alignment of the static walk state. */
  assert(((uintptr_t)io.flat_dirs&(_Alignof(char)-1))==0&&sizeof io.flat_dirs[0]==UB_PATH_BYTES&&sizeof io.flat_dirs/sizeof io.flat_dirs[0]==UB_FLAT_DIRS);
  assert(((uintptr_t)&list.items[1]&(_Alignof(struct ub_item)-1))==0&&offsetof(struct ub_item,path)==sizeof(uint32_t)+UB_NAME_BYTES);cases++;
@@ -154,10 +166,6 @@ int main(void){
  assert(scan_flat(&list,0)==UB_LIMIT&&list.count==1&&!strcmp(list.message,"Some folders not searched"));
  clear();fail_root=1;add("/mnt/usb/x.srt");assert(scan_flat(&list,0)==UB_IO_ERROR&&open_dirs==0);
  cases++;
- /* Exactly 64 files: one list. 65: FLAT_TOO_MANY, and nothing stays open. */
- clear();for(int i=0;i<64;i++){snprintf(name,sizeof name,"/mnt/usb/S/e%03d.srt",i);add(name);}add("/mnt/usb/S/");
- assert(scan_flat(&list,0)==UB_OK&&list.count==UB_MAX_ITEMS&&!strcmp(list.items[0].name,"e000.srt")&&!strcmp(list.items[63].name,"e063.srt"));
- add("/mnt/usb/e999.srt");assert(scan_flat(&list,0)==FLAT_TOO_MANY&&open_dirs==0);cases++;
  /* More than UB_FLAT_DIRS folders, or UB_FLAT_ENTRIES entries in all: too large to walk. */
  clear();for(unsigned i=0;i<UB_FLAT_DIRS;i++){snprintf(name,sizeof name,"/mnt/usb/d%03u/",i);add(name);}
  assert(scan_flat(&list,0)==FLAT_TOO_MANY&&open_dirs==0);
@@ -171,7 +179,7 @@ int main(void){
  TRY(rendered_kind()==UB_LIST_FLAT);   /* The flat list says so */
  assert(!strcmp(bd.state.items[0].name,"ep01.srt")&&listed_file("/mnt/usb/Season 1/ep01.srt"));cases++;
  for(int i=0;i<70;i++){snprintf(name,sizeof name,"/mnt/usb/Season 1/x%03d.srt",i);add(name);}
- assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Season 1",2)==UB_LIMIT&&!strcmp(bd.state.dir,"/mnt/usb/Season 1")&&bd.state.count==UB_MAX_ITEMS&&!strcmp(bd.state.items[0].name,".."));
+ assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Season 1",2)==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb/Season 1")&&bd.state.count==72&&!strcmp(bd.state.items[0].name,".."));
  assert(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb/Missing",3)==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb")&&!strcmp(bd.state.message,"More than 64 subtitle files: showing folders"));cases++;
  /* .txt: listed only when ub_st_sniff recognises SRT or TMPlayer content; read after
   * the folder is closed, never with a folder open; in the flat view and a folder's listing alike */
@@ -233,10 +241,10 @@ int main(void){
  clear();for(unsigned i=0;i<UB_FLAT_ENTRIES+1u;i++){snprintf(name,sizeof name,"/mnt/usb/p%04u.jpg",i);add(name);}
  TRY(scan_flat(&list,0)==FLAT_TOO_MANY&&open_dirs==0);
  TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",22)==UB_OK&&!strcmp(bd.state.dir,"/mnt/usb")&&!strstr(bd.state.message,"folders to search")&&strstr(bd.state.message,"Too many files"));
- clear();for(unsigned i=0;i<UB_MAX_ITEMS+1u;i++){snprintf(name,sizeof name,"/mnt/usb/r%03u.srt",i);add(name);}
- TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",23)==UB_LIMIT&&bd.state.count==UB_MAX_ITEMS);
+ clear();for(unsigned i=0;i<UB_FLAT_ITEMS+1u;i++){snprintf(name,sizeof name,"/mnt/usb/r%03u.srt",i);add(name);}
+ TRY(request(UB_SUB_Q_LIST_FLAT,"/mnt/usb",23)==UB_OK&&bd.state.count==UB_FLAT_ITEMS+1u);
  TRY(rendered_kind()==UB_LIST_FALLBACK);   /* The root's own listing, no folder row in it, is still the fallback */
- TRY(strstr(bd.state.message,"More than 64 subtitle files")&&strstr(bd.state.message,"first 64 entries"));
+ TRY(!strcmp(bd.state.message,"More than 64 subtitle files: showing folders")&&listed_file("/mnt/usb/r064.srt"));
  cases++;
  /* a listed .txt is the TEXT engine's and passes SELECT's path and listing checks (here no playback
   * runs: NO_ENGINE); one the listing left out is refused as not listed */
@@ -268,6 +276,7 @@ int main(void){
  /* An op the controller does not know is refused (a path's grammar is the wire codec's, subtitle_wire_check). */
  {struct ub_sub_req r;memset(&r,0,sizeof r);r.seq=5;r.op=UB_SUB_SET_ENCODING+1;r.epoch=bd.state.epoch;
   ub_test_ctl_lock();assert(process(&r,0)==UB_BAD_PATH);ub_test_ctl_unlock();}cases++;
+ ub_case_end(0,(int)tries_failed);
  assert(!tries_failed);
  printf("subtitle_flat_catalogue_test passed: %u cases; depth %u, hidden names, sort, 64-file and walk limits, folder fallback\n",cases,UB_FLAT_DEPTH);
  return 0;

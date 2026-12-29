@@ -1,6 +1,11 @@
 {
  "title": "the page's questions end with what they are about",
  "mutants": [
+  {"name": "obsolete_edit", "what": "A question survives a new pick of the same file", "job": "audio_ui_test", "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " || next.action!=UB_AI_EDIT ||", "new": " ||"}], "cases": ["now_actions"]},
+  {"name": "red_twice", "what": "RED is sent again while Off is on its way", "job": "audio_ui_test", "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "  if(AUD.state.pending!=UB_AI_OFF && (ea_on() || AUD.remembered))\n", "new": "  if(ea_on() || AUD.remembered)\n"}], "cases": ["now_actions"]},
+  {"name": "applying_any", "what": "The first pick over the disc is called a change", "job": "audio_ui_test", "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "AUD.state.actual!=UB_AI_DISC && AUD.keep;}", "new": "AUD.state.actual!=UB_AI_DISC;}"}], "cases": ["wait_card"]},
+  {"edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(EA.ticket && key!=KEY_BACK)return PK_DONE;", "new": "if(EA.ticket)return PK_DONE;"}], "name": "return_waits_for_answer", "job": "audio_ui_test", "cases": ["return_without_answer"], "what": "RETURN does nothing while an answer is out"},
+  {"edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "  if(EA.ticket && key!=KEY_BACK)return PK_DONE;", "new": "  ;"}], "name": "ok_drops_question", "job": "audio_ui_test", "cases": ["return_without_answer"], "what": "OK closes a question it could not send"},
   {
    "name": "question_outlives_track",
    "what": "the PCM question stays when ours ends, and is drawn without a card",

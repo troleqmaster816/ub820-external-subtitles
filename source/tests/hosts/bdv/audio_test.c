@@ -116,6 +116,12 @@ static ssize_t test_pread64(int fd,void *dst,size_t n,off64_t pos);
 #define pread64 test_pread64
 #include "hosts/bdv/audio_io.c"
 #undef pread64
+static int position_at(const struct ub_aud_plan *p,const struct ub_ac_view *v) {
+ struct ub_aud_host h={.film_known=v->clock_valid,.old_clock=1};
+ h.core.view=*v;
+ h.core.view.clock_seq=2;
+ return ub_aud_position(p,&h);
+}
 #undef ub_aud_silence_shape
 #undef ub_aud_silence_au
 #undef ub_aud_qual_find
@@ -184,8 +190,7 @@ static char start_log[sizeof last_log];
 static unsigned observe_lines, none_lines, start_lines, timing_lines, waited_lines, waited_lost, select_lines;
 static char feed_line[256];     /* the last "audio start binding", "audio gap" or "audio end" line */
 static unsigned feed_lines;
-static char select_log[256], native_log[256], held_log[256];   /* the last "audio select", "audio native", "held" lines */
-static unsigned held_lines;
+static char select_log[256], native_log[256];   /* the last "audio select", "audio native" lines */
 static char log_ring[8][256];   /* the last eight lines, for a failing case to print */
 static unsigned log_at;
 int ub_log_line(const char *channel, const char *fmt, ...) {
@@ -203,7 +208,6 @@ int ub_log_line(const char *channel, const char *fmt, ...) {
  if (!strncmp(last_log,"audio select ",13)) { select_lines++; memcpy(select_log,last_log,sizeof select_log); }
  if (!strncmp(last_log,"audio gap ",10) || !strncmp(last_log,"audio end ",10) || !strncmp(last_log,"audio start binding=",20)) { feed_lines++; memcpy(feed_line,last_log,sizeof feed_line); }
  if (!strncmp(last_log,"audio native ",13)) memcpy(native_log,last_log,sizeof native_log);
- if (!strncmp(last_log,"audio disc change held ",23)) { held_lines++; memcpy(held_log,last_log,sizeof held_log); }
  errno = ENOSPC;
  return 0;
 }
@@ -591,7 +595,7 @@ static uint32_t load(uint32_t P, uint32_t n_d) {
  for (k = 0; k < P; k++) { mp.pi[k].in = 45000u * 600u + 450000u * k; mp.pi[k].out = mp.pi[k].in + 45000u * 30u; mp.pi[k].n_audio = (uint8_t)n_d; }
  first = ub_aud_names_find(&aud, 2u * P);
  CHECK(!ub_clip_mpls_geoms(&mp, mg));
- return ub_aud_load_commit(&aud, &mp, mg, first, mm_open_id);
+ return ub_aud_load_commit(&aud, &mp, mg, first, mm_open_id, 1);
 }
 static uint32_t start(uint32_t idx) { uint8_t f[3]; return (uint32_t)ub_aud_getter(&aud, idx, 1, f); }
 /* A reader reads only a track stock has started: a case without a START of its own (start_el) counts one here. */
@@ -751,7 +755,7 @@ static void h1_names_reload_same_process(void) {
  CHECK(ub_aud_names_find(&aud, 4) == UB_CLIP_NAME_FIRST + 4u);
  CHECK(load(2, 1) == 1 && aud.load[1].first == UB_CLIP_NAME_FIRST + 4u);
  /* names a stale finder offered and someone took meanwhile: the commit refuses, nothing changes */
- CHECK(ub_aud_load_commit(&aud, &mp, mg, UB_CLIP_NAME_FIRST + 4u, mm_open_id) == UB_AUD_NONE && aud.n_loads == 2);
+ CHECK(ub_aud_load_commit(&aud, &mp, mg, UB_CLIP_NAME_FIRST + 4u, mm_open_id, 1) == UB_AUD_NONE && aud.n_loads == 2);
 }
 
 /* ---------------------------------------------------------------- Stream attribute getter */
@@ -2963,7 +2967,15 @@ static void aud_io_qual_gate(void) {
  stick_file("Film 24.wav", w24, n24, 0);
  nac3 = mk_ac3(f, 100, 30, 100, 30);
  stick_file("Film.ac3", f, nac3, 0);
+ /* A valid chain inside JUNK must not move the start of an RF64 file. */
+ unsigned off=rf64_head(w24,2,1920);
+ memmove(w24+56+384,w24+60,off-60); off+=380;
+ CHECK(mk_ac3(w24+56,3,0,3,0)==384);
+ le32(w24+52,384); le64(w24+20,off+1920-8); memset(w24+off,0,1920);
+ stick_file("Large.wav",w24,off+1920,0);
  stick_end();
+ CHECK(admit("Large.wav",off+1920,&p)==UB_AUD_ADM_OK && p && p->coding==0x80);
+ if (p) put_plan(p);
  CHECK(admit("Film 16.wav", n16, &p) == UB_AUD_ADM_OK && p && t_extra_seen == 0);
  if (p) { CHECK(p->ref_desc.gen == UB_AUD_GEN_LPCM && p->ref_desc.coding == 0x80 && !memcmp(p->ref_desc.d, p->st.priv, 4)); put_plan(p); }
  CHECK(admit("Film 24.wav", n24, &p)==UB_AUD_ADM_OK && p);
@@ -3074,11 +3086,30 @@ static void aud_io_read_checks(void) {
   load(1, 2); bind(0, p, 0); put_plan(p); start(2);
   h = open_r(0, 0);
   io_auto = 1;
-  CHECK(read_at(h, 400u * 32u, UB_CLIP_UNIT_BYTES * 64u, &ret) == 0 && p->res.broken && p->res.to == p->res.from);
+  CHECK(read_at(h, 400u * 32u, UB_CLIP_UNIT_BYTES * 64u, &ret) == 0 && p->failed && p->res.to == p->res.from);
   for (i = 0; i < 64u; i++) CHECK(quiet_unit(copied + UB_CLIP_UNIT_BYTES * i));
   io_auto = 0;
   put_text("/sys/block/sda/size", "76000\n");
  }
+ /* A swap after mapping must reject the admission itself, including its head digest. */
+ reset(); stick_begin(); n=stick_wav("Good.wav",400,2,0);
+ stick_file("Bad.wav",(const uint8_t *)"RIFFxxxxWAVEjunk",16,0);
+ stick_end();
+ /* Even the format refusal depends on bytes from this volume. */
+ CHECK(admit("Bad.wav",16,&p)==UB_AUD_ADM_FORMAT && !p);
+ struct ub_aud_want files[]={{.media=tmedia,.size=n,.path_len=8,.path="Good.wav"},
+                             {.media=tmedia,.size=16,.path_len=7,.path="Bad.wav"}};
+ for (k=0;k<2;k++) {
+  uint32_t id=ub_aud_plan_post(&aud,&files[k]);
+  for (i=0;i<3;i++) CHECK(plan_step(&aud));
+  aud.io->r->vol.digest^=1;
+  int why;
+  uint8_t sha[32];
+  CHECK(plan_step(&aud) && ub_aud_plan_take(&aud,id,&p,&why,sha)==1 && !p && why==UB_AUD_ADM_STICK);
+  CHECK(!memcmp(sha,(uint8_t[32]){0},32));
+ }
+ CHECK(!admit("Good.wav",n,&p) && p);
+ if (p) put_plan(p);
 }
 
 static void aud_io_supersede_reclaim(void) {
@@ -3551,8 +3582,10 @@ static void aud_select_busy_pick(void) {
  avl(UB_BDV_AVL_DEFERRED);
  CHECK(ub_aud_select(&aud, id) == UB_AUD_SEL_BUSY && !sels && sel_tries == 1 && !aud.att.returned);
  CHECK(!judge(1) && wake_ == clk + UB_AUD_SEL_RETRY_MS);
- clk += UB_AUD_SEL_RETRY_MS;
- CHECK(ub_aud_select(&aud, id) == UB_AUD_SEL_BUSY && !sels);
+ clk += UB_AUD_SEL_RETRY_MS-1;
+ CHECK(ub_aud_select(&aud,id)==UB_AUD_SEL_BUSY && sel_tries==1);
+ clk++;
+ CHECK(ub_aud_select(&aud, id) == UB_AUD_SEL_BUSY && sel_tries==2 && !sels);
  clk += UB_AUD_DEADLINE_MS - UB_AUD_SEL_RETRY_MS - 1u;
  CHECK(!judge(1));
  clk += 1;
@@ -3731,8 +3764,14 @@ static void aud_wedged_off_receipt(void) {
 /* the hooks' select: only behind the MM gate (mm_gate.h), the AUDIO key's press of the stream, the leave on every path */
 static uint32_t pue_calls, pue_id, pue_ev, pue_key, pue_data[2], pue_held, pue_rc = 0x91000001u;
 static uint32_t f_pue(uint32_t id, uint32_t ev, uint32_t key, uint32_t *data) {
+ CHECK((uint8_t)aud.host.call == data[0] && (aud.host.call>>32) == aud.cur_epoch);
  pue_calls++; pue_id = id; pue_ev = ev; pue_key = key; pue_data[0] = data[0]; pue_data[1] = data[1]; pue_held = (uint32_t)gate_held;
  return pue_rc;
+}
+static uint32_t deferred_pue(uint32_t id, uint32_t ev, uint32_t key, uint32_t *data) {
+ uint32_t rc = f_pue(id,ev,key,data);
+ __atomic_fetch_or(&aud.host.call,AUD_DEFERRED,__ATOMIC_RELEASE);
+ return rc;
 }
 static void aud_select_gated(void) {
  uint32_t rc = 0;
@@ -3756,6 +3795,8 @@ static void aud_select_gated(void) {
  mm_open_id = 0;                                         /* the session closed meanwhile: no request, the leave */
  CHECK(st_select(4, &fence0, &rc) == -1 && pue_calls == 3 && gate_leaves == 4 && !gate_held);
  mm_open_id = 7;
+ ub_original_aud_user_event = deferred_pue;
+ CHECK(st_select(4,&fence0,&rc)==-1 && !aud.host.call && !gate_held && pue_calls==4);
  ub_original_aud_user_event = 0;
 }
 
@@ -4168,7 +4209,7 @@ static void carry_cross_ep(void) {
   reset(); load(1,2);
   mp.pi[0].out = mp.pi[0].in+49500;
   CHECK(!ub_clip_mpls_geoms(&mp,mg));
-  CHECK(ub_aud_load_commit(&aud,&mp,mg,ub_aud_names_find(&aud,2),mm_open_id) == 1);
+  CHECK(ub_aud_load_commit(&aud,&mp,mg,ub_aud_names_find(&aud,2),mm_open_id, 1) == 1);
   mark_len = 8190; mark_dur = 75;
   plan_c.ref_desc = plan_m.ref_desc; plan_c.coding = MARK_CODING;
   plan_c.st = (struct ub_clip_stream){.stream_type=MARK_CODING,.sid=0xfd,.ext=0x71};
@@ -5038,7 +5079,7 @@ static void xg_cancel(void) {
  uint8_t digest[32];
  CHECK(ub_aud_plan_take(&aud,t,&p,&why,digest)==1 && p);
  while (ub_aud_io_pass(&aud)) {}
- CHECK(p->res.broken && !p->end);
+ CHECK(p->failed && !p->end);
  put_plan(p);
 }
 
@@ -5284,6 +5325,17 @@ static void start_chain(void) {
  if (!p) return;
  while (ub_aud_io_pass(&aud)) {}
  CHECK(!p->failed && p->end==100*2880);
+ put_plan(p);
+ reset(); stick_begin();
+ memset(frames,0,32); memcpy(frames,"DTSHDHDR",8); memcpy(frames+16,"STRMDATA",8);
+ unsigned at=32;
+ for (unsigned i=0;i<40;i++) at+=xg_frame(frames+at,0);
+ put_bits(frames+28,0,32,at-32); memset(frames+at,0,80);
+ stick_file("Mix.dtshd",frames,at+80,0); stick_end();
+ CHECK(!admit("Mix.dtshd",at+80,&p) && p);
+ if (!p) return;
+ while (ub_aud_io_pass(&aud)) {}
+ CHECK(!p->failed && p->end==40*UB_DTS_TICKS);
  put_plan(p);
 }
 
@@ -5865,11 +5917,13 @@ static void again_mixing_trick(void) {
  out.mixes = 0; while (ub_aud_io_pass(&aud)) {}
  CHECK(again_p->again);                            /* the feature is off, and this TV takes no TrueHD */
  again_end();
- static uint32_t fast13, trick;
- CHECK(!st_off_speed());
+ static uint32_t fast13, trick, mode;
+ ub_aud_bind_current_mode=&mode;
  ub_aud_bind_fast13 = &fast13; ub_aud_bind_trick = &trick; CHECK(!st_off_speed());
+ for (mode=1;mode<=7;mode++) CHECK(st_off_speed());
+ mode=0; CHECK(!st_off_speed());
  fast13 = 1; CHECK(st_off_speed()); fast13 = 0; trick = 1; CHECK(st_off_speed());
- ub_aud_bind_fast13 = ub_aud_bind_trick = NULL;
+ ub_aud_bind_current_mode = ub_aud_bind_fast13 = ub_aud_bind_trick = NULL;
 }
 /* A plan that is still prepared, or muted for a newer pick, is judged later, by the same event. */
 static void again_candidate(void) {
@@ -5916,7 +5970,6 @@ static void again_form(void) {
 int main(int argc, char **argv) {
  int threads_only = argc > 1 && !strcmp(argv[1], "--threads");
  host_trace = argc > 1 ? argv[1] : NULL;
- pair_trace = getenv("UB820_AUDIO_PAIR");
  UB_CASE(0, host_lifecycle);
  UB_CASE(0, sink_original);
  UB_CASE(0, sink_pcm);
@@ -6020,7 +6073,6 @@ int main(int argc, char **argv) {
   UB_CASE(0, wav_rebind_status);
   UB_CASE(0, audio_departure);
   UB_CASE(0, program_departure);
-  UB_CASE(0, stale_mark);
   UB_CASE(0, helper_return);
   UB_CASE(0, mute_change);
   UB_CASE(0, ended_change_not_pending);
@@ -6035,8 +6087,8 @@ int main(int argc, char **argv) {
   UB_CASE(0, mute_deadline);
   UB_CASE(0, mute_second_change);
   UB_CASE(0, mute_selection_off);
-  UB_CASE(0, hook_walk);
-  UB_CASE(0, hook_pair);
+  UB_CASE(0, viewer_exit);
+  UB_CASE(0, helper_scope);
   UB_CASE(0, wav_read_error);
   UB_CASE(0, wav_bad_size);
   UB_CASE(0, wav_bad_digest);

@@ -2190,7 +2190,7 @@ static void rs_wait(void *p, const struct ub_rect *w, unsigned n, int64_t frame)
  }
  ops_wait_real(p, w, n, frame);
 }
-static void sol_r1_text_case(void) {
+static void refused_cue_case(void) {
  uint32_t ab0;
  reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1);
  CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && text_on() && ub_hook_set_display(0) == 0);
@@ -2212,7 +2212,7 @@ static void sol_r1_text_case(void) {
 }
 /* the room's picture needs no film clock: with no clock at all (nothing plays
  * yet) a preview opens, is drawn, and goes when the room's request ends */
-static void sol_r1_room_case(void) {
+static void room_without_clock_case(void) {
  reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1);
  room_off();
  CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && text_on() && ub_hook_set_display(0) == 0);
@@ -2230,7 +2230,7 @@ static void sol_r1_room_case(void) {
 /* ---------------------------- presenter test hooks */
 /* with no film clock at all, the room ends (its end is committed: cleared); and
  * with the viewer's Off and no clock, a new room's picture is shown and its end goes back to hidden */
-static void sol5_no_clock_case(void) {
+static void room_end_without_clock_case(void) {
  reset_all(); bind_api(); handoff(UB_TEXT_OWN, 1); playdat(-8, 0, 1); room_off();
  CHECK(ub_hook_open("/mnt/usb/sub/sub.srt") == 0 && text_on() && ub_hook_set_display(0) == 0);
  media_ms = -1; run(200);                                     /* no clock */
@@ -3068,9 +3068,9 @@ int main(int argc, char **argv) {
  encoding_record_fallback_test();
  engine_completion_test();
  ops_cases();
- sol_r1_text_case();
- sol_r1_room_case();
- sol5_no_clock_case();
+ refused_cue_case();
+ room_without_clock_case();
+ room_end_without_clock_case();
  m1_case();
  m2_case();
  stop_in_wait_case();

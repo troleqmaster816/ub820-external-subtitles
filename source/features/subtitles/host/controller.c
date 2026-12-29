@@ -15,6 +15,7 @@
  * so the hooks need no controller lock. */
 #define _GNU_SOURCE
 #include <stddef.h>
+#include "features/subtitles/model/item_rows.h"
 #ifdef UB_BD_SIZE_REPORT
 #include "features/subtitles/model/sub_pref.h"
 #endif
@@ -1607,7 +1608,8 @@ static int pick_publish(int rc,const struct ub_catalogue *list,const char *msg,u
  if(rc==PICK_BUSY)return cat_finish(UB_STALE,"USB busy; try again");
  if(rc==PICK_CHANGED)return cat_finish(UB_STALE,"USB stick changed; try again");
  bd.state.count=list->count;bd.state.cat_kind=list->kind;copy(bd.state.dir,list->dir,sizeof(bd.state.dir));
- for(uint32_t i=0;i<UB_MAX_ITEMS;i++)bd.state.items[i]=list->items[i];
+ if(list->count&&!ub_item_rows(&bd.state.items)){bd.state.count=0;rc=UB_IO_ERROR;msg=UB_LIST_MEMORY;}
+ for(uint32_t i=0;i<bd.state.count;i++)bd.state.items[i]=list->items[i];
  if(!++bd.state.cat_rev)bd.state.cat_rev=1;
  if(rc==PICK_NO_LOCK)return cat_finish(UB_IO_ERROR,"USB access unavailable");
  if(rc==PICK_NO_STICK)return cat_finish(UB_IO_ERROR,"No USB stick");
@@ -2925,7 +2927,7 @@ static void sv_query(struct ub_bus_call *c,uint16_t op,const uint8_t *b,uint16_t
  if(q.rev&&q.rev!=bd.state.cat_rev){CTL_BUS();(void)ub_bus_answer(c,UB_BUS_E_CHANGED,0,0,0);return;}
  {
   uint8_t o[UB_BUS_BODY_MAX];unsigned at=UB_SUB_PAGE_HDR,i=q.cursor,n=0;
-  while(i<bd.state.count&&i<UB_MAX_ITEMS){
+  while(i<bd.state.count){
    unsigned w=ub_sub_item_put(o+at,(unsigned)sizeof o-at,&bd.state.items[i]);
    if(!w){if(!n){i++;continue;}break;}   /* a path the wire cannot carry is skipped (never a stuck cursor) */
    at+=w;n++;i++;
@@ -3502,10 +3504,12 @@ void ub_ctl_test_reset(void){
  if(sv_ep.open){ub_bus_server_close(&sv_ep.s);}
  zero(&sv_ep,sizeof sv_ep);
  test_hint_on=0;ub_test_bus_seam=0;test_link_wanted=0;test_sv_wanted=0;zero(&test_prod,sizeof test_prod);
+ struct ub_item *rows=bd.state.items;
  bd=(struct ub_bdplay_ctx){0};bds=(struct ub_bdplay_start)UB_BDPLAY_START_INIT;turn.tick=0;turn.env_at=0;turn.alive_at=0;turn.alive_gen=0;
  ub_test_switch_seam=0;ub_test_slow_seam=0;ub_test_slow_seq=0;ub_test_fresh_soft=0;ub_test_fresh_fails=0;ub_test_ctl_slept=0;ub_test_ctl_timeout=0;ub_test_ctl_clock=0;ub_test_ctl_now=0;ub_test_display_facts=0;test_ctl_mu=(pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;test_ctl_threaded=test_ctl_stop=test_ctl_pending=0;
  ub_precision_wake_init(&bds.wake);
  initialize();
+ bd.state.items=ub_item_rows(&rows);   /* fixtures can seed a listing directly */
 }
 /* Tests without an engage: every hint the controller asks is answered at once with h (its life_gen the
  * request's), as engage would; and, as a READY link would, a refresh for the generation now. h 0: none (asks

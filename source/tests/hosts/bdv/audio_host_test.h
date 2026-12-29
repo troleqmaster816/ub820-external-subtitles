@@ -8,8 +8,6 @@ static void *launch_audio(void *result) {
  return NULL;
 }
 
-/* Stock's 0x8b18c behind Helper's hook: a change that reaches the original is applied (PSR1, and its START while
- * playing); one the hook held changes nothing. pce 1 HDMV and 2 BD-J are the disc's programs, 3 the viewer's key. */
 /* Every topic a case hands to apl_bdv goes through the bus's encoding: what the wire does not carry is not there. */
 static void topic_sent(struct ub_bdv_audio *a, const struct ub_ai_topic *t, uint64_t server) {
  static uint8_t wire[4096];
@@ -19,18 +17,6 @@ static void topic_sent(struct ub_bdv_audio *a, const struct ub_ai_topic *t, uint
  if (n) audio_event(a,&in,server);
 }
 #define audio_event topic_sent
-static uint32_t pce_orig_calls;
-static uint32_t f_pce_change(uint32_t pce, uint32_t stream) { (void)pce; (void)stream; pce_orig_calls++; return 0; }
-static int disc_change(uint32_t pce, uint32_t stream, int play) {
- uint32_t before = pce_orig_calls;
- ub_original_aud_pce_change = f_pce_change;
- CHECK(!ub_hook_aud_pce_change(pce, stream));
- if (pce_orig_calls == before) return 0;
- if (play) start(stream-1);
- ub_ah_announce(stream);
- return 1;
-}
-
 static void host_lifecycle(void) {
  pthread_t starters[2];
  int rc[2];
@@ -52,11 +38,11 @@ static void host_lifecycle(void) {
  ub_bdv_audio_stop();
  struct pollfd wake = {aud.ctl_fd,POLLIN,0};
  CHECK(poll(&wake,1,0) == 1 && (wake.revents & POLLIN));
- __atomic_store_n(&aud.host.key,(uint64_t)mm_open_id<<32|7u,__ATOMIC_RELEASE);   /* the last word locked the disc */
+ __atomic_store_n(&aud.host.projection,ub_ah_projection(1,1,2,0),__ATOMIC_RELEASE);
  sem_post(&host_resume);
  sem_wait(&host_exited);
  CHECK(aud.host.running == AH_STOPPED && aud.ctl_fd == -1 && ub_bdv_audio_start() == -1);
- CHECK(!aud.host.key && disc_change(2,1,0));   /* the lock does not outlive the loop */
+ CHECK(!aud.host.projection);
  CHECK(!pthread_barrier_destroy(&launch));
  CHECK(!sem_destroy(&host_passed) && !sem_destroy(&host_resume) && !sem_destroy(&host_exited));
 }
@@ -90,13 +76,27 @@ static void host_sample(int64_t at, uint32_t pts, uint32_t tick, uint32_t title,
  avd.tick = tclk_tick = tick;
  avd.pce = pce = play ? 6 : 7;
  unsigned taps = tap.n;
- ub_ah_pass(&aud,at,trick);
+ ub_ah_pass(&aud,at,trick || aud.stock->off_speed());
  /* every pass hands the diagnostic tap the clock it read, as the stock fake gave it (no record: the word stays 0) */
  CHECK(tap.n == taps + 1 && tap.clock45 == (tick ? title : 0) && tap.seq == tick && tap.valid == (tick != 0) && tap.play == play);
 }
 
 static void host_flat(unsigned first, unsigned end) {
  for (unsigned i=first; i<=end; i++) host_sample(i*50000ll,32,i+1,i*2250,1,0);
+}
+
+static void film_step(int64_t at, unsigned state, const char *line) {
+ unsigned first=log_at;
+ avd.pce=pce=state;
+ ub_ah_pass(&aud,at,0);
+ CHECK(log_at-first<=8);
+ for (;first!=log_at;first++) {
+  const char *s=log_ring[first&7];
+  if (strncmp(s,"film state ",11)) continue;
+  CHECK(line && !strcmp(s,line));
+  line=NULL;
+ }
+ CHECK(!line);
 }
 
 static void host_idle_log(void) {
@@ -119,6 +119,25 @@ static void host_idle_log(void) {
  host_flat(1300,1340);
  CHECK(observe_lines == 4 && none_lines == 4);
  mm_open_id = 7;
+ struct ub_aud_host *h=host_playing();
+ film_step(0,6,NULL);
+ CHECK(h->core.life.binding);
+ film_step(50000,6,NULL);
+ film_step(100000,7,"film state 6 playing -> 7 paused");
+ film_step(150000,6,"film state 7 paused -> 6 playing");
+ film_step(200000,11,"film state 6 playing -> 11 stopping");
+ film_step(250000,5,"film state 11 stopping -> 5 stopped");
+ load(1,2);
+ film_step(300000,6,NULL);
+ film_step(350000,21,"film state 6 playing -> 21 error");
+ film_step(400000,21,NULL);
+ film_step(450000,22,"film state 21 error -> 22 VFS error");
+ film_step(500000,23,"film state 22 VFS error -> 23 CPS error");
+ film_step(550000,24,"film state 23 CPS error -> 24 AWM error");
+ film_step(600000,31,"film state 24 AWM error -> 31");
+ film_step(650000,8,"film state 31 -> 8 disc still");
+ ub_aud_load_none(&aud);
+ film_step(700000,6,NULL);
 }
 
 static void host_restore_owner(void) {
@@ -169,107 +188,60 @@ static void host_turnover(void) {
  CHECK(!h->core.silent && h->facts.announced == 2);
 }
 
-/* One AUDIO candidate through the real hook entry: stock's current and count words and the fake MM. */
-static uint32_t stock_current, stock_count;
-static uint32_t hook_key(uint32_t mm, uint32_t target, uint32_t current, uint32_t count) {
- uint32_t data[2] = {target,0}, calls = pue_calls;
- stock_current = current; stock_count = count;
- ub_aud_bind_audio_current = &stock_current; ub_aud_bind_audio_count = &stock_count;
- ub_original_aud_user_event = f_pue;
- uint32_t rc = ub_hook_aud_user_event(mm,0x10,1,data);
- return pue_calls != calls ? AC_FORWARD : rc;
+static uint32_t viewer_rc, viewer_mark;
+static uint32_t viewer_pb(uint32_t *cmd) {
+ viewer_mark = aud.host.mark;
+ return cmd[1] ? viewer_rc : 1;
 }
-/* Stock's AUDIO walk 0x56cf0 (1.82 and 1.85) over the real hook entry: the first target, then on
- * 0x91000003 one step in the press's direction, wrapping, until another answer or back at current.
- * seen: every candidate asked; the answer of the last. */
-static uint32_t walk(uint32_t mm, uint32_t target, uint32_t current, uint32_t count, uint32_t *seen, unsigned *n) {
- int dir = target == 1 && current == count ? 1 : target == count && current == 1 ? -1 : current < target ? 1 : -1;
- uint32_t t = target, rc;
- *n = 0;
- stock_current = current; stock_count = count;
- ub_aud_bind_audio_current = &stock_current; ub_aud_bind_audio_count = &stock_count;
- ub_original_aud_user_event = f_pue;
- do {
-  uint32_t data[2] = {t,0};
-  if (*n) t = (uint32_t)((int)t+dir) > count ? 1 : (int)t+dir == 0 ? count : (uint32_t)((int)t+dir);
-  data[0] = t;
-  seen[(*n)++] = t;
-  rc = ub_hook_aud_user_event(mm,0x10,1,data);
- } while (rc == 0x91000003u && t != current && *n < 8);
- return rc;
+static uint32_t viewer_change(uint32_t target) {
+ struct ub_aud_host *h=&aud.host;
+ h->projection = ub_ah_projection(aud.cur_epoch,1,2,0)|1;
+ ub_original_aud_pb = viewer_pb;
+ uint32_t change[3]={1,target,0};
+ return ub_hook_aud_pb(change);
 }
-static int asked(const uint32_t *seen, unsigned n, const uint32_t *want, unsigned m) {
- return n == m && !memcmp(seen,want,m*sizeof *want);
-}
-/* Replay stock's AUDIO candidates: reserves skipped, disc targets
- * forwarded, a press leaving a reserve marked and withdrawn on MM's refusal, two presses alike, a
- * stale count or another session forwarded, a stall changes nothing, Helper's select unhooked. */
-static void hook_walk(void) {
+static void helper_scope(void) {
  struct ub_aud_host *h = host_playing();
- uint32_t seen[8], rc = 0;
- unsigned n;
- pue_rc = 0;
- h->selection = 1;
- host_flat(0,0);
- CHECK(h->key == ((uint64_t)7<<32 | 2<<8 | 4 | 1));               /* 4: ours plays, the disc's programs are held */
- CHECK(!walk(7,3,2,4,seen,&n) && asked(seen,n,(uint32_t[]){3,4,1},3) && !h->mark);
- CHECK(!walk(7,4,1,4,seen,&n) && asked(seen,n,(uint32_t[]){4,3,2},3) && !h->mark);
- for (int i = 0; i < 2; i++)                                    /* two presses 10 ms apart: the same answers */
-  CHECK(!walk(7,4,3,4,seen,&n) && asked(seen,n,(uint32_t[]){4,1},2) && h->mark == ((uint64_t)7<<32 | 1));
- pue_rc = 0x91000004u;                                          /* MM refuses (a disc's UO mask) */
- CHECK(walk(7,4,3,4,seen,&n) == 0x91000004u && asked(seen,n,(uint32_t[]){4,1},2) && !h->mark);
- pue_rc = 0x910000ffu;                                          /* E_VK is stock's success */
- CHECK(walk(7,4,3,4,seen,&n) == 0x910000ffu && h->mark == ((uint64_t)7<<32 | 1));
- pue_rc = 0;
- CHECK(!walk(7,3,1,5,seen,&n) && asked(seen,n,(uint32_t[]){3},1));      /* stale count: stock decides */
- CHECK(!walk(8,3,1,4,seen,&n) && asked(seen,n,(uint32_t[]){3},1));      /* another session */
- h->key = (uint64_t)7<<32 | 1<<8 | 1;                           /* one disc track */
- CHECK(!walk(7,2,1,3,seen,&n) && asked(seen,n,(uint32_t[]){2,3,1},3));
- h->key = (uint64_t)7<<32 | 3<<8 | 1;                           /* three disc tracks */
- CHECK(!walk(7,4,3,5,seen,&n) && asked(seen,n,(uint32_t[]){4,5,1},3));
- CHECK(!walk(7,5,1,5,seen,&n) && asked(seen,n,(uint32_t[]){5,4,3},3));
- h->key |= 2;                                                   /* ours has stalled: the same answers */
- CHECK(!walk(7,3,1,5,seen,&n) && asked(seen,n,(uint32_t[]){3},1));
- unsigned calls = pue_calls;
- struct ub_aud_fence fence0 = { aud.cur_epoch, 0 };
- h->running = AH_NEW;
- CHECK(!st_select(4,&fence0,&rc) && pue_calls == calls+1 && pue_data[0] == 4);   /* the original, unhooked */
- CHECK(h->key && h->mark);
- ub_aud_load_none(&aud);                                        /* the load the word named is gone */
- CHECK(!h->key && !h->mark);
- pue_rc = 0x91000001u;
- ub_original_aud_user_event = NULL;
+ uint32_t pb=3, change[3]={1,1,0};
+ volatile uint32_t *saved=ub_precision_pce_state;
+ uint32_t state=6;
+ ub_precision_pce_state=&state;
+ ub_aud_bind_pb_audio=&pb;
+ uint64_t epoch=(uint64_t)aud.cur_epoch<<32;
+ h->projection=ub_ah_projection(aud.cur_epoch,1,2,0)|1;
+ h->call=epoch | 3<<8 | 1;
+ ub_original_aud_pb=viewer_pb;
+ viewer_rc=0;
+ CHECK(!ub_hook_aud_pb(change) && !viewer_mark && !h->mark && !output(h->projection));
+ h->call=epoch | 1<<8 | 3;
+ pb=2;
+ CHECK(ub_hook_aud_pce_change(3,3)==0xb0010004 && (h->call&AUD_DEFERRED));
+ h->call=epoch | 2<<8 | 3;
+ ub_aud_close_enter(&aud);
+ ub_aud_close_leave(&aud,7,0);
+ CHECK(!h->projection && ub_hook_aud_pce_change(3,3)==0xb0010004 && !(h->call&AUD_DEFERRED));
+ load(1,2);
+ CHECK(ub_hook_aud_pce_change(3,3)==0xb0010004 && !output(h->projection));
+ h->call=0;
+ ub_aud_bind_pb_audio=NULL;
+ ub_precision_pce_state=saved;
 }
-/* The recorded Helper 1.82 press (a disc track to the next one, total 9 = 7 discs + 2 reserves):
- * the hook forwards stock's one candidate, and the next banner names it. */
-static const char *pair_trace;
-static void hook_pair(void) {
- FILE *f = pair_trace ? fopen(pair_trace,"r") : NULL;
- char line[1024];
- unsigned total = 0, current = 0, target = 0, after = 0, presses = 0;
- CHECK(f);
- if (!f) return;
+static void viewer_exit(void) {
  struct ub_aud_host *h = host_playing();
- pue_rc = 0;
- while (fgets(line,sizeof line,f)) {
-  const char *p = strstr(line,"disc.audioinfo  onoff(");
-  unsigned t, c;
-  if (p && sscanf(strstr(p,"total("),"total(0x%xH) current(0x%xH)",&t,&c) == 2) {
-   if (target) { after = c; break; }
-   total = t; current = c;
-  } else if ((p = strstr(line,"F_PUE _AUDIO_CNG [")) && sscanf(p,"F_PUE _AUDIO_CNG [%u]",&target) == 1 && total) {
-   uint32_t seen[8];
-   unsigned n;
-   h->key = (uint64_t)7<<32 | (total-2)<<8 | 1;
-   CHECK(!walk(7,target,current,total,seen,&n) && asked(seen,n,&target,1) && !h->mark);
-   presses++;
-  }
- }
- fclose(f);
- CHECK(presses == 1 && total == 9 && current == 1 && target == 2 && after == 2);
- pue_rc = 0x91000001u;
- ub_original_aud_user_event = NULL;
+ viewer_rc=0xb0010004;
+ CHECK(viewer_change(1)==viewer_rc && viewer_mark==aud.cur_epoch && !h->mark && output(h->projection)==3);
+ viewer_rc=0;
+ CHECK(!viewer_change(2) && h->mark==aud.cur_epoch && !output(h->projection));
+ host_flat(0,0);  /* the controller sees our START after the viewer has already pressed AUDIO */
+ CHECK(h->core.life.serving && !h->external && h->mark==aud.cur_epoch);
+ h->ack=2;   /* the next pick is still at HEAD */
+ start(1); ub_ah_announce(2);
+ host_flat(1,1);
+ CHECK(!h->mark && !h->ack && h->last_rev==2 && ub_ah_status(h).reason==UB_AI_DEPARTED);
+ ub_aud_load_none(&aud);
+ CHECK(!h->projection && !h->mark);
 }
+
 static void host_stall(void) {
  struct ub_aud_host *h = host_playing();
  host_flat(0,129);
@@ -283,13 +255,8 @@ static void host_stall(void) {
  CHECK(h->core.life.serving > previous && !h->core.silent);
  plan_a.failed = 1;
  CHECK(!judge(0));
- CHECK(!h->key && hook_key(7,1,3,4) == AC_FORWARD);   /* no selection: stock answers */
- h->selection = 1; /* fake stock only */
- ub_ah_pass(&aud,6500002,0);
- CHECK(hook_key(7,1,3,4) == AC_FORWARD && hook_key(7,4,3,4) == AC_STEP);
- CHECK(hook_key(8,1,3,4) == AC_FORWARD);
+ h->selection = 1;
  start(1); ub_ah_announce(2); host_flat(131,131);
- CHECK(hook_key(7,1,2,4) == AC_FORWARD);
  CHECK(!sels && !gate_enters);
  ub_aud_load_none(&aud); host_flat(132,132);
  CHECK(!h->core.live && !h->core.silent);
@@ -300,7 +267,6 @@ static void host_stall(void) {
 static void stall_audio_key(void) {
  for (int returning = 0; returning < 3; returning++) {   /* 2: the return goes to the very track the viewer chooses */
   struct ub_aud_host *h = host_playing();
-  uint32_t seen[8]; unsigned n;
   h->selection = 1; h->last_rev = 1;
   host_flat(0,0); h->core.fed = 1; aud.rd[0].serve = 1;
   h->external = 1; h->rerun_x = returning;                 /* restarted a moment ago: this stall leaves for the disc */
@@ -308,7 +274,7 @@ static void stall_audio_key(void) {
   CHECK(h->core.silent && h->reason == UB_AI_STALLED && (h->core.a.action == AC_RESTORE) == !!returning);
   pue_rc = 0;
   uint32_t to = returning == 2 ? h->core.a.stream : 1;
-  CHECK(!walk(7,to,3,4,seen,&n) && h->mark == ((uint64_t)7<<32 | to));
+  CHECK(!viewer_change(to) && h->mark == aud.cur_epoch);
   start(to-1); ub_ah_announce(to); host_flat(132,133);
   struct ub_ai_status s = ub_ah_status(h);
   CHECK(!h->core.silent && s.actual == UB_AI_DISC && s.reason == UB_AI_DEPARTED);
@@ -338,8 +304,8 @@ static void change_limits(void) {
  CHECK(change_loop() == 5000 && aud.host.facts.refused && ctl_woken());
  CHECK(change_loop() == 1000 && aud.host.facts.refused);                 /* the last one was refused: read before its start call clears that */
  change_rc = 0; CHECK(!change_call(0) && !aud.host.facts.refused); change_rc = 4;
- aud.host.key |= 2;
- CHECK(change_call(0) == 4); aud.host.key &= ~(uint64_t)2;         /* ours stalled; the pass sees the next track during the loop */
+ aud.host.quick = 1;
+ CHECK(change_call(0) == 4); aud.host.quick = 0;         /* ours stalled; the pass sees the next track during the loop */
  CHECK(change_loop() == 1000 && aud.host.facts.refused);
  load(1,2); CHECK(!aud.host.facts.refused && change_loop() == 5000);        /* nothing of the last title counts */
  change_end();
@@ -378,12 +344,18 @@ static void change_refused(void) {
 static void host_trick(void) {
  struct ub_aud_host *h = host_playing();
  host_flat(0,80);
- host_sample(4050000,32,82,360000,1,0);
+ out.off_speed=1;
+ host_sample(4050000,32,82,182250,1,0);   /* even a normal clock step during slow motion */
  CHECK(h->core.progress.in_trick && !h->core.progress.confirmed);
- host_sample(4100000,32,83,362250,1,0);
- CHECK(h->core.progress.in_trick && !h->core.progress.confirmed);
- host_sample(4150000,32,84,364500,1,0);
- CHECK(!h->core.progress.in_trick && h->core.progress.arm == 7650000);
+ out.off_speed=0;
+ host_sample(4100000,32,83,184500,1,0);
+ CHECK(!h->core.progress.in_trick && h->core.progress.arm == 7600000);
+ host_sample(4150000,32,84,186750,1,0);
+ CHECK(h->core.progress.confirmed && h->core.progress.arm == 7600000);
+ out.off_speed=1;
+ host_sample(4150001,32,84,186750,1,0);   /* before the next APTS sample */
+ CHECK(!h->core.progress.confirmed && h->core.progress.in_trick);
+ out.off_speed=0;
 }
 
 /* A chapter jump restarts ours: until its first file AU the report states nothing playing, so neither route nor
@@ -398,7 +370,7 @@ static void host_jump_report(void) {
  CHECK(start_el(0,0));
  host_flat(1,1);
  r = report_body(h,h->core.load.h);
- CHECK(r.h.rev == 1 && r.state.actual == UB_AI_UNKNOWN && !r.state.active && !r.state.pending && !r.route && !r.tracks.n);
+ CHECK(r.h.rev == 1 && r.state.actual == UB_AI_UNKNOWN && r.state.active==1 && !r.state.pending && !r.route && !r.tracks.n);
 }
 
 /* The bound plan's call for its other form goes out with the playing revision only: not in a jump, not while a change
@@ -427,7 +399,7 @@ static void again_jump(void) {
  CHECK(start_el(0,0));                             /* the jump */
  host_flat(4,4);
  r = report_body(h,h->core.load.h);
- CHECK(!r.state.active && !r.again);
+ CHECK(r.state.active==1 && r.state.actual==UB_AI_UNKNOWN && !r.again);
  h->core.fed = 1;
  r = report_body(h,h->core.load.h);
  CHECK(r.state.active == 1 && r.again);
@@ -475,8 +447,9 @@ static void host_fence(void) {
 
 static void getter_at_fence(void) { start(2); }
 static void pause_at_fence(void) { pce = 7; }
+static void speed_at_fence(void) { out.off_speed=1; }
 static void host_dispatch(void) {
- for (unsigned race=0;race<4;race++) {
+ for (unsigned race=0;race<5;race++) {
   struct ub_ac_effect e = host_departure();
   struct ub_aud_host *h = &aud.host;
   struct ub_aud_stock stock_test = fake;
@@ -487,11 +460,21 @@ static void host_dispatch(void) {
   select_at = race == 2 ? 4850001 : 4600001;
   if (race == 1) gate_script = getter_at_fence;
   if (race == 3) gate_script = pause_at_fence;
+  if (race == 4) gate_script = speed_at_fence;
   CHECK(!ub_ah_dispatch(&aud,&e) && !gate_enters && !pue_calls);
   h->selection = 1;
   CHECK(ub_ah_dispatch(&aud,&e) == !race);
   CHECK(gate_enters == 1 && gate_leaves == gate_enters && !gate_held && pue_calls == !race);
   CHECK(!h->permit && !ub_ah_dispatch(&aud,&e) && pue_calls == !race);
+  if (race==4) {
+   CHECK(!aud.att.refused && h->core.a.action==AC_OFF && !h->core.progress.confirmed);
+   out.off_speed=0;
+   for (int i=1;i<=2;i++) {
+    select_at=4600000+i*50000;
+    host_sample(select_at,2016+i*16,93+i,207000+i*2250,1,0);
+   }
+   CHECK(pue_calls==1 && h->core.a.claim);
+  }
   aud.stock = &fake;
   pue_rc = 0x91000001u;
   ub_original_aud_user_event = NULL;
@@ -546,6 +529,7 @@ static void host_bind(void) {
  struct ub_aud_host *h = host_playing();
  struct ub_ac *c = &h->core;
  host_flat(0,0);
+ host_sample(50000,32,2,0,1,0);
  c->a = (struct ub_ac_attempt){.id=2,.stage=AC_POSITION,.action=AC_PICK,.ticket=7,.from=c->life};
  h->waiting.size = plan_b.size;
  plan_b.media_gen = c->load.h.media;
@@ -573,14 +557,43 @@ static struct ub_aud_host *positioning(void) {
 
 /* A pick is bound when 4 s from the film on lie in memory, or all there is room for. */
 static void moving_bind(void) {
+ reset();
+ tclk_tick=47; aud.host.film_known=1;
+ load(1,2);
+ CHECK(!aud.host.film_known && aud.host.old_clock==47);
  struct ub_aud_host *h=positioning();
  stocked(&plan_b,0,360000/AU_DUR,1);
- host_sample(50000,32,0,0,1,0);
+ /* The previous episode ended beyond this file. A pass sampled 47 before the getter marked 48. */
+ plan_b.end=400*90000;
+ tclk_tick=48; start(2);
+ uint32_t moved=h->moved;
+ host_sample(25000,32,0,0,1,0);
  CHECK(h->candidate && !aud.bind[1].plan);
- host_sample(100000,32,3,45000,1,0);
+ host_sample(50000,32,47,500*45000,0,0);
+ CHECK(h->candidate && !h->film_known && h->film==1);
+ host_sample(75000,32,48,20*45000,1,0);
+ CHECK(h->candidate && !h->film_known && h->moved==moved);
+ /* Losing the whole run is conclusive even before a fresh position arrives. */
+ plan_b.res.broken=1; plan_b.res.from=plan_b.res.to=UB_RES_NONE;
+ CHECK(ub_aud_position(&plan_b,h)==-1);
+ plan_b.res.broken=0; stocked(&plan_b,0,360000/AU_DUR,1);
+ host_sample(100000,32,49,45000,1,0);
+ CHECK(h->film_known && h->moved==moved+1); moved++;
+ /* No intervening poll between the mark and the next record, at the same place. */
+ start(2);
+ host_sample(110000,32,50,45000,1,0);
+ CHECK(h->moved==moved+1); moved++;
+ host_sample(120000,32,50,301*45000,1,0);
+ CHECK(h->moved==moved+1); moved++;
+ host_sample(130000,32,51,45000,1,0);
+ CHECK(h->moved==moved+1); moved++;
+ /* Two seconds of normal play between records, with a poll just before the second one. */
+ host_sample(2080000,32,51,45000,1,0);
+ host_sample(2130000,32,52,3*45000,1,0);
+ CHECK(h->moved==moved);
  CHECK(h->candidate && !aud.bind[1].plan && h->core.a.stage==AC_POSITION);
  plan_b.res.owes=0;
- host_sample(150000,32,4,45000,1,0);
+ host_sample(2180000,32,53,3*45000,1,0);
  CHECK(!h->candidate && aud.bind[1].plan==&plan_b);
 }
 
@@ -662,16 +675,22 @@ static void feed_items(void) {
 /* Paused, off normal speed, right after a jump, when the writer starts anew between the clock and the raise, with a clock from before the start,
  * and before the start's first block is in stock's buffer (the limit is still the track's before): nothing. */
 static void feed_quiet(void) {
- for (int v = 0; v < 6; v++) {
+ for (int v = 0; v < 7; v++) {
   struct ub_aud_host *h = feed_playing(0,100000);
   if (v < 3) host_flat(0,4);
   uint32_t was = feed.entry[7]; int sets = feed.sets;
   if (v == 0) for (int i=5; i<9; i++) host_sample(i*50000,32,6,11250,0,0);
   if (v == 1) { out.off_speed = 1; for (int i=5; i<9; i++) host_sample(i*50000,32,i+1,11250+(i-4)*2250,1,0); out.off_speed = 0; }
-  if (v == 2) { h->facts.discontinuity++; host_sample(250000,32,6,60000,1,0); }
+  if (v == 2) {
+   tclk_tick=6; ub_aud_cancel(&aud,1);
+   host_sample(250000,32,6,60000,1,0);
+   host_sample(300000,32,6,60000,1,0);
+  }
   if (v == 3) { feed.restart = 1; host_flat(0,8); CHECK(!h->raises); }
   if (v == 4) for (int i=0; i<9; i++) host_sample(i*50000,32,1,i*2250,1,0);
   if (v == 5) { h->facts.copied = 0; host_flat(0,8); }
+  /* The getter marked a newer record after the pass sampled the clock, before it observed START. */
+  if (v == 6) { h->old_clock=40; host_flat(0,0); CHECK(h->serving && h->old_clock==40); }
   CHECK(feed_at(0,was) && feed.sets == sets);
   feed_unbind();
  }
@@ -994,7 +1013,7 @@ static void scan_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2, uint
  CHECK(pue_calls == 2 && pue_data[0] == 2 && h->core.a.claim && h->candidate);   /* one select, to the disc track */
  if (v==42) { p2->h.rev = 3; audio_event(&aud,p2,6); CHECK(h->core.a.claim && h->action == AC_PICK); }
  start(1); l1_state = v==52 ? UB_AUD_L1_READING : 4; ub_ah_announce(2);
- if (v==51 || v==52) __atomic_store_n(&h->mark,(uint64_t)h->core.load.mm<<32 | 2,__ATOMIC_SEQ_CST);
+ if (v==51 || v==52) __atomic_store_n(&h->mark,h->core.load.epoch,__ATOMIC_SEQ_CST);
  mute_play(h,1);
  struct ub_ai_status s = ub_ah_status(h);
  if (v==51 || v==52) {
@@ -1080,13 +1099,30 @@ static void overtaken(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
  else if (v!=90) keep_state(p2,3,1,UB_AI_NONE,(struct ub_ai_status){.reason=UB_AI_FORMAT});
  mute_play(h,1);
  CHECK(!h->stays && !report_body(h,p2->h).keep && aud.bind[1].plan->muted == (v!=90));
+ if (v==83) {
+  /* No survivor. While engage decides whether to restart A, neither the
+   * cancelled file's end nor its decoder going away may call the disc. */
+  CHECK(h->mute && h->ack==3 && !ub_ah_status(h).pending);
+  struct ub_aud_plan *p=aud.bind[1].plan;
+  p->end=1;
+  for (int i=0;i<5;i++) mute_play(h,1);
+  CHECK(!h->core.a.id && pue_calls==2 && !h->core.bound[1].end);
+  p->failed=1;
+  mute_play(h,1);
+  CHECK(!h->core.a.id && pue_calls==2 && !h->core.bound[1].cause);
+  keep_state(p2,3,0,UB_AI_NONE,(struct ub_ai_status){0});
+  for (int i=0;i<8 && pue_calls==2;i++) mute_play(h,1);
+  CHECK(!h->mute && !h->ack && pue_calls==3 && pue_data[0]==2 && h->core.bound[1].end);
+  start(1); l1_state=4; ub_ah_announce(2); mute_play(h,1);
+  CHECK(ub_ah_status(h).actual==UB_AI_DISC);
+  return;
+ }
  if (v==90) CHECK(!h->mute && h->core.a.id);
  else CHECK(ub_ah_status(h).actual != UB_AI_EXTERNAL);
 }
-static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
+static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2, uint32_t reader) {
  uint64_t ret;
  engage_heard = 1;
- uint32_t seen[8]; unsigned n;
  struct ub_ai_status s;
  mute_title = 100000;
  p2->path = (const uint8_t *)"Next.dts";
@@ -1094,7 +1130,7 @@ static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
  for (int i=0; i<4; i++) mute_play(h,1);
  CHECK(sounds(h) && h->ack == 2);
  if (v==79) { keep_state(p2,2,1,UB_AI_NONE,(struct ub_ai_status){.reason=UB_AI_SETTING}); stays(h,p2,UB_AI_SETTING,1); return; }
- if (v==71) { CHECK(!walk(7,4,3,4,seen,&n) && h->mark); start(0); ub_ah_announce(1); mute_play(h,1); mute_play(h,1); }
+ if (v==71) { CHECK(!viewer_change(1) && h->mark); start(0); ub_ah_announce(1); mute_play(h,1); mute_play(h,1); }
  keep_state(p2,2,1,UB_AI_PICK,(struct ub_ai_status){0});
  mute_play(h,1);
  if (v!=71) {
@@ -1108,7 +1144,7 @@ static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
   }
   CHECK(h->candidate && h->scan > 1 && h->scan < 100 && report_body(h,p2->h).scan == h->scan);
  }
- if (v==73) { CHECK(!walk(7,4,3,4,seen,&n) && h->mark); start(0); ub_ah_announce(1); }
+ if (v==73) { CHECK(!viewer_change(1) && h->mark); start(0); ub_ah_announce(1); }
  if (v==71 || v==73) {                                     /* the press went to stock, and no pick follows it */
   unsigned calls = pue_calls;
   for (int i=0; i<60; i++) { mute_play(h,1); while (ub_aud_io_pass(&aud)) {} }
@@ -1172,7 +1208,8 @@ static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
  pthread_mutex_lock(&aud.mtx); aud.bind[1].plan->end = 0; aud.bind[1].plan->res.waits = 30; pthread_mutex_unlock(&aud.mtx);
  for (int i=0; i<25; i++) mute_play(h,1);                  /* a jump past what is scanned: silent, and the report says how far */
  CHECK(h->scan && h->scan < 100 && !h->mute);
- if (v!=84) return;                                        /* another pick now: nothing is heard to go on, so the disc plays meanwhile */
+ if (v!=84) return;                                        /* the search continues under a new pick */
+ ub_aud_close(&aud,reader);   /* release the first reserve for the third selection */
  struct ub_aud_plan *old = aud.bind[1].plan;
  struct raw_index *x = ((struct ub_aud_raw *)old->ctx)->index;
  x->scan = (struct cursor){.at=*anchor(old->ctx,0,0)}; x->known = x->stop = 0;   /* its scan really stands at the start */
@@ -1183,7 +1220,9 @@ static void keep_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *p2) {
  CHECK(aud.io->state == J_DONE && aud.io->done_plan);
  pthread_mutex_lock(&aud.mtx); old->res.waits = 30; aud.io->done_plan->end = 0; aud.io->done_plan->res.waits = 30; pthread_mutex_unlock(&aud.mtx);
  for (int i=0; i<20 && pue_calls < 3; i++) mute_play(h,1);
- CHECK(pue_calls == 3 && pue_data[0] <= 2 && h->candidate && !old->failed && !old->muted && old->res.waits);
+ CHECK(pue_calls==2 && h->candidate && !old->failed && !old->muted && old->res.waits);
+ for (int i=0;i<30 && pue_calls==2;i++) { while (ub_aud_io_pass(&aud)) {} mute_play(h,1); }
+ CHECK(pue_calls==3 && pue_data[0]>2);
 }
 /* A change made in a pause: the report says so only when nothing but the film is missing, and takes it back when the film
  * runs; again when the film is paused in the middle, off normal speed, and for an Off. Never in a pause without a change. */
@@ -1333,7 +1372,7 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
  if (v==62 || v==63) { keep_real(h,&p2,reader,v==63); return; }
 #endif
  if (v==85) { film_flow(h,&p2); return; }
- if (v>=70) { keep_flow(v,h,&p2); return; }
+ if (v>=70) { keep_flow(v,h,&p2,reader); return; }
  if (v>=40) { scan_flow(v,h,&p2,reader); return; }
  if (v==18) h->selection = 0;
 #ifdef UB_FLAC_SUITE
@@ -1350,6 +1389,41 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
   return;
  }
  CHECK(playing(h,1));
+ if (v==31) {   /* another change muted A, B waits on its index and then on a choice */
+  engage_heard=1;
+  ub_ah_mute(&aud,1);
+  p2.action=UB_AI_PICK;
+  audio_event(&aud,&p2,6); mute_play(h,1);
+  CHECK(h->ticket && h->mute);
+  h->mute_us=14900000; aud.io->wait=25;
+  scan_wait(h,320);
+  CHECK(h->mute && h->mute_us==14900000 && !h->scan);
+  /* A pause and slow motion do not charge the silence. A wait that has read nothing does. The silenced file may end or fail: no disc. */
+  unsigned calls=pue_calls;
+  aud.io->wait=0;
+  for (int i=0;i<10;i++) mute_play(h,0);
+  out.off_speed=1;
+  for (int i=0;i<10;i++) mute_play(h,1);
+  out.off_speed=0;
+  CHECK(h->mute_us==14900000);
+  h->mute_us=0;
+  for (int i=0;i<4;i++) mute_play(h,1);
+  CHECK(h->mute_us>=150000 && h->mute);
+  pthread_mutex_lock(&aud.mtx); aud.bind[0].plan->failed=1; ub_ah_changed(h); pthread_mutex_unlock(&aud.mtx);
+  for (int i=0;i<4;i++) mute_play(h,1);
+  CHECK(pue_calls==calls && !h->core.a.bridge && !h->core.bound[0].cause);
+  h->mute_us=14900000;
+  aud.io->state=J_CHOICE; aud.io->wait=0;
+  scan_wait(h,320);
+  CHECK(h->mute && h->choosing && h->mute_us==14900000);
+  aud.io->state=J_RUN; aud.io->wait=25; mute_play(h,1);   /* its percentage ends with the pick, below */
+  keep_state(&p2,3,1,UB_AI_NONE,(struct ub_ai_status){.pending=UB_AI_PICK});
+  h->scan=70;   /* a displayed percentage does not extend the budget */
+  mute_play(h,1);CHECK(h->mute && !h->choosing);
+  mute_play(h,1);CHECK(!h->mute && !h->ack && h->reason==UB_AI_STALLED);
+  to_disc(h,UB_AI_STALLED);
+  return;
+ }
  if (v==24) {   /* an Off claimed in apl_bdv when a newer pick appears: the report names the Off's revision */
   p2.h.rev = 3; p2.action = UB_AI_OFF; p2.state = (struct ub_ai_status){.pending=UB_AI_OFF};
   audio_event(&aud,&p2,6);
@@ -1407,12 +1481,10 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
  }
 #endif
  if (v==15) {   /* the viewer's AUDIO leaves during the change: DEPARTED, nothing picked after it */
-  uint32_t seen[8];
-  unsigned n;
   p2.action = UB_AI_PICK; p2.state = (struct ub_ai_status){0};
   audio_event(&aud,&p2,6);   /* the pick is queued when the viewer presses AUDIO */
   CHECK(h->action == AC_PICK);
-  CHECK(!walk(7,4,3,4,seen,&n) && h->mark);
+  CHECK(!viewer_change(1) && h->mark);
   start(0); ub_ah_announce(1);
   mute_play(h,1);
   CHECK(ub_ah_status(h).actual == UB_AI_DISC && ub_ah_status(h).reason == UB_AI_DEPARTED && !ub_ah_status(h).pending);
@@ -1429,9 +1501,10 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
  for (int i=0; i<200 && pue_calls < 2; i++) {
   mute_play(h,1);
   while (ub_aud_io_pass(&aud)) {}
-  CHECK(applying(h,1));
+  if (pue_calls<2) CHECK(applying(h,1));
  }
  CHECK(pue_calls == 2 && pue_data[0] == 4);   /* one select, reserve to reserve: the change itself */
+ CHECK(ub_ah_status(h).active==2 && ub_ah_status(h).actual==UB_AI_UNKNOWN && ub_ah_status(h).pending==UB_AI_PICK);
  CHECK(h->mute && aud.bind[0].plan->muted);
  uint64_t fed = h->facts.fed;
  io_auto = 1;
@@ -1448,7 +1521,7 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
  if (v==23) {   /* the change closes the old file's lane: its child exits on EOF; no cause, no disc */
   const struct ub_aud_raw *was = aud.bind[0].plan->ctx;
   while (ub_aud_io_pass(&aud)) {}
-  CHECK(!was->lane && !aud.bind[0].plan->res.mem && !h->core.bound[0].cause && pue_calls == 2 && applying(h,1));
+  CHECK(!was->lane && !aud.bind[0].plan->res.mem && !h->core.bound[0].cause && pue_calls == 2 && ub_ah_status(h).active==2 && ub_ah_status(h).actual==UB_AI_UNKNOWN);
   return;
  }
 #endif
@@ -1476,12 +1549,31 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
   CHECK(h->facts.fed != f0 && !h->mute && !h->core.bound[1].cause && pue_calls == 2 && playing(h,2));
   return;
  }
+ if (v==32) {   /* taken back between the select and its START, and engage cannot read the previous file again: silence has an end */
+  struct ub_ai_topic p3 = p2;
+  p3.h.rev = 3; p3.keep = 1; p3.action = UB_AI_CANCEL; p3.state = (struct ub_ai_status){0};
+  audio_event(&aud,&p3,6);
+  p3.h.rev = 4; p3.action = UB_AI_NONE; p3.state = (struct ub_ai_status){.pending=UB_AI_PICK};
+  audio_event(&aud,&p3,6);
+  CHECK(h->mute && h->ack==4 && aud.bind[1].plan->muted);
+  start(3); (void)open_r(1,0);
+  CHECK(start_el(1,0));
+  ub_ah_announce(4);
+  int n = 0;
+  while (n<400 && h->mute) { mute_play(h,1); n++; }
+  CHECK(n>290 && n<320 && !h->ack && h->reason==UB_AI_STALLED);
+  for (int i=0; i<60 && pue_calls==2; i++) mute_play(h,1);
+  CHECK(pue_calls==3 && pue_data[0]==2);
+  start(1); l1_state=4; ub_ah_announce(2); mute_play(h,1);
+  CHECK(ub_ah_status(h).actual==UB_AI_DISC && ub_ah_status(h).reason==UB_AI_STALLED);
+  return;
+ }
  start(3);
  uint32_t r2 = open_r(1,0);
  CHECK(start_el(1,0));
  ub_ah_announce(4);
  mute_play(h,1);
- CHECK(applying(h,1) && h->mute);   /* serving, but no file AU of revision 2 yet */
+ CHECK(ub_ah_status(h).active==2 && ub_ah_status(h).actual==UB_AI_UNKNOWN && ub_ah_status(h).pending==UB_AI_PICK && h->mute);   /* serving, but no file AU of revision 2 yet */
  if (v==26) {   /* revision 2's binding fails before its first file AU: the disc returns, nothing stays pending */
   pthread_mutex_lock(&aud.mtx); aud.bind[1].plan->failed = 1; ub_ah_changed(h); pthread_mutex_unlock(&aud.mtx);
   for (int i=0; i<8 && ub_ah_status(h).actual != UB_AI_DISC; i++) {
@@ -1506,9 +1598,9 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
   CHECK(h->facts.fed != f0 && !h->mute && playing(h,2));   /* it is heard until revision 3 is ready */
   return;
  }
- if (v==21) {   /* and that one is selected before revision 2's first file AU: what was heard last stays revision 1 */
+ if (v==21) {   /* and that one is selected before revision 2's first file AU: the new mute follows the new binding */
   ub_ah_mute(&aud,0);
-  CHECK(h->mute == h->core.life.binding && h->mute_rev == 1 && aud.bind[1].plan->muted);
+  CHECK(h->mute == h->core.life.binding && ub_ah_status(h).active == 2 && aud.bind[1].plan->muted);
   return;
  }
  io_auto = 1;
@@ -1769,7 +1861,7 @@ static void audio_return(int lost, int format) {
  }
  if (lost==60 || lost==61) {
   if (lost==61) CHECK(!pue_calls && ub_ah_status(h).reason==UB_AI_SETTING && !ub_ah_status(h).pending);
-  else CHECK(pue_calls==1 && pue_data[0]==3 && !ub_ah_status(h).reason && h->waiting.route==1 && h->waiting.channels==5 &&
+  else CHECK(pue_calls==1 && pue_data[0]==3 && !ub_ah_status(h).reason && h->waiting.route==1 && h->waiting.channels==6 &&
              h->waiting.objects==(UB_AI_PCM|UB_AI_AUTO_PCM|UB_AI_AUTO_FILE));
   goto done;
  }
@@ -1788,6 +1880,7 @@ static void audio_return(int lost, int format) {
  }
  CHECK(pue_calls==1 && pue_data[0]==3 && pue_held && h->core.a.claim);
  if (!h->core.a.claim) goto done;
+ CHECK(ub_ah_status(h).active==t.h.rev && ub_ah_status(h).actual==UB_AI_UNKNOWN);
 #ifdef UB_FLAC_SUITE
  if (format==5 || format==6) {
   const struct ub_aud_plan *p=aud.bind[0].plan;
@@ -1811,7 +1904,6 @@ static void audio_return(int lost, int format) {
   CHECK(p && p->coding==0x81 && p->presentation==6 && p->fs==1 && p->fmt->desc);
   CHECK(p && p->st.sid==0xfd && p->st.ext==0x71 && p->end==(format==7 ? RAW_TWO : 300)*2880);
  }
- if (lost==10) h->mark = (uint64_t)7<<32 | 1;   /* a press older than this binding */
  start(2);
  uint32_t reader = open_r(0,0);
  CHECK(start_el(0,0));
@@ -1834,11 +1926,9 @@ static void audio_return(int lost, int format) {
  if (lost>=11) { mute_flow(lost,h,&t,reader); goto done; }
  if (lost>=8) {
   /* Leaving the confirmed external track for disc track 1: the viewer's AUDIO press (marked by the
-   * hook), a disc program's own change (no mark), or a mark from before this binding. */
-  uint32_t seen[8];
-  unsigned n;
+   * hook) or a disc program's own change (no mark). */
   CHECK(!h->mark && h->external == t.h.rev);
-  if (lost==8) CHECK(!walk(7,4,3,4,seen,&n) && h->mark);
+  if (lost==8) CHECK(!viewer_change(1) && h->mark);
   start(0); ub_ah_announce(1);
   host_sample(300000,128,7,13500,1,0);
   CHECK(ub_ah_status(h).actual==UB_AI_DISC && !ub_ah_status(h).pending && !h->mark && !h->external);
@@ -1888,28 +1978,21 @@ static void audio_return(int lost, int format) {
   host_sample(select_at,112+i*16,7+i/10,13500+(i/10)*22522,1,0);
  }
  CHECK(pue_calls==2 && pue_data[0]==2 && h->core.a.claim);
- if (off_mark) h->mark = (uint64_t)7<<32 | 2;   /* Helper's own return is no departure */
+ if (off_mark) h->mark = aud.cur_epoch;   /* Helper's own return is no departure */
  start(1);
  l1_state = 4;
  ub_ah_announce(2);
  host_sample(11600000,320,9,40522,1,0);
  CHECK(ub_ah_status(h).actual==UB_AI_DISC && !ub_ah_status(h).pending);
  CHECK(ub_ah_status(h).reason==(lost ? UB_AI_LOST : UB_AI_OK));
+ if (off_mark) CHECK(!h->mark);
 done:
  aud.stock = &fake;
  ub_original_aud_user_event = NULL;
  pue_rc = 0x91000001u;
 }
 #ifdef UB_FLAC_SUITE
-/* A resumed title: stock restored PSR1 to our reserve 0 (stream 3 of discs 1..2) with nothing bound in this process
- * (Proc_ResumePlay 0x74f78 -> 0x9ab1c writes the PSRs before it starts anything). The recall moves to the free
- * reserve with the existing BIND and SELECT; a stated end, Off or no engage returns to the carried disc stream.
- * v: 1 paused, then Play; 2 a BD-J title (stock starts disc stream 1 and plays briefly,
- * so the title clock runs, then pauses; no PSR restore); 3 unpaused (START before
- * the plan); 4 a disc program sets PSR1 to stream 1 before Play; 5 the viewer's AUDIO to stream 1 while paused;
- * 6 the same press before the RECALL comes; 7 Off; 8 the recall fails (LOST); 9 engage states no recall; 10 no
- * engage; 11 60 s paused, then 60 s playing with no word from engage; 12 Off with nothing carried (stream 1);
- * 13 Off with stream 2 carried; 14 the previous load carried stream 2, the new load has no engage: stream 1. */
+/* Recall from disc, including a raw file whose scan finishes during pause. */
 static int64_t rs_at;
 static uint32_t rs_first, rs_seen, rs_why, rs_f3;   /* the first select's stream and the reason then; selects applied;
                                                      * rs_f3: the title clock's record count, it stands in pause */
@@ -1934,8 +2017,7 @@ static void resume_flow(int v) {
  mm_open_id = 7;
  CHECK(!ub_hook_avl_avd_open(0));
  stick_begin();
- /* The FLAC fixture decodes to PCM and binds only with the title clock, which a paused resume lacks. A WAV
-  * plays native and binds without it (ub_aud_position). */
+ /* Both the decoded FLAC and native WAV need a known place before binding. */
  const char *path = v==2 ? "Film.flac" : "Film.wav";
  uint32_t size = v==2 ? fixture(path,16) : stick_wav(path,1920,1,1);
  stick_end();
@@ -1951,7 +2033,7 @@ static void resume_flow(int v) {
  rs_at = 0; rs_first = rs_seen = rs_why = rs_f3 = 0;
  struct ub_ai_topic t = {.h={.boot=3,.media=3,.rev=1,.pid=4,.birth=5,.load=1,.disc={1},.edition={2}},
                          .action=UB_AI_RECALL,.size=size,.path=(const uint8_t *)path,.length=(uint16_t)strlen(path),
-                         .route=(uint8_t)(v==2 ? 1 : 2),.back=(uint8_t)(v==12 ? 0 : v==13 || v==14 ? 2 : 1)};
+                         .route=(uint8_t)(v==2 ? 1 : 2)};
  memcpy(aud.disc_id,"01000000000000000000000000000000",33);
  aud.edition[0] = 2;
  ub_ufs_media_put(t.volume,&tmedia);
@@ -1959,119 +2041,38 @@ static void resume_flow(int v) {
  struct ub_ai_topic none = t;   /* engage's word without a pick: rev 0, or an ended revision */
  none.action = UB_AI_NONE; none.h.rev = 0;
  audio_event(&aud,&none,6);
- if (v==14) {                                     /* a new playlist load; its own topic never comes (no engage) */
-  CHECK(h->carried==2);
-  load(1,2);
-  aud.edition[0] = 2;                             /* as the IFO hook sets it for the new load (audio_hooks.c) */
-  audio_event(&aud,&none,6);                      /* the old load's topic: it starts the new load, nothing more */
-  CHECK(!h->carried);
- }
- if (v==2) { start(0); ub_ah_announce(1); rs_pass(2,1); }   /* BD-J: disc stream 1 plays briefly, then pauses */
- else ub_ah_announce(3);                          /* the restored PSR1: our reserve 0, nothing bound */
- if (v==3) { start(2); rs_pass(2,1); }            /* unpaused: stock starts the unbound reserve at once */
- if (v==6 || v==5) {
-  rs_pass(1,v==3);
-  h->mark = (uint64_t)7<<32 | 1;                  /* the viewer's AUDIO from our reserve to stream 1 (ub_ac_key AC_MARK) */
-  ub_ah_announce(1);
- }
- if (v==6) {                                       /* the press meets its disc START before the RECALL comes */
-  start(0); rs_pass(2,1);
-  CHECK(h->departed && !pue_calls);
- }
- if (v==8) t.size++;                             /* the file changed since: its admission refuses it (LOST) */
- if (v!=9 && v!=10 && v!=11 && v!=14) audio_event(&aud,&t,6);
- if (v==6) {
-  rs_pass(4,1);
-  CHECK(!pue_calls && h->last_rev==1 && ub_ah_status(h).reason==UB_AI_DEPARTED && !ub_ah_status(h).pending);
-  goto done;
- }
- rs_pass(4,v==3);                                  /* paused: nothing is bound or selected until Play */
- if (v==1) CHECK(ub_ah_status(h).pending == UB_AI_PICK && report_body(h,t.h).film == 1);
- if (v==2) {                                       /* the clock runs in pause: offered from disc, still nothing bound */
+ start(0); ub_ah_announce(1); rs_pass(2,1);
+ audio_event(&aud,&t,6);
+ rs_pass(4,0);
+ if (v==2) {
   CHECK(h->core.a.id && h->core.a.action==AC_PICK && h->core.a.from.stream==1 && !pue_calls &&
         !aud.bind[0].plan && !aud.bind[1].plan && rs_f3);
   rs_pass(4,0);
  }
- if (v==4) CHECK(!disc_change(1,1,0));            /* an HDMV program's SetStream to stream 1 while the recall waits: held */
- if (v==11) {
-  rs_pass(1200,0);                                /* 60 s paused */
-  CHECK(!pue_calls && !ub_ah_status(h).reason);
- }
- if (v==16) {   /* the scan ends while the film is still paused: Play goes straight to external audio. The title
-                     * clock has run already, as after a BD-J resume, which plays briefly before it pauses */
-  start(2);
-  rs_f3 = 5;
+ if (v==15 || v==16) {
   for (int i=0; i<40 && !h->candidate; i++) rs_pass(1,0);
   CHECK(h->candidate && !pue_calls);
-  pthread_mutex_lock(&aud.mtx); h->candidate->res.from = h->candidate->res.to = UB_RES_NONE; h->candidate->res.waits = 1; pthread_mutex_unlock(&aud.mtx);
+  pthread_mutex_lock(&aud.mtx);
+  h->candidate->res.from = h->candidate->res.to = UB_RES_NONE;
+  h->candidate->res.waits = 1;
+  pthread_mutex_unlock(&aud.mtx);
   worker_stands = 1;
-  rs_pass(10,0);
-  CHECK(!h->core.a.bridge && h->candidate);
+  rs_pass(10,v==15);
+  CHECK(!h->core.a.bridge && h->candidate && !pue_calls && ub_ah_status(h).pending==UB_AI_PICK);
   worker_stands = 0;
-  rs_pass(4,0);                                   /* its reserve fills in the pause */
+  rs_pass(4,0);
   CHECK(!pue_calls && h->candidate);
-  rs_pass(6,1);
-  CHECK(rs_first == 4);
-  goto done;
- }
- if (v==15) {   /* the recalled raw file is still being scanned at the resume point: the disc plays meanwhile */
-  start(2);
-  for (int i=0; i<40 && !h->candidate; i++) { pue_rc = 0; rs_pass(1,0); }
-  CHECK(h->candidate && !pue_calls);
-  pthread_mutex_lock(&aud.mtx); h->candidate->res.from = h->candidate->res.to = UB_RES_NONE; h->candidate->res.waits = 1; pthread_mutex_unlock(&aud.mtx);
-  worker_stands = 1;
-  rs_pass(4,1);
-  CHECK(pue_calls==1 && rs_first==1 && ub_ah_status(h).pending==UB_AI_PICK && !ub_ah_status(h).reason && h->candidate);
-  goto done;
- }
- if (v!=3 && v!=2) {                               /* Play: stock starts what PSR1 names (BD-J: it only unpauses) */
-  start(v==5 ? 0 : 2);
-  rs_pass(1,1);
- }
- if (v==5) {
-  rs_pass(6,1);
-  CHECK(!pue_calls && h->departed && ub_ah_status(h).reason==UB_AI_DEPARTED && !ub_ah_status(h).pending &&
-        ub_ah_status(h).actual==UB_AI_DISC);
-  goto done;
- }
- if (v==7 || v==12 || v==13) { t.h.rev = 2; t.action = UB_AI_OFF; audio_event(&aud,&t,6); }   /* Off, unbound reserve */
- if (v==9) { none.h.rev = 1; none.state = (struct ub_ai_status){.reason=UB_AI_LOST}; audio_event(&aud,&none,6); }
- if (v==10 || v==14) ub_ac_link(&h->core,AC_DETACHED);
- if (v==11) {
-  rs_pass(1200,1);                                /* 60 s playing on the unbound reserve, engage silent */
-  CHECK(!pue_calls && !ub_ah_status(h).reason && h->core.life.stream==3);
-  goto done;
  }
  rs_pass(10,1);
- if (v>=7 && v!=11) {                              /* back to the carried disc stream, with the stated reason */
-  CHECK(pue_calls==1 && rs_first==(v==13 ? 2u : 1u) && ub_ah_status(h).actual==UB_AI_DISC && !ub_ah_status(h).pending);
-  CHECK(ub_ah_status(h).reason==(v==7 || v==12 || v==13 ? UB_AI_OK : UB_AI_LOST));
-  goto done;
- }
- /* the pick moves to the free reserve: from our unbound reserve 0 (stream 3) to reserve 1 (stream 4); from a disc
-  * stream (v 2) to reserve 0. The first select is the decision; its serving START is the select path's own (the
-  * stub stock starts no reserve). */
- CHECK(rs_seen && rs_first==(v==2 ? 3u : 4u) && !rs_why);
-done:
+ CHECK(rs_seen && rs_first==3 && !rs_why);
  aud.stock = &fake;
  ub_original_aud_user_event = NULL;
  pue_rc = 0x91000001u;
 }
-static void resume_moves_to_free_reserve(void) { resume_flow(1); }
 static void reap_source(void);   /* the decoded plan's child (flac_test.c) */
 static void resume_bdj_paused_clock(void) { resume_flow(2); reap_source(); }
-static void resume_unpaused_selects_free_reserve(void) { resume_flow(3); }
-static void resume_hdmv_program_held(void) { resume_flow(4); }
-static void resume_audio_departs(void) { resume_flow(5); resume_flow(6); }
-static void resume_off_returns(void) { resume_flow(7); }
-static void resume_recall_impossible(void) { resume_flow(8); }
-static void resume_no_recall_returns(void) { resume_flow(9); }
-static void resume_no_link_returns(void) { resume_flow(10); }
-static void resume_waits_for_engage(void) { resume_flow(11); }
-static void back_carried_fallback(void) { resume_flow(12); resume_flow(13); }
 static void scan_resumed(void) { resume_flow(15); }
 static void scan_resumed_paused(void) { resume_flow(16); }
-static void carried_resets_at_load(void) { resume_flow(14); }
 /* Replay a recorded BD-J title with Helper. The stock stub starts disc stream 1 briefly, advancing
  * the title clock. BD-J pauses and engage sends RECALL. Play follows after 54 s in pause. There is no
  * PSR restore (Proc_ResumePlay runs for HDMV titles only). The stub models the following stock
@@ -2081,15 +2082,8 @@ static void carried_resets_at_load(void) { resume_flow(14); }
  * In this sequence AUDIO during pause only opens the stock banner (no _AUDIO_CNG).
  * Cases by v: 1 normal resume, 2 stock pauses again between Helper's poll and its claim at the gate.
  * Both happen on one thread in one pass. The request never reaches stock. The pick ends in a stated
- * refusal on the disc, as for a bound origin in host_dispatch. In case 3 the disc requests
- * BD-J ChangeAudio(1) shortly after external playback starts (0.3-1.3 s, [PCE]id=2,sp=100). Helper holds it.
- * 4 the pick arrives while playing and its reserve is bound, then stock pauses before the select; 5 the disc's program
- * asks for disc stream 2 while the pick prepares in pause: held, PSR1 stays 1; 6 after Helper's select a change to
- * disc stream 1 reaches stock before the reserve's START (the lock's one-pass window): the judge settles MOVED, and
- * its line says so; 7 the viewer's AUDIO (pce 3, disc 1 to 2) while the pick prepares in play: it passes, and the
- * pick tracks the new stream (see follows()). In case 8 engage reports a pending pick while reading the file header.
- * The disc is playing and the PICK has yet to reach BDV. Helper holds a program change until engage disconnects.
- * The next pass discards the stale report and lets the program change through. */
+ * refusal on the disc, as for a bound origin in host_dispatch. Case 4 binds before pause, 6 loses the
+ * native start, 7 follows the viewer to a new disc source before selecting. */
 static uint32_t bj_def, bj_live, bj_f3, bj_x, bj_moved;
 static int64_t bj_at;
 static char bj_dec[256];
@@ -2134,6 +2128,7 @@ static void bj_pass(int n, int play) {
   }
  }
 }
+static void disc_to_five(void) { start(4); ub_ah_announce(5); }
 static void bdj_flow(int v) {
  reset();
  decoder_setup();
@@ -2151,11 +2146,10 @@ static void bdj_flow(int v) {
  aud.stock = &stock_test;
  ub_original_aud_user_event = bj_pue;
  pue_rc = pue_calls = 0;
- bj_def = bj_live = bj_f3 = 0; bj_x = 4500; bj_at = 0; bj_dec[0] = 0; select_lines = held_lines = 0; native_log[0] = 0;
- held_log[0] = 0;
+ bj_def = bj_live = bj_f3 = 0; bj_x = 4500; bj_at = 0; bj_dec[0] = 0; select_lines = 0; native_log[0] = 0;
  bj_moved = v == 6;
  struct ub_ai_topic t = {.h={.boot=3,.media=3,.rev=1,.pid=4,.birth=5,.load=1,.disc={1},.edition={2}},
-                         .action=UB_AI_RECALL,.size=size,.path=(const uint8_t *)"Film.wav",.length=8,.route=2,.back=1};
+                         .action=UB_AI_RECALL,.size=size,.path=(const uint8_t *)"Film.wav",.length=8,.route=2};
  memcpy(aud.disc_id,"01000000000000000000000000000000",33);
  aud.edition[0] = 2;
  ub_ufs_media_put(t.volume,&tmedia);
@@ -2165,22 +2159,28 @@ static void bdj_flow(int v) {
  audio_event(&aud,&none,6);
  start(0); ub_ah_announce(1);                     /* 849.9: stock starts disc stream 1 */
  bj_pass(2,1);                                    /* 850.255: it plays briefly: the title clock runs */
- if (v == 8) {
-  struct ub_ai_topic p = none;
-  p.h.rev = 1; p.state = (struct ub_ai_status){.pending=UB_AI_PICK};
-  audio_event(&aud,&p,6);
-  bj_pass(1,1);
-  CHECK(h->ack == 1 && !h->action && !h->core.a.id && !h->mute && !disc_change(2,2,1));
-  ub_ac_link(&h->core,AC_DETACHED);
-  bj_pass(1,1);
-  CHECK(h->ack == 1 && disc_change(2,2,1));
-  goto bj_done;
+ if (v == 9 || v == 10) {
+  audio_event(&aud,&t,6);
+  for (int i=0; i<10 && !aud.bind[0].plan; i++) bj_pass(1,1);
+  CHECK(aud.bind[0].plan && !pue_calls);
+  if (v == 9) {
+   struct ub_ac_effect e = ub_ac_poll(&h->core);
+   CHECK(e.op == AC_SELECT);
+   disc_to_five();
+   CHECK(!ub_ah_dispatch(&aud,&e) && h->core.a.id && !pue_calls);
+  } else gate_script = disc_to_five;
+  bj_pass(20,1);
+  CHECK(!gate_script && pue_calls==1 && h->core.bound[0].back==5 && ub_ah_status(h).actual==UB_AI_EXTERNAL);
+  aud.stock=&fake;
+  ub_original_aud_user_event=NULL;
+  pue_rc=0x91000001u;
+  return;
  }
  if (v == 4 || v == 7) {
   audio_event(&aud,&t,6);
   for (int i=0; i<10 && !aud.bind[0].plan; i++) bj_pass(1,1);
   CHECK(aud.bind[0].plan && !pue_calls);
-  if (v == 7) CHECK(disc_change(3,2,1));          /* the viewer's AUDIO passes the lock */
+  if (v == 7) { start(1); ub_ah_announce(2); }
  }
  bj_pass(2,0);                                    /* 850.26: BD-J pauses; the clock's record count stays */
  if (v != 4 && v != 7) audio_event(&aud,&t,6);    /* 850.3: engage's RECALL */
@@ -2192,12 +2192,6 @@ static void bdj_flow(int v) {
  clk += 54000; bj_at += 54000000;                 /* 54 s paused */
  bj_pass(2,0);
  CHECK(!pue_calls);
- if (v == 5) {                                    /* the disc program asks for stream 2 in pause: held */
-  CHECK(!disc_change(2,2,0));
-  bj_pass(2,0);
-  CHECK(!pue_calls && h->core.a.from.stream == 1 && h->core.view.announced == 1 && held_lines &&
-        !strcmp(held_log,"audio disc change held pce=2 stream=2 count=1"));
- }
  if (bj_def) {                                    /* Play with a deferred change: the full restart (0xf5898, 0x1142fc) */
   uint32_t r = bj_def-aud.load[aud.cur].n_d-1u;
   bj_def = 0;
@@ -2230,34 +2224,25 @@ static void bdj_flow(int v) {
   }
   struct ub_ai_status s = ub_ah_status(h);
   CHECK(s.actual == UB_AI_EXTERNAL && !s.pending && !s.reason);
-  if (v == 3) {                                    /* the disc's BD-J ChangeAudio(1) during external playback: held */
-   CHECK(!disc_change(2,1,1));
-   bj_pass(60,1);
-   s = ub_ah_status(h);
-   CHECK(pue_calls == 1 && select_lines == 1 && s.actual == UB_AI_EXTERNAL && !s.pending && !s.reason &&
-         !h->departed && !strcmp(held_log,"audio disc change held pce=2 stream=1 count=1"));
-  }
+
  }
-bj_done:
  aud.stock = &fake;
  ub_original_aud_user_event = NULL;
  pue_rc = 0x91000001u;
 }
+static void disc_before_dispatch(void) { bdj_flow(9); }
+static void disc_before_claim(void) { bdj_flow(10); }
 static void resume_bdj_run4_replay(void) { bdj_flow(1); }
 static void resume_bdj_paused_at_claim(void) { bdj_flow(2); }
-static void resume_bdj_program_held_after_a(void) { bdj_flow(3); }
 static void resume_bdj_bound_then_paused(void) { bdj_flow(4); }
-static void resume_bdj_program_held_in_pause(void) { bdj_flow(5); }
 static void resume_bdj_program_during_switch(void) { bdj_flow(6); }
 static void resume_bdj_viewer_audio_preparing(void) { bdj_flow(7); }
-static void resume_bdj_engage_prepares(void) { bdj_flow(8); }
 #endif
 static void wav_paused_off(void) { audio_return(0,0); }
 static void wav_source_lost(void) { audio_return(1,0); }
 static void wav_rebind_status(void) { audio_return(6,0); }
 static void audio_departure(void) { audio_return(8,0); }
 static void program_departure(void) { audio_return(9,0); }
-static void stale_mark(void) { audio_return(10,0); }
 static void helper_return(void) { off_mark = 1; audio_return(0,0); off_mark = 0; }
 static void mute_change(void) { audio_return(11,0); }
 static void scan_newer(void) { audio_return(42,2); }
@@ -2313,7 +2298,7 @@ static void mute_scope_retire(void) { audio_return(13,0); }
 static void off_during_pending(void) { audio_return(14,0); audio_return(29,0); }
 static void audio_departure_during_mute(void) { audio_return(15,0); }
 static void mute_superseded_pick(void) { audio_return(16,0); }
-static void mute_deadline(void) { audio_return(17,0); }
+static void mute_deadline(void) { audio_return(17,0); audio_return(31,0); audio_return(32,0); }
 static void mute_selection_off(void) { audio_return(18,0); }
 static void mute_second_change(void) { audio_return(20,0); audio_return(21,0); }
 static void wav_read_error(void) { audio_return(2,0); }

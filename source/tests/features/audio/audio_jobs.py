@@ -18,6 +18,7 @@
   audio_ctl, audio_ctl_arm   playback transitions, including recorded pauses, seeks and stalls
   audio_walk         walk/walk.py: the whole chain (reader, worker, controller, engage, page client, decoder child) through directed and
                      random evenings of a viewer in virtual time, over generated tracks
+  samples_test       tests/features/audio/samples.py: the samples' one copy on WSL's own disk, from which every job reads them
   wav_test, wav_arm           WAV grammar with FFmpeg input
   cbr_test, cbr_arm           native LPCM layout, coded frame checks and silence generation
 
@@ -39,7 +40,7 @@ CLIP_SOURCES = ['features/audio/clip/geometry.c', 'features/audio/clip/grammar.c
 IO_SOURCES = ['platform/store/volume.c', 'platform/store/ident.c', 'platform/os/fs.c', 'features/subtitles/helper/disc_id.c']
 TEST = 'tests/features/audio/clip_test.c'
 IFO_HOST = 'tests/hosts/bdv/audio_ifo_host.c'      # Helper's IFO open and size hooks as a host library for clip_stock_parse
-STOCK_HOOKS = ['hosts/bdv/audio.c', 'hosts/bdv/audio_hooks.c', 'tests/hosts/bdv/audio_stock_arm.c']   # the payload's own hooks for ARM, and their state
+STOCK_HOOKS = ['hosts/bdv/audio.c', 'hosts/bdv/audio_hooks.c', 'tests/hosts/bdv/audio_stock_arm.c', *CLIP_SOURCES[:3]]   # the payload's own hooks for ARM, and their state
 ARMF = '-mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror -Wno-unused-function -fno-strict-aliasing'
 
 
@@ -162,15 +163,6 @@ def jobs(R):
                 R.gate_skip(name, 'missing audio replay, set UB820_AUDIO_RUN_A')
                 return True
             cmd = f'python3 tests/hosts/bdv/audio_ctl_trace.py {shlex.quote(R.linux(path))} {exe}.trace && {cmd} {exe}.trace'
-        # the recorded Helper 1.82 AUDIO press (hook_pair): read the console log in place
-        if not cases[0] or 'hook_pair' in cases:
-            pair = os.environ.get('UB820_AUDIO_PAIR')
-            if not pair or not Path(pair).is_file():
-                R.gate_skip(name + ' hook_pair', 'missing the recorded AUDIO press, set UB820_AUDIO_PAIR')
-                if cases[0] == 'hook_pair' and len(cases) == 1:
-                    return True
-            else:
-                cmd = f'export UB820_AUDIO_PAIR={shlex.quote(R.linux(pair))} && {cmd}'
         return run_audio(name, cc, flags, name, cmd, 'audio_test passed')
 
     def audio_tsan():
@@ -236,6 +228,15 @@ def jobs(R):
         print(name + (' passed' if good else ' FAILED\n' + out[-6000:]))
         return good
 
+    def media(var, folder):
+        # The samples' copy on WSL's own disk (samples.py); the job stops here when it cannot be made.
+        return f' && {var}=$(python3 tests/features/audio/samples.py {shlex.quote(R.linux(folder))}) && export {var}'
+
+    def samples_test():
+        rc, out = R.sh('python3 tests/features/audio/samples_test.py')
+        print(out[-3000:].rstrip())
+        return not rc and 'samples_test passed' in out.splitlines()
+
     def flac(arm):
         name='flac_arm' if arm else 'flac_test'
         ff=R.ffmpeg_prefix('arm' if arm else 'host')
@@ -252,23 +253,23 @@ def jobs(R):
         cases=os.environ.get('UB820_TEST_CASE','').split(',')
         env=''
         if corpus and sample(corpus,'ac3-5.0.ac3').is_file():
-            env='UB820_AUDIO_CORPUS='+shlex.quote(R.linux(corpus))+' '
+            env=media('UB820_AUDIO_CORPUS',corpus)
         elif not cases[0] or set(cases)&{'resume_crash','resume_anth','resume_stereo','resume_spheres','tempo_movie','real_ac3','pcm_lead','real_dts','real_thd','thd_join','thd_resume','real_dtsx','real_ddp','named_coded',
-                                       'raw_pcm_seek','raw_switch_both_ways','raw_damage_then_jump','raw_junk_head_pcm','raw_other_file','scan_real_child','keep_real_child','keep_real_ends',
+                                       'raw_pcm_seek','raw_switch_both_ways','raw_damage_then_jump','raw_junk_head_pcm','scan_real_child','keep_real_child','keep_real_ends',
                                        'auto_outputs','auto_not_asked','cuts_play_pcm','recall_auto_pcm'}:
             R.gate_skip(name+' real layouts','set UB820_AUDIO_CORPUS (the files flac_fixture.py names)')
         # A real FAAC stream for the raw resync cases, as pcm_source finds it.
         pcm=os.environ.get('UB820_PCM_CORPUS')
         if pcm and sample(pcm,'faac.aac').is_file():
-            env+='UB820_PCM_CORPUS='+shlex.quote(R.linux(pcm))+' '
+            env+=media('UB820_PCM_CORPUS',pcm)
         elif not cases[0] or set(cases)&{'seek_index','raw_reader'}:
             R.gate_skip(name+' FAAC resync','set UB820_PCM_CORPUS (faac.aac)')
         cin=os.environ.get('UB820_CIN_CORPUS')
         if cin and sample(cin,'multi.mkv').is_file() and sample(cin,'long.mkv').is_file():
-            env+='UB820_CIN_CORPUS='+shlex.quote(R.linux(cin))+' '
+            env+=media('UB820_CIN_CORPUS',cin)
         elif not cases[0] or 'cold_chase' in cases:
             R.gate_skip(name+' cold chase','set UB820_CIN_CORPUS (multi.mkv, long.mkv)')
-        cmd+=f' && {env}python3 tests/features/audio/flac_fixture.py {exe} && '+env+('qemu-arm -cpu cortex-a9 ' if arm else '')+exe+' '+exe
+        cmd+=env+f' && python3 tests/features/audio/flac_fixture.py {exe} && '+('qemu-arm -cpu cortex-a9 ' if arm else '')+exe+' '+exe
         rc,out=R.sh(cmd+'; exit $?')
         if rc: print(name, 'exit code',rc)
         if rc and 'error:' in out:
@@ -295,7 +296,8 @@ def jobs(R):
             local=[case for case in ('layouts','rates','lossy') if not cases[0] or case in cases]
             if not local: return True
             select='UB820_TEST_CASE='+','.join(local)+' '
-        rc,out=R.sh(cmd+' && '+select+'python3 tests/features/audio/pcm_source.py '+exe+' '+arch+' '+shlex.quote(R.linux(corpus))+'; exit $?')
+        cmd+=media('UB820_PCM_CORPUS',corpus) if corpus.is_dir() else ' && UB820_PCM_CORPUS=missing'
+        rc,out=R.sh(cmd+' && '+select+'python3 tests/features/audio/pcm_source.py '+exe+' '+arch+' "$UB820_PCM_CORPUS"; exit $?')
         if rc and 'error:' in out: print(name+' BUILD FAILED')
         print(name,out)
         return not rc and 'pcm_source passed' in out.splitlines()
@@ -307,7 +309,7 @@ def jobs(R):
         print(out[-9000:].rstrip())
         return not rc and 'audio_walk passed' in out
 
-    return [('audio_walk', audio_walk), ('pcm_source',lambda: pcm_source(False)),('pcm_source_arm',lambda: pcm_source(True)),
+    return [('samples_test', samples_test), ('audio_walk', audio_walk), ('pcm_source',lambda: pcm_source(False)),('pcm_source_arm',lambda: pcm_source(True)),
             ('flac_test',lambda: flac(False)),('flac_arm',lambda: flac(True)),
             ('audio_ctl', lambda: controller(False)), ('audio_ctl_arm', lambda: controller(True)),
             ('wav_test', lambda: wav(False)), ('wav_arm', lambda: wav(True)),

@@ -46,9 +46,8 @@ static unsigned generator(const struct ub_aud_tuple *t) {
  if (c!=t->structure.coding || t->sid!=0xfd || t->bits || (rate!=1 && rate!=4) ||
      t->ext!=(c==0x83 || (c==0x84 && !split) ? 0x72 : 0x71) || t->ext2!=(split ? 0x72 : 0)) return 0;
  if (c==0x81 || c==0x84) {
-  /* Supported channel modes, bit acmod*2+lfeon. AC-3: 1/0,
-   * 2/0, 2/0+LFE, 3/0+LFE, 3/1, 3/2, 3/2+LFE. DD+: 1/0, 2/0, 3/2+LFE. */
-  unsigned seen=c==0x81 ? 0xc4b4u : 0x8014u;
+  /* acmod*2+lfeon. AC-3 except dual mono. DD+ mono, stereo, 5.0 and 5.1. */
+  unsigned seen=c==0x81 ? 0xfffcu : 0xc014u;
   if (rate!=1 || k[2]>7 || k[3]>1 || !(seen>>(k[2]*2+k[3])&1) ||
       p!=(k[3] || k[2]>2 ? 6 : k[2]==1 ? 1 : 3)) return 0;
   if (c==0x81) return k[0]<38 && (k[1]==6 || k[1]==8) ? UB_AUD_GEN_AC3 : 0;
@@ -57,7 +56,10 @@ static unsigned generator(const struct ub_aud_tuple *t) {
  if (c==0x83) return k[0] && k[0]<=4 && (k[3]&1)==(rate==4) &&
    p==(k[3]&2 ? 1 : k[0]==1 ? 3 : 6) ? UB_AUD_GEN_THD : 0;
  unsigned mode=c==0x86 ? k[0] : k[1];
- if ((mode!=0 && mode!=2 && mode!=8 && mode!=9) || p!=(mode==0 ? 1 : mode==2 ? 3 : 6)) return 0;
+ unsigned lfe=c==0x86 ? k[1] : k[3];
+ if (!ub_dts_bed(mode) || lfe>2 || p!=ub_dts_presentation(mode,lfe)) return 0;
+ /* Bare DTS uses a subset of the beds available inside HD. */
+ if (c==0x82 && !(0xdcc31u>>(2*mode+!!lfe)&1)) return 0;
  if (c==0x86) return k[2]>=1 && k[2]<=2 && (k[3]==16 || k[3]==24) ? UB_AUD_GEN_XLL : 0;
  return k[0]==16 && k[2]==13 && rate==(k[4]==2 ? 4 : 1) &&
    (c==0x82 ? k[4]<=2 : c==0x85 && k[4]>=6 && k[4]<=8) ? UB_AUD_GEN_DTS : 0;

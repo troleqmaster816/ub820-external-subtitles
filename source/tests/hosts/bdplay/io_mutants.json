@@ -6,6 +6,13 @@
    "job": "io_test",
    "cases": ["io11"],
    "edits": [{"file": "features/subtitles/host/io.c", "old": "io.charged>=UB_PICK_BUDGET_MS", "new": "io.charged>=200u"}]
+  },
+  {
+   "name": "fds_count_early",
+   "what": "Count the descriptors while a joined thread is still leaving the process",
+   "job": "io_test",
+   "cases": ["io5"],
+   "edits": [{"file": "tests/hosts/bdplay/io_test.c", "old": "int n=0;io_gone();DIR", "new": "int n=0;DIR"}]
   }
  ]
 }

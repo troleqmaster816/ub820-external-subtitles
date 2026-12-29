@@ -195,7 +195,7 @@ struct ub_aud_stock {
  /* The gated select: ub_bdv_mm_enter(SELECT), then API_ProcessUserEvent 0x640b4 (MM id, 0x10, keytype 1: the AUDIO key's
   * press, {stream, 0}) for the 1-based stream, then the leave. 0 and *rc the call's return, -1 when the gate refused
   * (nothing selected), 1 when the fence failed with MMEX held, just before the request (ub_aud_fence_holds: nothing
-  * selected). Never with aud_mtx held. */
+  * selected), UB_AUD_SEL_SPEED if speed changed at the fence. Never with aud_mtx held. */
  int (*select)(uint32_t stream, const struct ub_aud_fence *f, uint32_t *rc);
 };
 
@@ -227,7 +227,7 @@ struct ub_aud_fmt {
 #define UB_AUD_STAND_MS 1500u             /* the film stands still: it may wait for us */
 #define UB_RES_TRIES 3u                   /* a pick the film has overtaken this often cannot be played here */
 #define UB_RES_NONE UINT32_MAX            /* from, to: there is no run; at: the place is not known yet */
-struct ub_aud_unit { uint32_t pos, timing, len; };   /* pos: its place in the ring; timing: TrueHD major << 16 | lead. Written once, before to passes it */
+struct ub_aud_unit { uint32_t pos, timing, len; };   /* pos in ring; timing: TrueHD major << 16 | lead; len 0: timed gap, no bytes. Immutable below to. */
 struct ub_aud_reserve {
  uint8_t *mem;                           /* the ring, then its first UB_AUD_CARRY_MAX bytes again: a unit is always in one piece */
  struct ub_aud_unit *unit;
@@ -236,7 +236,7 @@ struct ub_aud_reserve {
  uint32_t count;                         /* the track's end; UINT32_MAX: not known yet */
  uint32_t blind;                         /* the place waits is about; the way to any later one is not known either */
  uint32_t starts;                        /* how often stock has started this track; 0: not yet */
- uint32_t cuts;                          /* the starts and cuts of stock's sound when the run began: after another one the film may be elsewhere */
+ uint32_t cuts;                          /* the controller's move count when the run began */
  uint32_t due, lead;                     /* not started yet: the place of the film by which the run has to have caught up; how far ahead of the film the
                                           * next run begins, after one that did not */
  uint32_t silent;                        /* 90 kHz: silence given in a row because the units were late */
@@ -264,7 +264,7 @@ struct ub_aud_plan {
  uint8_t coding, presentation, fs;       /* format reported by the stream attribute getter */
  uint32_t media_gen;                     /* the stick attachment it was admitted on */
  uint64_t size;
- uint8_t channels;                       /* what the file's own header states */
+ uint8_t channels;                       /* the original: what its header states; PCM: what the decoder gives out */
  uint8_t substreams, objects;            /* objects: UB_AI_OBJECTS* of its first AU, a native route's */
  struct ub_thd_grid grid; /* fixed under aud_mtx at first coverage, before binding */
  int64_t end; /* exclusive 90 kHz end (0 until EOF) */
@@ -287,11 +287,13 @@ static inline int ub_aud_ran_out(const struct ub_aud_plan *p,int64_t film) {
 }
 /* Under aud_mtx. -1: dead, past the end, or too little before a run's end that nothing follows. 1: the sound from the film's place on
  * lies in memory, UB_RES_READY of it or all there is room for. */
-static inline int ub_aud_position(const struct ub_aud_plan *p,const struct ub_ac_view *v) {
+static inline int ub_aud_position(const struct ub_aud_plan *p,const struct ub_aud_host *h) {
  const struct ub_aud_reserve *s=&p->res;
- int64_t x=v->x-UB_AUD_SHIFT(p);
- if (p->failed || (p->end && x>=p->end) || ub_aud_ran_out(p,v->x+UB_RES_READY)) return -1;
- if (!v->clock_valid || !s->mem || (s->from && x-UB_RES_BEHIND<(int64_t)s->from*p->ticks)) return 0;   /* the worker's place, or it would begin again */
+ int64_t x=h->core.view.x-UB_AUD_SHIFT(p);
+ if (p->failed || (s->broken && s->to==UB_RES_NONE)) return -1;
+ if (!h->film_known) return 0;
+ if ((p->end && x>=p->end) || ub_aud_ran_out(p,h->core.view.x+UB_RES_READY)) return -1;
+ if (!s->mem || (s->from && x-UB_RES_BEHIND<(int64_t)s->from*p->ticks)) return 0;   /* the worker's place, or it would begin again */
  uint32_t at=x>0 ? (uint32_t)ub_clip_div((uint64_t)x,p->ticks,NULL) : 0;
  return at>=s->from && at<=s->to && (!s->owes || (s->to-at)*p->ticks>=UB_RES_READY);
 }
@@ -514,7 +516,7 @@ uint32_t ub_aud_names_find(struct ub_bdv_audio *a, uint32_t n);
  * names (2P from first) must still be free. Returns the load index, or UB_AUD_NONE (table full, names taken:
  * nothing changes). */
 uint32_t ub_aud_load_commit(struct ub_bdv_audio *a, const struct ub_clip_mpls *m, const struct ub_clip_geom *g, uint32_t first,
-                           uint32_t mm_id);
+                           uint32_t mm_id, uint32_t playlist);
 /* No free slot in the UB_AUD_LOADS table. A dead load can be reused once it is no longer current
  * and no open reader holds it. Its clip names remain reserved for the life of the process. */
 int ub_aud_loads_full(struct ub_bdv_audio *a);
@@ -626,7 +628,7 @@ void ub_aud_attempt_drop(struct ub_bdv_audio *a, uint32_t id);
  * one ended here that settles FAILED_START at the next judge: STALE when its load or MM session was replaced, also
  * when that happened inside the gate (the fence, checked again with MMEX held before the request), BUSY_WEDGED for an
  * Off while WEDGED). */
-enum { UB_AUD_SEL_DONE = 0, UB_AUD_SEL_BUSY = 1, UB_AUD_SEL_ENDED = 2 };
+enum { UB_AUD_SEL_SPEED = -2, UB_AUD_SEL_DONE = 0, UB_AUD_SEL_BUSY = 1, UB_AUD_SEL_ENDED = 2 };
 int ub_aud_select(struct ub_bdv_audio *a, uint32_t id);
 /* The judge: 1 and one receipt (the attempt's settlement, once), else 0. announced:
  * the getter index of the stream NotifyInfo shows current (UB_AUD_NONE: not known). *wake_at: the monotonic ms at which the

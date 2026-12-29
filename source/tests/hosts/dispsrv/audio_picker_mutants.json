@@ -1,6 +1,43 @@
 {
  "title": "audio_picker",
  "mutants": [
+  {"name": "repeat_no_disc", "what": "Show the line about starting a disc twice", "job": "subtitle_ui_wait_test", "cases": ["w3_gone"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "if(row[0]&&strcmp(row,text))", "new": "if(row[0])"}]},
+  {"name": "pending_pick_is_file", "what": "A stick replaced before the pick's first report is not noticed", "job": "audio_memory_test", "cases": ["stale_list_after_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "(t->state.active || t->state.pending==UB_AI_PICK)", "new": "t->state.active"}]},
+  {"name": "new_load_keeps_loss", "what": "A lost stick is still reported after the next title loads", "job": "audio_memory_test", "cases": ["stale_list_after_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "a->interrupted = a->remembered =", "new": "a->remembered ="}]},
+  {"name": "unverified_still_checking", "what": "Say \"not ready\" about a stick that can never be verified", "job": "audio_ui_test", "cases": ["notice_rule"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(s->media_reason==UB_STORE_W_UNVERIFIABLE)", "new": "if(0)"}]},
+  {"name": "checking_is_partition_error", "what": "Advise another partition while the stick is still being checked", "job": "audio_ui_test", "cases": ["notice_rule"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "if(s->media_reason==UB_STORE_W_UNVERIFIABLE)", "new": "if(1)"}]},
+  {"name": "first_visit_is_loss", "what": "Say \"removed\" when there was no stick from the start", "job": "audio_ui_test", "cases": ["files_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "!AUD.h.media?ea_usb(&AUD,0):", "new": "!AUD.h.media?\"USB stick removed.\":"}]},
+  {"name": "ignore_store_boot", "what": "Believe the stick's state from another run of engage", "job": "audio_ui_test", "cases": ["files_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "t->h.boot!=(s->boot_lo|((uint64_t)s->boot_hi<<32))", "new": "0"}]},
+  {"name": "old_usb_state", "what": "Believe the stick's state from before the link was lost", "job": "audio_ui_test", "cases": ["files_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "!(hl.model.fresh&HM_FRESH_STORE)", "new": "0"}]},
+  {"name": "wrong_attachment", "what": "Describe a loss by the state of another stick", "job": "audio_ui_test", "cases": ["notice_rule"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "t->h.media!=(s->media_state==UB_STORE_M_VERIFIED?s->media_gen:0)", "new": "0"}]},
+  {"name": "file_error_is_removal", "what": "A file error becomes \"removed\" when the stick is pulled out later", "job": "audio_memory_test", "cases": ["stale_list_after_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "t->h.media && (t->state.active || t->state.pending==UB_AI_PICK)", "new": "t->h.media"}]},
+  {"name": "lose_removal_on_replug", "what": "Forget the interruption when the stick comes back", "job": "audio_memory_test", "cases": ["stale_list_after_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "if (t->h.boot!=boot) a->interrupted=0;", "new": "if (t->h.boot!=boot || media) a->interrupted=0;"}]},
+  {"name": "next_pick_inherits_loss", "what": "A later pick that fails is blamed on the earlier loss of the stick", "job": "audio_memory_test", "cases": ["stale_list_after_disc"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " && a->interrupted==w.h.rev", "new": ""}]},
+  {"name": "usb_report", "what": "Accept from the player the field for a lost stick, which only engage states", "job": "bus_audio_test", "cases": ["action_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "j==12 && v==1 && op==UB_AUD_TOPIC", "new": "j==12 && v==1"}]},
+  {"name": "usb_lost_range", "what": "Accept a value other than 0 and 1 for a lost stick", "job": "bus_audio_test", "cases": ["action_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "j==12 && v==1 && op==UB_AUD_TOPIC", "new": "j==12 && v && op==UB_AUD_TOPIC"}]},
+  {"name": "error_never_asked_again", "what": "a read error waits for the viewer at once", "job": "subtitle_ui_wait_test", "cases": ["w8_walk_new_engine"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "if(listed==-2||m.failed_rev){", "new": "if(subs_view.result==UB_IO_ERROR){"}]},
+  {"name": "busy_unsaid", "what": "The line about a busy stick is not shown when the rows stay the same", "job": "subtitle_ui_wait_test", "cases": ["w8_walk_new_engine"], "edits": [{"file": "features/subtitles/ui/sub_link.c", "old": "if (!c.rev || (c.rev == sl.done.rev && c.count == sl.done.count && c.kind == sl.done.kind)) sl.done = c;", "new": "if (!c.rev) sl.done = c;"}]},
+  {"name": "txt_past_64", "what": "Accept a 65th file when a deferred text probe recognises it", "job": "subtitle_flat_catalogue_test", "cases": ["flat_files"], "edits": [{"file": "features/subtitles/host/io.c", "old": "if(io.files==UB_FLAT_ITEMS){io.too_many=TOO_MANY_FILES;return FLAT_TOO_MANY;}", "new": ""}]},
+  {"name": "evict_tail", "what": "Drop a folder's files after row 64", "job": "audio_catalogue_test", "cases": ["audio_listing_rows"], "edits": [{"file": "features/subtitles/host/io.c", "old": "  list->items[list->count++]=item;", "new": "  if(list->count<64)list->items[list->count++]=item;"}]},
+  {"name": "clip_page_64", "what": "Send only the first 64 rows of a folder", "job": "dispsrv_bdplay_audio_e2e", "cases": ["folder_pages"], "edits": [{"file": "features/subtitles/host/controller.c", "old": "while(i<bd.state.count){", "new": "while(i<bd.state.count&&i<64){"}]},
+  {"name": "flat_overflow", "what": "Accept a 65th file in the flat wire catalogue", "job": "audio_catalogue_test", "cases": ["subtitle_golden"], "edits": [{"file": "features/subtitles/model/subtitle_wire.h", "old": "c->count > UB_FLAT_ITEMS", "new": "c->count > UB_MAX_ITEMS"}]},
+  {"name": "drop_parent", "what": "Sort the parent with folder names", "job": "subtitle_catalogue_utf8_test", "cases": ["catalogue_rows"], "edits": [{"file": "features/subtitles/host/io.c", "old": "sort_items(list,pinned);", "new": "sort_items(list,pinned-pinned);"}]},
+  {"name": "skip_path_tie", "what": "Leave files whose shown names are equal unsorted", "job": "subtitle_catalogue_utf8_test", "cases": ["catalogue_rows"], "edits": [{"file": "features/subtitles/host/io.c", "old": "c==0 && path_compare", "new": "c==0 && 0 && path_compare"}]},
+  {"name": "stop_one_early", "what": "Stop a folder listing one entry early", "job": "subtitle_catalogue_utf8_test", "cases": ["catalogue_rows"], "edits": [{"file": "features/subtitles/host/io.c", "old": "n<UB_FOLDER_READS;n++", "new": "n+1<UB_FOLDER_READS;n++"}]},
+  {"name": "swallow_map_error", "what": "Report a list that got no memory as an empty folder", "job": "io_test", "cases": ["io4"], "edits": [{"file": "features/subtitles/host/io.c", "old": "if(rc==PICK_NOMEM){io.rc=UB_IO_ERROR;", "new": "if(rc==PICK_NOMEM){io.rc=UB_OK;"}]},
+  {"name": "stale_publish_error", "what": "Keep the last list's revision when the controller gets no memory", "job": "io_test", "cases": ["io4"], "edits": [{"file": "features/subtitles/host/controller.c", "old": "bd.state.count=0;rc=UB_IO_ERROR;msg=UB_LIST_MEMORY;", "new": "bd.state.count=0;return cat_finish(UB_IO_ERROR,UB_LIST_MEMORY);"}]},
+  {"name": "publish_cancelled", "what": "Publish a listing that was cancelled during its last step", "job": "io_test", "cases": ["io5"], "edits": [{"file": "features/subtitles/host/io.c", "old": "if(list_cancelled_locked()){   /* cancelled while", "new": "if(0){   /* cancelled while"}]},
+  {"name": "publish_prefix", "what": "Show a new list after its first page", "job": "subtitle_ui_wait_test", "cases": ["w9_empty_fallback"], "edits": [{"file": "features/subtitles/ui/sub_link.c", "old": " if (next) {\n  if (sl.list_next.want)", "new": " if (next) {\n  sl.done.rev=rev;\n  if (sl.list_next.want)"}]},
+  {"name": "reuse_old_engine", "what": "Keep the rows when another engine repeats the revision number", "job": "subtitle_ui_wait_test", "cases": ["w8_walk_new_engine"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "!subs_view.items||srv!=m.server||v.cat_rev", "new": "!subs_view.items||v.cat_rev"}]},
+  {"name": "strand_walk", "what": "A listing that got no memory never ends", "job": "subtitle_ui_wait_test", "cases": ["w8_walk_new_engine"], "edits": [{"file": "features/subtitles/ui/sub_link.c", "old": "sl.list_state = 5; sl.done", "new": "sl.list_state = 2; sl.done"}]},
+  {"name": "empty_on_oom", "what": "Show a list that could not be copied as an empty folder", "job": "subtitle_ui_wait_test", "cases": ["w8_walk_new_engine"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "v.cat_rev=v.count=0;v.result=UB_IO_ERROR;", "new": "v.cat_rev=v.count=0;v.result=UB_OK;"}]},
+  {"name": "row_byte", "what": "Keep a subtitle row's index in one byte", "job": "subtitle_ui_wait_test", "cases": ["w7_flat_words"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "row_item[n++]=(uint16_t)i", "new": "row_item[n++]=(uint8_t)i"}]},
+  {"name": "lose_limit_words", "what": "Do not show the line about a partial list", "job": "subtitle_ui_wait_test", "cases": ["w7_flat_words"], "edits": [{"file": "features/subtitles/ui/picker.c", "old": "else if(subs_view.result!=UB_OK&&subs_view.message[0])", "new": "else if(subs_view.result==UB_IO_ERROR&&subs_view.message[0])"}]},
+  {"name": "pick_replaced_row", "what": "OK takes the row at the same place of a newer list", "job": "audio_ui_test", "cases": ["picker_scope"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "c && c->rev==EA.revision && (c->result==UB_OK", "new": "c && (c->result==UB_OK"}]},
+  {"name": "pick_stale_row", "what": "Accept OK while a newer list is on its way", "job": "audio_ui_test", "cases": ["picker_scope"], "edits": [{"file": "features/subtitles/ui/sub_link.c", "old": "!sl.done.rev || sl.done.rev!=sl.cat.rev ||", "new": "!sl.done.rev ||"}]},
+  {"name": "borrow_across_draw", "what": "Draw before the rows are copied, so a new list can replace them", "job": "audio_ui_test", "cases": ["files_scroll"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " unsigned first=m.first,selected=m.selected;", "new": " show_if(m.tab[0],1);unsigned first=m.first,selected=m.selected;"}]},
+  {"name": "borrow_error", "what": "Keep a pointer to the list's message instead of a copy", "job": "audio_ui_test", "cases": ["files_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "EA.error=EA.list_error;", "new": "EA.error=why;"}]},
+  {"name": "counter_at_1000", "what": "The counter still shows two numbers at 1000 files", "job": "audio_ui_test", "cases": ["files_scroll"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "n<1000?\"%u/%u\":\"%u\"", "new": "n<=1000?\"%u/%u\":\"%u\""}]},
   {
    "name": "discard_high_size",
    "what": "Truncate a catalogue stat to 32 bits",
@@ -213,7 +250,7 @@
   },
   {
    "name": "no_recall_as_loss",
-   "what": "Say a read failure when nothing could be recalled",
+   "what": "Report a removed stick as a file error",
    "job": "audio_ui_test",
    "cases": [
     "card_texts"
@@ -221,8 +258,8 @@
    "edits": [
     {
      "file": "hosts/dispsrv/audio_page.c",
-     "old": "case UB_AI_NO_RECALL:return AUD.h.media?\"The remembered audio is not available.\":\"USB stick removed.\";",
-     "new": "case UB_AI_NO_RECALL:return \"Cannot read the file.\";"
+     "old": "case UB_AI_LOST:return AUD.usb_lost?ea_usb(&AUD,0):\"Cannot read the file.\";",
+     "new": "case UB_AI_LOST:return \"Cannot read the file.\";"
     }
    ]
   },
@@ -251,7 +288,7 @@
     }
    ]
   },
-  {"name": "applying_not_held", "what": "Send a list change while the previous one is Applying", "job": "audio_ui_test", "cases": ["list_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "return AUD.path && !AUD.failed.path && AUD.pick && AUD.route && AUD.state.active==AUD.h.rev && !AUD.state.pending;}", "new": "return AUD.path && AUD.pick;}"}]},
+  {"name": "applying_not_held", "what": "Send a list change while the previous one is Applying", "job": "audio_ui_test", "cases": ["list_review"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": "return AUD.path && !AUD.failed.path && AUD.pick && AUD.route && ub_ai_plays(&AUD) && !AUD.state.pending;}", "new": "return AUD.path && AUD.pick;}"}]},
   {
    "name": "return_closes",
    "what": "RETURN closes the bar with a draft pending",
@@ -436,8 +473,8 @@
    "edits": [
     {
      "file": "hosts/dispsrv/audio_page.c",
-     "old": "EA.note=now->h.media?",
-     "new": "EA.note=!now->h.media?"
+     "old": "EA.note=now->usb_lost?",
+     "new": "EA.note=!now->usb_lost?"
     }
    ],
    "cases": [
@@ -1006,7 +1043,7 @@
     }
    ]
   },
-  {"name": "notice_pairwise", "what": "Notice only when the topic before played (the adjacent-topic rule)", "job": "audio_ui_test", "cases": ["notice_recorded"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " if(now->state.pending==UB_AI_PICK){if(now->state.reason==UB_AI_STALLED)EA.played=now->h;else if(EA.told!=now->h.rev)EA.played.rev=0;return;}\n if(now->keep && now->state.actual==UB_AI_EXTERNAL && now->state.reason && (EA.played.rev!=now->h.rev || EA.told==now->h.rev)){\n  EA.told=0;\n  EA.note=\"The new audio file can't be played. The previous track plays on.\";\n }\n if(now->state.active && now->state.active==now->h.rev && !now->state.pending){EA.played=now->h;return;}\n if(!EA.played.rev || !ub_ai_same_load(&EA.played,&now->h) || now->h.rev!=EA.played.rev ||\n    now->state.actual!=UB_AI_DISC || now->state.pending)return;", "new": " const struct ub_ai_topic *was=&AUD;\n if(!EA.known || !ub_ai_same_load(&was->h,&now->h) || !was->state.active || was->state.active!=was->h.rev ||\n    was->state.pending==UB_AI_PICK || now->state.actual!=UB_AI_DISC || now->state.pending)return;"}]},
+  {"name": "notice_pairwise", "what": "Notice only when the topic right before said that the track played", "job": "audio_ui_test", "cases": ["notice_recorded"], "edits": [{"file": "hosts/dispsrv/audio_page.c", "old": " if(now->state.pending==UB_AI_PICK){if(now->state.reason==UB_AI_STALLED)EA.played=now->h;else if(EA.told!=now->h.rev)EA.played.rev=0;return;}\n if(now->keep && now->state.actual==UB_AI_EXTERNAL && now->state.reason && (EA.played.rev!=now->h.rev || EA.told==now->h.rev)){\n  EA.told=0;\n  EA.note=\"The new audio file can't be played. The previous track plays on.\";\n }\n if(ub_ai_plays(now) && !now->state.pending){EA.played=now->h;return;}\n if(!EA.played.rev || !ub_ai_same_load(&EA.played,&now->h) || now->h.rev!=EA.played.rev ||\n    now->state.actual!=UB_AI_DISC || now->state.pending)return;", "new": " const struct ub_ai_topic *was=&AUD;\n if(!EA.known || !ub_ai_same_load(&was->h,&now->h) || !was->state.active || was->state.active!=was->h.rev ||\n    was->state.pending==UB_AI_PICK || now->state.actual!=UB_AI_DISC || now->state.pending)return;"}]},
   {
    "name": "notice_repeats",
    "what": "Notice again on a repeated disc topic",

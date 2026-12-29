@@ -35,9 +35,13 @@ static void audio_load(struct ub_bdv_audio *a, struct ub_ai_scope scope, uint64_
  pthread_mutex_unlock(&a->mtx);
  if (!l.epoch || l.mm != ub_bdv_mm_open_id() || l.epoch == c->load.epoch) return;
  l.h.rev = 0;
- if (!ub_ac_load(c,&l)) return;
+ pthread_mutex_lock(&a->mtx);   /* load replaces the whole view, including the clock the reader uses */
+ int loaded = ub_ac_load(c,&l);
+ if (loaded) h->film_known = 0;
+ pthread_mutex_unlock(&a->mtx);
+ if (!loaded) return;
  h->last_rev = h->action = h->back = h->reason = h->external = h->mute = h->ack = h->rerun_x = 0;
- h->getter = h->serving = h->choosing = h->departed = h->carried = h->stays = h->unnamed = 0;
+ h->getter = h->serving = h->choosing = h->stays = h->unnamed = 0;
  h->dirty = 1;
 }
 
@@ -62,7 +66,6 @@ static void audio_event(struct ub_bdv_audio *a, const struct ub_ai_topic *t, uin
   if (c->a.action == AC_PICK && !c->a.claim) { h->reason = UB_AI_LOST; ub_ac_finish(c,AC_SUPERSEDED); }
   c->load.h.media = t->h.media;
  }
- h->carried = t->back;
  /* engage states a choice: CHOOSE answers the listed pick it names */
  if (t->action==UB_AI_CHOOSE) {
   if (t->h.rev<=h->last_rev || t->pick!=h->last_rev) return;
@@ -92,16 +95,15 @@ static void audio_event(struct ub_bdv_audio *a, const struct ub_ai_topic *t, uin
    h->last_rev = t->h.rev;
    h->reason = t->state.reason;
    if (h->ack <= t->h.rev) h->ack = 0;   /* the successor mark ends with the change engage ended */
+   if (t->action==UB_AI_CANCEL && t->keep) h->ack=t->h.rev;
    if (!t->keep) ub_ah_mute(a,1);   /* also when the pick's own message was lost with the link */
    ub_ah_drop(a,t->action==UB_AI_CANCEL ? t->h.rev-1 : 0);   /* engage ended the change with its reason; CANCEL is the revision after it */
   } else if (t->state.pending == UB_AI_PICK) {
    if (t->h.rev > h->ack) h->ack = t->h.rev;   /* the playing sound goes on until this pick is ready */
   }
- }
- /* the viewer's AUDIO left our reserve in this load before its RECALL came: the recall does not run */
- if (t->action == UB_AI_RECALL && h->departed && t->h.rev > h->last_rev) {
-  h->last_rev = t->h.rev; h->reason = UB_AI_DEPARTED; h->dirty = 1;
-  return;
+ } else if (h->ack && t->h.rev==h->ack && !t->action && !t->state.pending) {
+  h->ack=0;   /* engage answered CANCEL without a successor */
+  ub_ah_unmute(a,1);
  }
  ub_ah_queue(h,t);
 }
@@ -166,7 +168,7 @@ static struct ub_ai_topic report_body(struct ub_aud_host *h, struct ub_ai_scope 
  report.h.rev = c->live ? h->last_rev : 0;
  report.disc_rate=h->waiting.disc_rate;
  report.choosing=h->choosing && report.state.pending==UB_AI_PICK;
- int plays = report.state.active && report.state.active==report.h.rev;
+ int plays = ub_ai_plays(&report);
  report.keep = h->stays && c->live && c->life.binding && !report.state.pending;   /* also in a jump; engage has its list and route */
  if (report.h.rev && !report.keep && ub_ai_is_pick(h->waiting.action) &&
      (report.state.pending==UB_AI_PICK || plays))
@@ -175,15 +177,12 @@ static struct ub_ai_topic report_body(struct ub_aud_host *h, struct ub_ai_scope 
  report.scan = h->scan; report.film = h->film;
  /* only the revision playing with nothing on the way can be asked for again */
  report.again = (h->again || (c->silent && h->rerun_x)) && plays && !report.state.pending;   /* for other outputs, or silent */
- /* stranded: a reserve of ours current with nothing bound; back: our binding's return target, for engage to keep */
- report.stranded = c->live && c->life.stream > c->load.discs && !c->life.binding;
- report.back = c->live && c->life.stream > c->load.discs && c->life.binding ? (uint8_t)ub_ah_back(h) : 0;
  return report;
 }
 /* b says what a said: engage needs no second report. */
 static int report_same(const struct ub_ai_topic *a, const struct ub_ai_topic *b) {
  return ub_ai_same_load(&a->h,&b->h) && a->h.rev == b->h.rev && !memcmp(&a->state,&b->state,sizeof a->state) &&
-        a->stranded == b->stranded && a->back == b->back && a->choosing == b->choosing && a->again == b->again && a->scan == b->scan && a->film == b->film;
+        a->choosing == b->choosing && a->again == b->again && a->scan == b->scan && a->film == b->film;
 }
 static void audio_report(struct ub_aud_host *h, struct ub_bus_client *bus, struct ub_ai_scope scope) {
  if (h->reporting || !scope.boot || h->core.link != AC_CONNECTED) return;
@@ -251,7 +250,7 @@ static void update_disc(struct ub_bdv_audio *a) {
 static void audio_finish(struct ub_bdv_audio *a) {
  pthread_mutex_lock(&a->mtx);
  ub_ah_changed(&a->host);
- ub_ah_unkey(&a->host);   /* the hooks' word, the disc lock included, never outlives its one writer */
+ ub_ah_retire_output(&a->host);
  if (!a->host.selection && a->ctl_fd >= 0) {
   close(a->ctl_fd);
   a->ctl_fd = -1;
@@ -291,7 +290,7 @@ static void *audio_loop(void *arg) {
    update_disc(a);
    if (server && scope.boot && a->host.core.link == AC_CONNECTED) audio_load(a,scope,server);
   }
-  ub_ah_pass(a,us,0);
+  ub_ah_pass(a,us,a->host.selection && a->stock->off_speed());
   if (a->host.selection) { audio_report(&a->host,&bus,scope); prot_report(a,&bus,scope,(int64_t)us); }
 #ifdef UB_AH_AFTER_PASS
   UB_AH_AFTER_PASS();

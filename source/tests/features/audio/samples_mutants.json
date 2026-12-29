@@ -1,0 +1,110 @@
+{
+ "title": "The audio samples' copy on WSL's own disk, and a film written into a large stick's image",
+ "mutants": [
+  {
+   "name": "pieces_too_large",
+   "what": "the samples cross from /mnt in pieces that the kernel may refuse",
+   "job": "samples_test",
+   "cases": [
+    "copies"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/samples.py",
+     "old": "PIECE = 28 << 10",
+     "new": "PIECE = 1 << 20"
+    }
+   ]
+  },
+  {
+   "name": "same_size_kept",
+   "what": "a changed sample of the same size keeps its old copy",
+   "job": "samples_test",
+   "cases": [
+    "renewed"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/samples.py",
+     "old": "(out.stat().st_size, out.stat().st_mtime_ns) == (now.st_size, now.st_mtime_ns)",
+     "new": "out.stat().st_size == now.st_size"
+    }
+   ]
+  },
+  {
+   "name": "removed_kept",
+   "what": "a removed sample keeps its copy",
+   "job": "samples_test",
+   "cases": [
+    "renewed"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/samples.py",
+     "old": "if old.name not in files:",
+     "new": "if 0:"
+    }
+   ]
+  },
+  {
+   "name": "copy_in_place",
+   "what": "a failed copy replaces the good one",
+   "job": "samples_test",
+   "cases": [
+    "whole_or_nothing"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/samples.py",
+     "old": "copy / name, Path(f'{copy}.part')",
+     "new": "copy / name, copy / name"
+    }
+   ]
+  },
+  {
+   "name": "through_mnt",
+   "what": "the jobs read the samples through /mnt",
+   "job": "flac_test",
+   "cases": [
+    "cold_chase"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/audio_jobs.py",
+     "old": "{var}=$(python3 tests/features/audio/samples.py {shlex.quote(R.linux(folder))})",
+     "new": "{var}={shlex.quote(R.linux(folder))}"
+    }
+   ]
+  },
+  {
+   "name": "guard_gone",
+   "what": "a sample may be read through /mnt",
+   "job": "samples_test",
+   "cases": [
+    "not_through_mnt"
+   ],
+   "edits": [
+    {
+     "file": "tests/features/audio/samples.py",
+     "old": "if str(folder).startswith('/mnt/'):",
+     "new": "if 0:"
+    }
+   ]
+  },
+  {
+   "name": "write_fails",
+   "what": "the film cannot be written into the stick's image",
+   "job": "flac_test",
+   "cases": [
+    "cold_chase"
+   ],
+   "edits": [
+    {
+     "file": "tests/hosts/bdv/flac_test.c",
+     "old": " tpath(dev,sizeof dev,\"/dev/sda\");\n int dst=open(dev,O_WRONLY);\n static uint8_t buf[1u<<20];",
+     "new": " tpath(dev,sizeof dev,\"/dev/sda\");\n int dst=open(dev,O_RDONLY);\n static uint8_t buf[1u<<20];"
+    }
+   ]
+  }
+ ]
+}

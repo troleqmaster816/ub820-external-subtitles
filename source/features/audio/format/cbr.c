@@ -23,6 +23,25 @@ static int probe_lpcm(const uint8_t *h, uint32_t n, uint64_t size, struct ub_aud
  return UB_AUD_CBR_OK;
 }
 
+static unsigned presentation(const struct ub_aud_struct *key) {
+ const uint8_t *k=key->u.dts;
+ if (key->coding==0x86) return ub_dts_presentation(k[0],k[1]);
+ if (key->coding==0x82 || key->coding==0x85) return ub_dts_presentation(k[1],k[3]);
+ return k[3] || k[2]>2 ? 6 : k[2]==1 ? 1 : 3;
+}
+/* Stock 1.82 and 1.85 correct the presentation from the decoded frame (apl_bdv 0x126388).
+ * Keep the packet split and clock of the plan. A new layout must qualify just as at entry. */
+int ub_aud_goes_on(const struct ub_aud_cbr *c,const struct ub_aud_struct *key) {
+ if (ub_aud_key_same(key,&c->structure)) return 1;
+ if (key->coding!=c->coding) return 0;
+ if (key->coding==0x84) {
+  const uint8_t *a=c->structure.u.eac3,*b=key->u.eac3;
+  if (a[0]!=b[0] || (a[4]>=UB_DD_DEPENDENT)!=(b[4]>=UB_DD_DEPENDENT)) return 0;
+ }
+ struct ub_aud_tuple t;
+ ub_aud_tuple_make(&t,c->coding,&c->st,c->fs,presentation(key),0,key);
+ return ub_aud_qual_find(&t,NULL)!=NULL;
+}
 int ub_aud_coded(const struct ub_aud_cbr *c,const uint8_t *au,unsigned len) {
  struct ub_aud_struct key;
  struct ub_dd dd;
@@ -31,7 +50,7 @@ int ub_aud_coded(const struct ub_aud_cbr *c,const uint8_t *au,unsigned len) {
  int rc=dts ? ub_dts_check(au,len,&key) : ub_dd_read(au,len,&key,&dd);
  if (rc) return rc;
  if (c->st.split && c->st.split!=(dts ? (unsigned)ub_dts_key(au,&core) : dd.f[0].bytes)) return -1;
- return ub_aud_key_same(&key,&c->structure) ? 0 : -1;
+ return ub_aud_goes_on(c,&key) ? 0 : -1;
 }
 
 /* Probe AU zero only. The worker walks every subsequent declared size. */
@@ -46,7 +65,9 @@ int ub_aud_cbr_probe(const uint8_t *head, uint32_t n, uint64_t size, struct ub_a
   if (!first) return UB_AUD_CBR_UNSUPPORTED;
   if (n<first || (n<size && n-first<(dts ? 9u : 6u))) return UB_AUD_CBR_SHORT;
   const uint8_t *q=head+first;
-  if (dts && n-first>=9 && q[0]==0x64 && q[1]==0x58)
+  if (dts && (first&3) && n-first>=4+(-first&3) && ub_dts_hd(q+(-first&3)))
+   return UB_AUD_CBR_UNSUPPORTED;
+  if (dts && n-first>=9 && ub_dts_hd(q))
    bytes+=1+((q[6]&31u)<<11)+(q[7]<<3)+(q[8]>>5);
   if (!dts && n-first>=6 && (q[5]>>3)>8 && q[2]>>6==1) bytes+=ub_dd_bytes(q,n-first);
   if (n<bytes || (size>bytes && size-bytes<(dts ? 96u : 8u))) return UB_AUD_CBR_SHORT;
@@ -57,8 +78,7 @@ int ub_aud_cbr_probe(const uint8_t *head, uint32_t n, uint64_t size, struct ub_a
   int ec3=c->coding==0x84;
   c->kind=dts ? UB_AUD_F_DTS : ec3 ? UB_AUD_F_EAC3 : UB_AUD_F_AC3;
   c->fs=dts && c->structure.u.dts[4]==2 ? 4 : 1;
-  unsigned mode=dts ? c->structure.u.dts[1] : c->structure.u.ac3[2];
-  c->presentation=!dts && c->structure.u.ac3[3] ? 6 : mode==(dts ? 0u : 1u) ? 1 : mode==2 ? 3 : 6;
+  c->presentation=presentation(&c->structure);
   c->au_bytes=bytes;
   c->au_ticks=dts ? UB_DTS_TICKS : UB_AC3_TICKS;
   if (ec3 && c->structure.u.eac3[0]!=3) c->au_ticks=480u*(1u+c->structure.u.eac3[0]);
@@ -123,7 +143,7 @@ unsigned ub_aud_channels(const struct ub_aud_cbr *c) {
  case UB_AUD_F_AC3: return dolby[u[2] & 7] + u[3];
  case UB_AUD_F_EAC3: return u[4] >= UB_DD_DEPENDENT ? 8 : dolby[u[2] & 7] + u[3];
  case UB_AUD_F_THD: return t[3] & 2 ? 1 : t[0] == 1 ? 2 : t[0] == 2 ? 6 : 8;
- case UB_AUD_F_DTS: return c->coding == 0x85 ? d[4] : (d[1] == 0 ? 1 : d[1] == 2 ? 2 : d[1] == 8 ? 4 : 5) + !!d[3] + (d[4] == 1);   /* 1: a back centre (XCh) */
+ case UB_AUD_F_DTS: return c->coding == 0x85 ? d[4] : ub_dts_speakers(ub_dts_bed(d[1])) + !!d[3] + (d[4] == 1);   /* 1: a back centre (XCh) */
  default: return c->channels;
  }
 }

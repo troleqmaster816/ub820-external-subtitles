@@ -29,6 +29,8 @@
 #define UNLOCK(a) pthread_mutex_unlock(&(a)->mtx)
 #define IO_WINDOW 262144u                 /* the largest pread64: 4 KiB-aligned, so O_DIRECT holds for 512 and 4096 */
 #define IO_ALIGN 4096u
+#define IO_STORAGE (IO_WINDOW + 2 * IO_ALIGN)   /* alignment slack and the boot-sector page */
+#define IO_DRAFT_MS 1000u                /* unchecked reads this old: a running scan compares the stick */
 #define IO_FIT_AUS 200u                  /* largest one-second probe here: LPCM at 5 ms */
 
 enum { J_IDLE = 0, J_QUEUED = 1, J_RUN = 2, J_DONE = 3, J_CHOICE = 4 };
@@ -54,7 +56,7 @@ struct raw_index {
  uint8_t input, stop;
  uint8_t part[];         /* a unit split between two windows */
 };
-enum { IN_ADTS=1, IN_LOAS=2, IN_MPEG=3 };   /* the raw numbers of ub_ai_kind (platform/bus/audio.h) */
+enum { IN_ADTS=1, IN_LOAS=2, IN_MPEG=3, IN_DD, IN_DTS, IN_THD };   /* 1 to 3: the raw numbers of ub_ai_kind (platform/bus/audio.h); the rest: Dolby and DTS that only a child plays */
 
 /* How a track's reserve is extended: the ring's bytes [cut, in) are not yet whole units. */
 struct supply {
@@ -63,6 +65,8 @@ struct supply {
  uint32_t major, safe;
  uint16_t pdr, restart;
  struct ub_thd_fifo *fifo;
+ uint32_t resume;                      /* slot of the checked packets held at cut after a gap, zero when none */
+ uint8_t resume_eof;
  uint8_t cold;                         /* no unit of this run yet */
 };
 /* One pooled plan's raw side, closed at RECLAIM. */
@@ -71,7 +75,9 @@ struct ub_aud_raw {
  struct ub_aud_io *io;
  int fd;
  uint8_t used, published;              /* under aud_mtx */
- uint8_t channels;                     /* a raw coded file's own count, also when a child plays it as PCM (PROBE) */
+ uint8_t drawn, lost;                  /* read since the stick was last compared; a comparison failed: nothing more is read, and nothing it gave is used */
+ uint32_t drawn_at;                    /* ms: the first of those reads */
+ uint8_t channels;                     /* the original's own count (PROBE), or the PCM channels its child gives out (stream_open) */
  uint8_t autopcm;                      /* UB_AI_AUTO_*: the choice is the original, the plan is PCM (PROBE) */
  /* The outputs decided this plan (the track's coding and rate, asked at asked_at events, in this mixing state). */
  uint8_t asked, coding, fs, mixed;
@@ -125,7 +131,8 @@ struct ub_aud_io {
  int64_t d90;
  uint32_t lead;   /* an elementary coded file's first whole frame, where the child opens it for PCM */
  const char *root, *disc;
- uint8_t *win, *win_mem;
+ uint8_t *win, *win_mem;               /* aligned data window followed by one aligned boot-sector page */
+ uint32_t cuts;                        /* the controller's move count, taken with the film's place (film_locked) */
  uint8_t thread, turn, asked;
  uint32_t tid;                         /* the worker's (atomic) */
  uint64_t cost[3];                     /* the controller's: ub_aud_io_cost's last reading, ms */
@@ -146,7 +153,7 @@ struct ub_aud_io {
  int step;
  struct ub_aud_raw *r;
  uint8_t sha[32];
- uint8_t sector[UB_VOL_SECTOR];
+ uint8_t sector[UB_VOL_SECTOR];        /* reserved for ub_vol_check_digest */
  uint8_t head[UB_AUD_PROBE_BYTES];
  uint8_t present[(UB_AUD_NAMES + 7u) / 8u];
  struct ub_clip_au fit_au[IO_FIT_AUS];
@@ -161,7 +168,7 @@ struct ub_aud_io {
 #define SPAN_ROOM 4194304u               /* one answer of a container's cinema track at most */
 #if defined(__arm__)
 #define IO_EXTRA 131072u
-_Static_assert(sizeof(struct ub_aud_io)+IO_WINDOW+IO_ALIGN+MAP_CAP+
+_Static_assert(sizeof(struct ub_aud_io)+IO_STORAGE+MAP_CAP+
  sizeof(struct ub_aud_seg)*UB_AUD_LOADS*UB_CLIP_PI_MAX+
  (2*(sizeof(struct ub_clip_au)+sizeof(uint64_t))+sizeof(struct ub_clip_place)+1)*UB_AUD_SEG_AUS+
  UB_AUD_STAGING+UB_AUD_PACK_MAX+UB_AUD_SIL_BUF+
@@ -191,30 +198,37 @@ static void io_drain(int fd) {
 /* ---------------------------------------------------------------- the stick */
 
 /* One physical window, aligned even at an unaligned file or extent
- * boundary. The returned view expires at the next disk operation. */
-static uint32_t disk_window(struct ub_aud_raw *r,uint64_t byte,uint64_t len,const uint8_t **data) {
- r->io->cache_len=0;
+ * boundary. A boot-sector comparison uses its own page and preserves the data view. */
+static uint32_t disk_window(struct ub_aud_raw *r,uint64_t byte,uint64_t len,const uint8_t **data,int checking) {
  uint64_t disk=r->dev.sectors<<9, start=byte & ~(uint64_t)(IO_ALIGN-1);
- if (!len || byte>disk || len>disk-byte) return 0;
+ if (r->lost || !len || byte>disk || len>disk-byte) return 0;
  uint32_t skip=(uint32_t)(byte-start);
  uint32_t take=len<IO_WINDOW-skip ? (uint32_t)len : IO_WINDOW-skip;
  uint32_t n=(skip+take+IO_ALIGN-1)&~(IO_ALIGN-1);
  if (n>disk-start) n=(uint32_t)(disk-start);
+ if (checking && n>IO_ALIGN) return 0;
  ssize_t got;
  struct ub_bdv_audio *a=r->io->audio;
  uint32_t t=(uint32_t)a->stock->now_ms();
- do got=pread64(r->fd,r->io->win,n,(off64_t)start); while (got<0 && errno==EINTR);
+ if (!checking) {
+  r->io->cache_len=0;
+  if (!r->drawn) { r->drawn=1; r->drawn_at=t; }
+ }
+ uint8_t *win=r->io->win+(checking ? IO_WINDOW : 0);
+ do got=pread64(r->fd,win,n,(off64_t)start); while (got<0 && errno==EINTR);
  t=(uint32_t)a->stock->now_ms()-t;
  if (t>__atomic_load_n(&a->host.read_ms,__ATOMIC_RELAXED)) __atomic_store_n(&a->host.read_ms,t,__ATOMIC_RELAXED);
  if (got!=(ssize_t)n) return 0;
  if (r->lane) r->lane->disk_bytes+=n;
- *data=r->io->win+skip;
+ *data=win+skip;
  return take;
 }
-static int disk_read(struct ub_aud_raw *r, uint64_t byte, uint64_t len, uint8_t *dst) {
+static int disk_read(struct ub_aud_raw *r, uint64_t lba, uint32_t count, uint8_t *dst, int checking) {
+ if (lba >> 54) return -1;
+ uint64_t byte=lba<<9, len=(uint64_t)count<<9;
  while (len) {
   const uint8_t *data;
-  uint32_t n=disk_window(r,byte,len,&data);
+  uint32_t n=disk_window(r,byte,len,&data,checking);
   if (!n) return -1;
   memcpy(dst,data,n);
   byte+=n; len-=n; dst+=n;
@@ -222,12 +236,15 @@ static int disk_read(struct ub_aud_raw *r, uint64_t byte, uint64_t len, uint8_t 
  return 0;
 }
 static int dev_read(void *ctx, uint64_t lba, uint32_t count, uint8_t *buf) {
- return lba >> 54 ? -1 : disk_read(ctx, lba << 9, (uint64_t)count << 9, buf);
+ return disk_read(ctx,lba,count,buf,0);
+}
+static int check_read(void *ctx, uint64_t lba, uint32_t count, uint8_t *buf) {
+ return disk_read(ctx,lba,count,buf,1);
 }
 static uint32_t file_window(struct ub_aud_raw *r,uint64_t off,uint64_t len,const uint8_t **data) {
  for (uint32_t i=0;i<r->n_ext;i++) {
   uint64_t bytes=r->ext[i].sectors<<9;
-  if (off<bytes) return disk_window(r,(r->ext[i].lba<<9)+off,len<bytes-off ? len : bytes-off,data);
+  if (off<bytes) return disk_window(r,(r->ext[i].lba<<9)+off,len<bytes-off ? len : bytes-off,data,0);
   off-=bytes;
  }
  return 0;
@@ -242,30 +259,59 @@ static int file_read(struct ub_aud_raw *r,uint64_t off,uint64_t len,uint8_t *buf
  }
  return 0;
 }
+static struct ub_aud_plan *stream_plan(struct ub_aud_raw *);
+/* The stick is still the one this file was opened on. One failure is final for this slot: disk_window reads nothing more for it. */
 static int current_media(struct ub_aud_raw *r) {
+ struct ub_aud_io *io=r->io;
  struct ub_ufs_media now;
+ if (r->lost) return 0;
  if (r->lane) r->lane->checks++;
- return ub_ident_sysfs(r->io->root,&now)==UB_IDENT_READABLE && ub_ident_sysfs_same(&now,&r->media) &&
-        !ub_vol_check_digest(&r->vol,r->io->sector);
+ struct ub_vol_dev dev=r->dev;
+ struct ub_vol check=r->vol;
+ dev.read=check_read;
+ check.dev=&dev;
+ if (ub_ident_sysfs(io->root,&now)==UB_IDENT_READABLE && ub_ident_sysfs_same(&now,&r->media) &&
+     !ub_vol_check_digest(&check,io->sector)) {
+  r->drawn=0;
+  return 1;
+ }
+ r->lost=1;
+ if (io->cache_of==r) io->cache_len=0;
+ if (r->published) {   /* refuse a pending pick even if it has enough buffered to bind; let a playing track drain */
+  LOCK(io->audio);
+  struct ub_aud_plan *p=stream_plan(r);
+  if (!p->res.starts) { p->failed=1; ub_ah_changed(&io->audio->host); }
+  UNLOCK(io->audio);
+  io_wake(io->audio->ctl_fd);
+ }
+ return 0;
+}
+/* A decoder can pull several windows per answer. Its results stay private until the last read has been checked. */
+static int proven(struct ub_aud_raw *r) {
+ return !r->lost && (!r->drawn || current_media(r));
 }
 
-static int fmt_prepare(const struct ub_aud_plan *p, uint8_t *au, uint32_t len) {
- const struct ub_aud_cbr *c = &((const struct ub_aud_raw *)p->ctx)->cbr;
+/* A container can start inside a gap, before the plan has a context. */
+static int prepare_unit(const struct ub_aud_raw *r,uint8_t *au,uint32_t len) {
+ const struct ub_aud_cbr *c=&r->cbr;
  if (c->kind == UB_AUD_F_XG) {
   struct ub_aud_struct key;
   struct ub_aud_xll header;
   int rc=ub_xg_read(au,len,&key,&header);
   if (rc) return rc;
-  return header.core==c->st.split && (header.rate==13)==(c->fs==4) && ub_aud_key_same(&key,&c->structure) ? 0 : -1;
+  return header.core==c->st.split && (header.rate==13)==(c->fs==4) && ub_aud_goes_on(c,&key) ? 0 : -1;
  }
  if (c->kind == UB_AUD_F_THD) {
   struct ub_thd_frame frame;
   int rc=ub_thd_read(au,len,c->structure.u.thd[0],0,&frame);
-  return rc || !frame.major || (frame.fs==c->fs && frame.mono==(c->presentation==1) && frame.pdr==ub_thd_rate(&p->ref_desc)) ? rc : -1;
+  return rc || !frame.major || (frame.fs==c->fs && frame.mono==(c->presentation==1) && frame.pdr==ub_thd_rate(&r->ref)) ? rc : -1;
  }
  if (c->kind!=UB_AUD_F_LPCM) return ub_aud_coded(c,au,len);
  if (len != c->au_bytes) return -1;
  return ub_aud_cbr_prepare(c, au);
+}
+static int fmt_prepare(const struct ub_aud_plan *p,uint8_t *au,uint32_t len) {
+ return prepare_unit(p->ctx,au,len);
 }
 /* Only validated frames can change the Dolby description used for silence. */
 static int dolby_desc(const struct ub_aud_plan *p, const uint8_t *au, uint32_t len, struct ub_aud_desc *d) {
@@ -348,8 +394,8 @@ static int stream_recv(struct ub_aud_raw *r) {
  }
 }
 
-/* All reads are relative to the single pinned file. A disk operation,
- * including a boot-sector check, invalidates the borrowed physical view.
+/* All reads are relative to the single pinned file. Only a read into
+ * the shared data window invalidates its borrowed view.
  * A read that continues the child's last one reads a window ahead; one it
  * skipped to (an interleaved film's video between audio blocks, a seek)
  * reads only its own span, so the video is never fetched for its audio. */
@@ -365,7 +411,6 @@ static int stream_input(struct ub_aud_raw *r,uint64_t at,unsigned n,uint8_t *dst
   if (!wanted(r)) return 0;
   if (io->cache_of!=r || at<io->cache_at || at-io->cache_at>=io->cache_len) {
    const uint8_t *p;
-   if (!current_media(r)) return wanted(r)?-1:0;
    unsigned got=file_window(r,at,ahead-at,&p);
    if (!got) return wanted(r)?-1:0;
    io->cache_of=r; io->cache=p; io->cache_at=at; io->cache_len=got;
@@ -388,11 +433,15 @@ static int stream_answer(struct ub_aud_raw *r,unsigned kind,unsigned reply) {
   int why=got==24 ? (int)ub_bus_get32(s->bytes+16) : 0;
   if (why) {
    ub_bus_put32(s->bytes+16,0);
-   if (!as_match(s,got,kind+1)) return 0;
+   if (!as_match(s,got,kind+1) || !proven(r)) return 0;
    l->busy=0;
    return why==-E2BIG ? why : 0;
   }
-  if (got>=24 && (!reply || got==(int)(24+reply)) && as_match(s,got,kind+1)) { l->quiet=0; return got-24; }
+  if (got>=24 && (!reply || got==(int)(24+reply)) && as_match(s,got,kind+1)) {
+   if (!proven(r)) return 0;
+   l->quiet=0;
+   return got-24;
+  }
   if (got!=36 || !++s->input || !as_match(s,got,AS_INPUT)) return 0;
   unsigned n=ub_bus_get32(b+8);
   uint64_t at=as_u64(b);
@@ -509,7 +558,7 @@ probe: ;
  struct ub_wav_pcm pcm={.channels=b[10],.rate=ub_bus_get32(b+53),.container_bits=24,.valid_bits=24};
  if (ub_aud_lpcm_fmt(&pcm,&r->cbr)) return 0;
  r->acts=b[11];
- if (!r->channels) r->channels=b[12];
+ r->channels=b[10];
  if (r->index) index_label(r,b);
  if (!r->index) index_input(r,b,w->size);
  l->lo=l->hi=0;
@@ -535,7 +584,7 @@ static int lane_turn(struct ub_bdv_audio *a) {
   LOCK(a);
   int left=p->failed || !p->ref || a->closing || p->muted;
   UNLOCK(a);
-  if (left || dead) { stream_close(r); gone=1; }   /* what is there still plays; the next step finds no decoder */
+  if (left || dead || r->lost) { stream_close(r); gone=1; }   /* what is there still plays; the next step finds no decoder */
  }
  return gone;
 }
@@ -589,6 +638,7 @@ static void index_drop(struct ub_aud_raw *r) {
  r->index=NULL;
 }
 static void raw_close(struct ub_aud_raw *r) {
+ if (r->io->cache_of==r) r->io->cache_len=0;
  stream_close(r);
  supply_free(r);
  if (r->fd >= 0) close(r->fd);
@@ -706,6 +756,7 @@ static int step_open(struct ub_bdv_audio *a) {
  if (!r) return UB_AUD_ADM_BUSY;
  io_wake(a->ctl_fd);   /* the loop states the hold to engage before the device is read */
  io->r = r;
+ r->drawn = r->lost = 0;
  memset(&r->vol, 0, sizeof r->vol);
  memset(&r->cbr, 0, sizeof r->cbr);
  memset(&r->supply, 0, sizeof r->supply);
@@ -764,7 +815,7 @@ static int frame_size(const struct ub_aud_cbr *c,const uint8_t *p,unsigned n,uin
   if (n<core+hs) return 0;
   struct ub_aud_xll h;
   unsigned len=ub_exss(p,ex,&h);
-  if (!len || (h.rate==13)!=(c->fs==4) || (h.xbr!=0)!=(c->coding==0x85) || (!(p[4]&128) && left!=len) ||
+  if (!len || (h.rate==13)!=(c->fs==4) || (h.xbr || h.xxch)!=(c->coding==0x85) || (!(p[4]&128) && left!=len) ||
       ub_xg_crc(ex+5,hs-5)) return -1;
   return (int)len;
  }
@@ -818,7 +869,7 @@ static int index_take(struct ub_aud_raw *r) {
   struct ub_aud_raw *o=io->raw+i;
   struct raw_index *x=o->published ? o->index : NULL, *y;
   if (!x || x->input || o->e.size!=r->e.size || memcmp(x->sha,io->sha,32) || !ub_ident_sysfs_same(&o->media,&r->media) ||
-      o->hold_len!=r->hold_len || memcmp(o->hold_path,r->hold_path,r->hold_len)) continue;
+      o->hold_len!=r->hold_len || memcmp(o->hold_path,r->hold_path,r->hold_len) || !proven(o)) continue;
   if (!(y=map_alloc(r,x->bytes))) return 0;
   memcpy(y,x,x->bytes);
   r->index=y;
@@ -850,11 +901,13 @@ static uint64_t raw_start(unsigned input,const uint8_t *h,uint64_t size) {
 }
 static void index_raw(struct ub_aud_raw *r,unsigned input,uint32_t label,uint32_t hz,uint64_t first,uint64_t size) {
  if (!label || label>8192 || hz<8000 || hz>192000) return;
- uint32_t bytes=sizeof(struct raw_index)+8;
+ /* A dependent follows its Dolby leader, an HD header follows the aligned core. */
+ unsigned prefix=input==IN_DD ? 8198 : input==IN_DTS ? 16394 : input==IN_THD ? UB_DTS_HEADER : 8;
+ uint32_t bytes=sizeof(struct raw_index)+prefix;
  struct raw_index *x=first<size ? map_alloc(r,bytes) : NULL;
  if (!x) return;
  r->index=x;
- *x=(struct raw_index){.scan={.at=first},.stride=(uint32_t)ub_clip_div(hz+label-1,label,NULL),.prefix=8,.label=label,.hz=hz,.input=input,
+ *x=(struct raw_index){.scan={.at=first},.stride=(uint32_t)ub_clip_div(hz+label-1,label,NULL),.prefix=prefix,.label=label,.hz=hz,.input=input,
                        .bytes=bytes};
  uint64_t *a=anchor(r,0,1);
  if (a) *a=first;
@@ -877,7 +930,7 @@ static void index_label(struct ub_aud_raw *r,const uint8_t *b) {
  if (!label || (x->input ? (uint64_t)label*x->hz!=(uint64_t)x->label*hz || (first && a && first!=*a) :
                 (uint64_t)label*90000!=(uint64_t)hz*x->cbr.au_ticks)) { index_drop(r); return; }
  x->label=label; x->hz=hz;
- x->stop=x->scan.at==walk_end(r);
+ x->stop|=x->scan.at==walk_end(r);
 }
 static uint64_t input_time(struct ub_aud_raw *r,int64_t t) {
  const struct ub_ai_edit *e=&r->edit;
@@ -923,8 +976,8 @@ static int hint_major(struct ub_aud_raw *r,uint64_t *at,uint64_t *frame) {
 static void stream_hint(struct ub_aud_raw *r,uint64_t t,uint8_t *b) {
  struct raw_index *x=r->index;
  if (!x || !x->label || !x->known) return;
- uint64_t f=frame_before(x,input_time(r,t)), thd=x->cbr.kind==UB_AUD_F_THD && !x->input, tail=thd ? UB_THD_SPAN+1 : 1;
- if (f>=x->known && !x->input && x->scan.at!=walk_end(r)) return;
+ uint64_t f=frame_before(x,input_time(r,t)), thd=x->input ? x->input==IN_THD : x->cbr.kind==UB_AUD_F_THD, tail=thd ? UB_THD_SPAN+1 : 1;
+ if (f>=x->known && x->scan.at!=walk_end(r)) return;
  if (f+tail>x->known) f=x->known>tail ? x->known-tail : 0;
  uint32_t g=(uint32_t)ub_clip_div(f,x->stride,NULL);
  uint64_t *a=anchor(r,g,0), at, frame=(uint64_t)g*x->stride;
@@ -935,54 +988,126 @@ static void stream_hint(struct ub_aud_raw *r,uint64_t t,uint8_t *b) {
 }
 
 /* Frame lengths of the raw streams the child decodes without timestamps
- * (ISO 13818-7 ADTS, 14496-3 LOAS, 11172-3 and 13818-3 Layer II). Only
+ * (ISO 13818-7 ADTS, 14496-3 LOAS, 11172-3 and 13818-3 Layers II, III). Only
  * whole headers count. The child's decoder checks everything else. */
 static uint32_t mpeg_hz(const uint8_t *p) {
  static const uint16_t base[3]={44100,48000,32000};
  unsigned v=p[1]>>3&3;
  return base[p[2]>>2&3]>>(v==3 ? 0 : v==2 ? 1 : 2);
 }
-static int input_size(unsigned input,const uint8_t *p,unsigned n) {
+/* The duration belongs to the whole unit, including its companions. A missing
+ * duration on a later HD unit or TrueHD minor leaves the current grid in force. */
+struct duration { unsigned samples,hz; };
+static int hd_size(const uint8_t *p,unsigned n,struct duration *time,int check) {
+ static const unsigned clocks[]={32000,44100,48000};
+ if (n<10) return 0;
+ unsigned wide=p[5]>>5&1;
+ unsigned header=1+(((p[5]<<8|p[6])>>(wide ? 1 : 5))&(wide ? 4095 : 255));
+ unsigned bytes=1+(wide ? (p[6]&1u)<<19|p[7]<<11|p[8]<<3|p[9]>>5 : (p[6]&31u)<<11|p[7]<<3|p[8]>>5);
+ if (header<10 || header>=bytes || (check && (header>n || ub_xg_crc(p+5,header-5)))) return -1;
+ if (time && (p[8+wide]&16)) {
+  unsigned clock=p[8+wide]>>2&3, blocks=(p[8+wide]&3)<<1|p[9+wide]>>7;
+  if (clock==3) return -1;
+  *time=(struct duration){512*(blocks+1),clocks[clock]};
+ }
+ return (int)bytes;
+}
+/* DTS CD words can be little endian or carry only fourteen bits. Normalize
+ * the fixed fields locally. The decoder and the index use the physical bytes. */
+static int dts_size(const uint8_t *p,unsigned n,uint64_t left,struct duration *time,int check) {
+ static const unsigned rates[16]={0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000};
+ if (n<16) return 0;
+ if (ub_dts_hd(p)) return hd_size(p,n,time,check);
+ unsigned swap=p[0]>=0xfe, packed=p[swap]==0x1f, width=packed ? 14 : 16;
+ uint8_t h[10];
+ if (swap || packed) {
+  unsigned bits=0,have=0;
+  for (unsigned i=0,j=0;j<sizeof h;i+=2) {
+   bits=bits<<width|((p[i+swap]<<8|p[i+1-swap])&((1u<<width)-1));
+   for (have+=width;have>=8 && j<sizeof h;have-=8) h[j++]=(uint8_t)(bits>>(have-8));
+  }
+  p=h;
+ }
+ unsigned core=((p[5]&3u)<<12|p[6]<<4|p[7]>>4)+1, at=(core+3)&~3u;
+ *time=(struct duration){32u*(1+((p[4]&1)<<6|p[5]>>2)),rates[p[8]>>2&15]};
+ if (memcmp(p,"\x7f\xfe\x80\x01",4) || core<96 || !time->hz) return -1;
+ if (packed) return 2*(int)ub_clip_div(8*core+13,14,NULL);
+ if (swap || left<at+10) return (int)core;
+ if (n<at+10) return 0;
+ if (!ub_dts_hd(p+at)) return (int)core;
+ int extra=hd_size(p+at,n-at,NULL,check);
+ return extra>0 ? (int)at+extra : extra;
+}
+static int cinema_size(unsigned input,const uint8_t *p,unsigned n,uint64_t left,struct duration *time,int check) {
+ static const unsigned rates[]={48000,44100,32000};
+ if (n<UB_DTS_HEADER) return 0;
+ if (input==IN_DTS) return dts_size(p,n,left,time,check);
+ if (input==IN_THD) {
+  unsigned bytes=ub_thd_size(p);
+  if (!memcmp(p+4,"\xf8\x72\x6f\xba",4)) {
+   if ((p[8]>>4&7)>2) return -1;
+   *time=(struct duration){40,p[8]&128 ? 44100 : 48000};
+  }
+  return bytes<8 ? -1 : (int)bytes;
+ }
+ unsigned sw=p[0]==0x77, id=p[5^sw]>>3, code=p[4^sw], fs=code>>6, blocks=code>>4&3;
+ if (p[sw]!=0x0b || p[1^sw]!=0x77 || fs==3 || id>16 || id==9 || id==10) return -1;
+ unsigned size=id<=8 ? ub_ac3_bytes(code&63,fs) : 2*(((p[2^sw]&7u)<<8|p[3^sw])+1);
+ if (size<8) return -1;
+ *time=(struct duration){id<=8 || blocks==3 ? 1536 : 256*(blocks+1),rates[fs]};
+ while (left>=size+6 && size<=8192) {
+  if (n<size+6) return 0;
+  const uint8_t *q=p+size;
+  if (q[0]!=0x0b || q[1]!=0x77 || q[5]>>3<=10 || q[2]>>6!=1) break;
+  size+=2*(((q[2]&7u)<<8|q[3])+1);
+ }
+ return (int)size;
+}
+static int input_size(unsigned input,const uint8_t *p,unsigned n,uint64_t left,struct duration *time) {
+ static const uint32_t rates[13]={96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350};
+ if (input>=IN_DD) return cinema_size(input,p,n,left,time,0);
  static const uint16_t kbps[2][15]={{0,32,48,56,64,80,96,112,128,160,192,224,256,320,384},
                                     {0,8,16,24,32,40,48,56,64,80,96,112,128,144,160}};
  static const uint16_t layer3[15]={0,32,40,48,56,64,80,96,112,128,160,192,224,256,320};
- if (n<(input==IN_ADTS ? 6u : 3u)) return 0;
+ if (n<(input==IN_ADTS ? 7u : 3u)) return 0;
  if (input==IN_LOAS) return p[0]!=0x56 || (p[1]&0xe0)!=0xe0 ? -1 : 3+((p[1]&31)<<8|p[2]);
  if (input==IN_ADTS) {
+  unsigned f=p[2]>>2&15;
+  if (f>=13) return -1;
+  *time=(struct duration){1024u*(1+(p[6]&3)),rates[f]};
   unsigned len=(p[3]&3u)<<11|p[4]<<3|p[5]>>5;
   return p[0]!=0xff || (p[1]&0xf6)!=0xf0 || len<7 ? -1 : (int)len;
  }
  unsigned v=p[1]>>3&3, b=p[2]>>4, three=(p[1]&6)==2;
  if (p[0]!=0xff || (p[1]&0xe0)!=0xe0 || (!three && (p[1]&6)!=4) || v==1 || !b || b==15 || (p[2]>>2&3)==3) return -1; /* never free format */
- return (int)ub_clip_div((three && v!=3 ? 72000u : 144000u)*(three && v==3 ? layer3[b] : kbps[v!=3][b]),mpeg_hz(p),NULL)+(p[2]>>1&1);
+ *time=(struct duration){three && v!=3 ? 576 : 1152,mpeg_hz(p)};
+ return (int)ub_clip_div((three && v!=3 ? 72000u : 144000u)*(three && v==3 ? layer3[b] : kbps[v!=3][b]),time->hz,NULL)+(p[2]>>1&1);
 }
 /* The first frame says how long every frame lasts, and whether it only carries an encoder's tag, which the child's demuxer
  * passes over. The child's answer confirms both (index_label), or the index goes. */
 static void index_head(struct ub_aud_raw *r,unsigned input,uint64_t size) {
- static const uint32_t rates[13]={96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350};
+ struct duration time={0};
  uint8_t p[64];
  uint64_t at=r->io->lead;
- int len=at+sizeof p>size || file_read(r,at,sizeof p,p) ? 0 : input_size(input,p,sizeof p);
+ if (at+sizeof p>size || file_read(r,at,sizeof p,p)) return;
+ int len=input_size(input,p,sizeof p,size-at,&time);
  if (len<=0) return;
- if (input==IN_ADTS) {
-  unsigned f=p[2]>>2&15;
-  if (f<13) index_raw(r,input,1024*(1+(p[6]&3)),rates[f],at,size);
-  return;
- }
  unsigned one=(p[1]>>3&3)==3, three=(p[1]&6)==2, tag=p[3]>>6==3 ? (one ? 21 : 13) : one ? 36 : 21;   /* behind the side info */
- if (three && (((!memcmp(p+tag,"Xing",4) || !memcmp(p+tag,"Info",4)) && p[tag+7]&3) || !memcmp(p+36,"VBRI",4))) at+=len;
- index_raw(r,input,three && !one ? 576 : 1152,mpeg_hz(p),at,size);
+ if (input==IN_MPEG && three && (((!memcmp(p+tag,"Xing",4) || !memcmp(p+tag,"Info",4)) && p[tag+7]&3) || !memcmp(p+36,"VBRI",4))) at+=len;
+ index_raw(r,input,time.samples,time.hz,at,size);
 }
 
 /* One AU's length from its headers: a decoded raw grammar (input), or
  * AC-3, E-AC-3 and DTS with its ExSS (0). 0 when no header starts here. */
 static uint32_t au_bytes(unsigned input,const uint8_t *p,uint32_t n) {
- if (input) { int s=input_size(input,p,n); return s>0 ? (uint32_t)s : 0; }
- struct ub_aud_struct key;
- struct ub_aud_xll h;
- uint32_t len=ub_dd_bytes(p,n), core=len || n<UB_DTS_HEADER ? 0 : (uint32_t)ub_dts_key(p,&key);
- if (core) len=core+256<=n && p[core]==0x64 && p[core+1]==0x58 ? ub_exss(p,p+core,&h) : core;
- return len;
+ if (!n) return 0;
+ if (!input) input=p[0]==0x0b || p[0]==0x77 ? IN_DD : IN_DTS;
+ struct duration time={0};
+ int len=input_size(input,p,n,n,&time);
+ /* A recording cut inside a DTS core can leave its HD part first.
+  * Only a chain of HD units can start a coreless track. */
+ if (input==IN_DTS && len>0 && ub_dts_hd(p) && (unsigned)len+4<=n && !ub_dts_hd(p+len)) return 0;
+ return len>0 ? (uint32_t)len : 0;
 }
 /* A DD+ dependent substream (strmtyp 1) belongs to the frame before it:
  * it can continue a chain, never start one. p holds an accepted header. */
@@ -1012,7 +1137,8 @@ static int close_group(struct ub_aud_raw *r,struct cursor *c) {
  return 0;
 }
 
-/* One physical window of the index's scan. Only a split header or a split TrueHD unit is carried over. */
+/* One physical window of the index's scan. Carried over: a split header, a split TrueHD unit, and a Dolby or DTS frame whose
+ * companion's header lies in the next window (x->prefix). */
 static int walk_window(struct ub_aud_raw *r) {
  struct raw_index *x=r->index;
  struct cursor *c=&x->scan;
@@ -1030,7 +1156,10 @@ static int walk_window(struct ub_aud_raw *r) {
    if (have>x->prefix) have=x->prefix;
    memcpy(x->part+c->have,data+i,have-c->have);
   }
-  int size=x->input ? input_size(x->input,header,have) : frame_size(&x->cbr,header,have,file-c->at);
+  struct duration time={0};
+  int size=x->input ? input_size(x->input,header,have,file-c->at,&time) : frame_size(&x->cbr,header,have,file-c->at);
+  /* HE-AAC doubles both the sample count and rate. Only their ratio counts. */
+  if (size>0 && time.hz && (uint64_t)time.samples*x->hz!=(uint64_t)x->label*time.hz) return -1;
   int more=size>=0 && (!size || (thd && have<(unsigned)size));
   if (more && have<x->prefix && start+n<file) {
    if (!c->have) memcpy(x->part,header,avail);
@@ -1045,10 +1174,13 @@ static int walk_window(struct ub_aud_raw *r) {
    c->have=0;
    return c->in_group ? close_group(r,c) : 0;
   }
-  c->have=0;
   if (thd && thd_unit(r,x->grid,&x->major,c->ordinal,header,(uint32_t)size,NULL,&timing)) return -1;
   if (c->at+size==file && (x->cbr.kind==UB_AUD_F_DTS || x->cbr.kind==UB_AUD_F_XG))
    x->trim=((31-((header[4]>>2)&31))*15)>>3; /* deficit at 48 kHz, rounded end up */
+  /* Companion lookahead can straddle the window after a whole AU.
+   * Keep the next header's bytes from the old window, so at+have never precedes start. */
+  c->have=c->have>(unsigned)size ? c->have-size : 0;
+  if (c->have) memmove(x->part,x->part+size,c->have);
   c->at+=size;
   c->ordinal++;
   if ((++c->in_group==x->stride || c->at==file) && close_group(r,c)) return -1;
@@ -1082,10 +1214,14 @@ static int64_t span_ordinal(struct ub_aud_raw *r,int64_t T,const uint8_t *au,uin
 /* One window of r's index: the places a jump can start from, and the file's end. A stop at damage leaves the rest without them. */
 static void scan_child(struct ub_aud_raw *r) {
  struct raw_index *x=r->index;
- int good=current_media(r) && !walk_window(r), whole=x->scan.at==walk_end(r);
+ int good=!walk_window(r), whole=x->scan.at==walk_end(r);
+ if (good && !whole && io_now(r->io)-r->drawn_at<IO_DRAFT_MS) return;
+ if (!proven(r)) good=whole=0;
  if (good && !whole) return;
  x->stop=1;
- if (whole && !x->input && !x->label) {
+ /* Before the child opens, a PCM pick can already have walked to EOF.
+  * Only a native plan counts these frames. PCM counts decoded 5 ms units. */
+ if (whole && r->published && !stream_plan(r)->decoded) {
   struct ub_aud_plan *p=stream_plan(r);
   LOCK(r->io->audio);
   if (p->res.count==UINT32_MAX) p->res.count=x->known, p->end=(int64_t)x->known*x->cbr.au_ticks-x->trim;
@@ -1101,13 +1237,18 @@ static void waits_set(struct ub_aud_raw *r,uint32_t at,unsigned pct) {
  v->waits=(uint8_t)pct; v->blind=at;
  UNLOCK(r->io->audio);
 }
-/* The film's place as the controller last saw it, else the pick's own. */
-static int64_t film(struct ub_aud_io *io) {
- const struct ub_ac_view *v=&io->audio->host.core.view;
- LOCK(io->audio);
- if (v->clock_valid) io->run.position=v->x;
- UNLOCK(io->audio);
+/* aud_mtx held. The pick can prepare at its provisional place until the controller has a fresh record. */
+static int64_t film_locked(struct ub_aud_io *io) {
+ const struct ub_aud_host *h=&io->audio->host;
+ if (h->film_known) io->run.position=h->core.view.x;
+ io->cuts=h->moved;
  return io->run.position;
+}
+static int64_t film(struct ub_aud_io *io) {
+ LOCK(io->audio);
+ int64_t x=film_locked(io);
+ UNLOCK(io->audio);
+ return x;
 }
 /* ---------------------------------------------------------------- the supply */
 
@@ -1153,7 +1294,7 @@ static int reads(struct ub_bdv_audio *a,const struct ub_aud_plan *p) {
 static void supply_at(struct ub_aud_raw *r,uint32_t ord,uint64_t next) {
  struct ub_aud_reserve *v=&stream_plan(r)->res;
  struct supply *s=&r->supply;
- s->next=next; s->in=s->cut=0; s->ord=s->safe=ord; s->major=ord-8; s->cold=1;
+ s->next=next; s->resume=0; s->in=s->cut=0; s->ord=s->safe=ord; s->major=ord-8; s->cold=1;
  memset(s->fifo,0,sizeof *s->fifo);
  LOCK(r->io->audio);
  v->from=v->to=ord;
@@ -1257,14 +1398,28 @@ static int fill_file(struct ub_aud_raw *r,uint32_t at,int move) {
  }
  if (s->next<end) {
   const uint8_t *q;
-  uint32_t room=supply_room(r), n=current_media(r) ? file_window(r,s->next,end-s->next<room ? end-s->next : room,&q) : 0;
-  if (!n) return 0;
+  uint32_t room=supply_room(r), n=file_window(r,s->next,end-s->next<room ? end-s->next : room,&q);
+  if (!n || !proven(r)) return 0;
   supply_put(r,q,n);
   s->next+=n;
  }
  return !supply_cut(r,end-s->next+(s->in-s->cut));
 }
-/* A container's cinema track: a second of its packets. */
+/* A held run already occupies the byte ring. Advance only time until its first
+ * slot is reached. At most one second per turn, as for packets with sound. */
+static int fill_gap(struct ub_aud_raw *r) {
+ struct supply *s=&r->supply;
+ struct ub_aud_reserve *v=&stream_plan(r)->res;
+ uint32_t stop=s->ord+ub_clip_div(90000,r->cbr.au_ticks,NULL);
+ s->cold=0;
+ while (s->ord<s->resume && s->ord<stop)
+  v->unit[s->ord++&(UB_RES_UNITS-1)]=(struct ub_aud_unit){.pos=s->cut};
+ LOCK(r->io->audio); v->to=s->ord; UNLOCK(r->io->audio);
+ if (s->ord<s->resume) return 1;
+ s->resume=0;
+ return !supply_cut(r,s->resume_eof ? s->in-s->cut : UINT64_MAX);
+}
+/* A container's cinema track: a continuous run of packets, up to a second. */
 static int fill_coded(struct ub_aud_raw *r,uint32_t at,int move) {
  struct lane *l=r->lane;
  struct supply *s=&r->supply;
@@ -1272,29 +1427,66 @@ static int fill_coded(struct ub_aud_raw *r,uint32_t at,int move) {
  unsigned ticks=r->cbr.au_ticks;
  int64_t slack=(r->cbr.kind==UB_AUD_F_THD ? UB_THD_SPAN : 1)*(int64_t)ticks+90, T=0, from;
  if (move) supply_at(r,at,0);
+ if (s->resume) return fill_gap(r);
  int cold=s->cold && s->in==s->cut;
  from=(int64_t)s->ord*ticks;
  if (cold) from=from>slack ? from-slack : 0;
  uint32_t base=s->in, got=0, room=supply_room(r);
- memset(b,0,20);
- as_put(b,(uint64_t)from); as_put(b+8,(uint64_t)from+90000+(cold ? slack : 0)); ub_bus_put32(b+16,room<SPAN_ROOM ? room : SPAN_ROOM);
- int n=stream_call(r,AS_CODED,20,0,1);
+ if (room>SPAN_ROOM) room=SPAN_ROOM;
+ as_put(b,from); as_put(b+8,from+90000+(cold ? slack : 0)); ub_bus_put32(b+16,room);
+ ub_bus_put16(b+20,r->cbr.kind==UB_AUD_F_THD ? 0 : ticks); b[22]=cold;
+ int n=stream_call(r,AS_CODED,AS_CODED_REQUEST,0,1);
+ unsigned flags,count,len;
  for (;;) {
-  uint32_t len=(uint32_t)n-13;
-  if (n<13 || ub_bus_get32(b)!=got || (got && (int64_t)as_u64(b+4)!=T) || b[12]>3 || len>room-got) return 0;
-  T=(int64_t)as_u64(b+4);
-  supply_put(r,b+13,len);
+  if (n<AS_CODED_HEADER || ub_bus_get32(b)!=got) return 0;
+  flags=b[12]; count=b[13]; len=ub_bus_get16(b+14);
+  if ((unsigned)n!=AS_CODED_HEADER+len+2*count || len>AS_CHUNK || len>room-got ||
+      (got && as_u64(b+4)!=(uint64_t)T) || (!(flags&AS_LAST) && (flags || count || len!=AS_CHUNK))) return 0;
+  T=as_u64(b+4);
+  supply_put(r,b+AS_CODED_HEADER,len);
   got+=len;
-  if (b[12]&1) break;
+  if (flags&AS_LAST) break;
   n=stream_answer(r,AS_CODED,0);
  }
  l->busy=0;
- int eof=b[12]>>1;
- int64_t g=!got ? s->ord : cold ? span_ordinal(r,T,stream_plan(r)->res.mem+(base&(UB_RES_BYTES-1)),got) : s->ord;
- if (!got || (g>=0 && T-g*ticks<=90 && g*ticks-T<=90)) {
-  s->ord=(uint32_t)g;
-  if (!supply_cut(r,eof ? s->in-s->cut : UINT64_MAX)) return 1;
+ int eof=flags&AS_EOF, gap=flags&AS_GAP;
+ if (flags>15 || !!(flags&AS_TIMED)!=!!count || (gap && (!count || cold)) || (!got && (!eof || count))) return 0;
+ uint8_t *mem=stream_plan(r)->res.mem;
+ int64_t g=s->ord, tolerance=90;
+ if (got && (T< -90 || T>INT64_C(128849018880))) return 0;
+ if (got && (cold || gap)) g=span_ordinal(r,T,mem+(base&(UB_RES_BYTES-1)),got);
+ if (count) tolerance=ticks/2+180;   /* as the child counts */
+ if (got && (g<0 || T<g*ticks-tolerance || T>g*ticks+tolerance)) goto timing_changed;
+ if (count) {
+  /* No gap becomes visible until every packet is one whole AU. A count
+   * alone would miss two AUs in one packet followed by a split AU. */
+  if (r->cbr.kind==UB_AUD_F_THD || count>AS_PACKETS || base!=s->cut || (!cold && g<s->ord)) return 0;
+  const uint8_t *sizes=b+AS_CODED_HEADER+len;
+  uint32_t pos=0;
+  for (unsigned i=0;i<count;i++) {
+   unsigned bytes=ub_bus_get16(sizes+2*i);
+   uint8_t *au=mem+((base+pos)&(UB_RES_BYTES-1));
+   if (!bytes || bytes>UB_AUD_CARRY_MAX || bytes>got-pos) return 0;
+   if (frame_size(&r->cbr,au,bytes,eof ? got-pos : UINT64_MAX)!=(int)bytes) {
+    /* Keep whole frames before an incompatible join, never an unproved gap. */
+    if (pos && !gap && g<=s->ord) {
+     s->ord=(uint32_t)g; s->in=base+pos;
+     supply_cut(r,UINT64_MAX);
+    }
+    return 0;
+   }
+   if (!i && (gap || g>s->ord) && prepare_unit(r,au,bytes)) return 0;
+   pos+=bytes;
+  }
+  if (pos!=got) return 0;
+  if (g>s->ord) {
+   s->resume=(uint32_t)g; s->resume_eof=!!eof;
+   return fill_gap(r);
+  }
  }
+ s->ord=(uint32_t)g;
+ if (!supply_cut(r,eof ? s->in-s->cut : UINT64_MAX)) return 1;
+timing_changed:
  ub_log_line("bdv","audio coded timing changed rev=%u t90=%lld: choose PCM",l->revision,(long long)T);
  return 0;
 }
@@ -1337,16 +1529,17 @@ static int supply_fill(struct ub_aud_raw *r,uint32_t at,int move) {
  return !r->lane ? fill_file(r,at,move) : r->coded ? fill_coded(r,at,move) : fill_pcm(r,at,move);
 }
 
-static uint32_t supply_cuts(const struct ub_aud_io *io) { return io->audio->host.facts.getter+io->audio->host.facts.discontinuity; }
 /* aud_mtx held. The next track follows the film (at x) until its first START. Its run has UB_RES_READY of film to catch up, and half of
- * that whenever it had. One that is overtaken all the same is begun anew, further ahead of the film by what it was behind. After the third
- * the track cannot be played here, and that is a fact: the film overtook the run three times at its own speed, each time in spite of a larger
- * head start. */
+ * that whenever it had. Only an overtake in the same run earns a head start or counts towards refusal. */
 static void supply_chase(struct ub_aud_raw *r,int64_t x) {
  struct ub_aud_plan *p=stream_plan(r);
  struct ub_aud_reserve *v=&p->res;
  uint32_t film=ordinal(r,x-p->d90-UB_RES_BEHIND), ready=ub_clip_div(UB_RES_READY,r->cbr.au_ticks,NULL);
- int run=v->from!=UB_RES_NONE && v->cuts==supply_cuts(r->io);
+ int run=v->from!=UB_RES_NONE && v->cuts==r->io->cuts;
+ if (v->cuts!=r->io->cuts) {   /* another place: the head start was for the last one, and so is a run that does not reach here */
+  v->cuts=r->io->cuts; v->lead=0;
+  if (v->from!=UB_RES_NONE && (film<v->hole || (int64_t)film-v->to>ready)) v->from=v->to=UB_RES_NONE;
+ }
  v->at=run && film<v->from ? v->from : film;   /* begun ahead of the film: it will come */
  if (!run) v->due=v->at+ready;
  else if (v->at<=v->to) v->due=v->to+ready/2;
@@ -1356,7 +1549,7 @@ static void supply_chase(struct ub_aud_raw *r,int64_t x) {
   v->lead=v->at-v->to+ready;
   v->from=v->to=UB_RES_NONE;
  }
- if (v->from==UB_RES_NONE && v->lead<v->count-v->at) { v->at+=v->lead; v->due=v->at+ready; }
+ if (v->from==UB_RES_NONE && v->at<v->count && v->lead<v->count-v->at) { v->at+=v->lead; v->due=v->at+ready; }
 }
 /* aud_mtx held. What this track is owed: -1 nothing, else how urgent it is (0 first). Until its first START a track follows the film;
  * from then on it is owed only while stock reads it. It is owed while its run neither reaches the track's end nor is full
@@ -1364,7 +1557,7 @@ static void supply_chase(struct ub_aud_raw *r,int64_t x) {
  * 0: it is read and has less than UB_RES_READY; 1: the next track, which the film has overtaken; 2: what its decoder asks for next is in
  * memory already, and another track's reads would throw it away; 3: the next track, until it is ready; 4: whatever is owed besides.
  * Every other turn (io->turn) belongs to a pick: then 2 waits as well, and so does 0 with UB_AUD_SPARE in memory, or after UB_AUD_POOR of
- * silence, when the stick or the CPU is too slow anyway. move: the place lies outside the run. */
+ * silence. A searching track also yields, unless the pick waits for that very index. move: the place lies outside the run. */
 static int supply_owed(struct ub_aud_raw *r,int64_t x,int *move) {
  struct ub_aud_io *io=r->io;
  struct ub_aud_plan *p=stream_plan(r);
@@ -1384,7 +1577,11 @@ static int supply_owed(struct ub_aud_raw *r,int64_t x,int *move) {
  v->owes=(uint8_t)owes;
  *move=!in;
  if (!owes || (!v->mem && io->rings>=UB_RES_RINGS)) return -1;
- int spare=io->turn && (ahead>=UB_AUD_SPARE || v->silent>=UB_AUD_POOR);
+ /* Only scheduling. index_take still verifies the file and drive before any reuse. */
+ int same=v->waits && (io->state==J_QUEUED || io->state==J_RUN) && io->want.size==r->e.size &&
+          io->want.path_len==r->hold_len && !memcmp(io->want.path,r->hold_path,r->hold_len);
+ if (same) io->wait=v->waits;
+ int spare=io->turn && ((v->waits && !same) || ahead>=UB_AUD_SPARE || v->silent>=UB_AUD_POOR);
  return ahead>=UB_RES_READY ? (at_hand(r) && !io->turn ? 2 : 4) : next ? (v->outrun ? 1 : 3) : spare ? 4 : 0;
 }
 /* What a step has read, decoded or learnt so far. A window of the index that ends inside a frame's header has moved only have: a
@@ -1398,30 +1595,28 @@ static uint64_t supply_gain(const struct ub_aud_raw *r) {
 static int supply_turn(struct ub_bdv_audio *a,unsigned last) {
  struct ub_aud_io *io=a->io;
  struct ub_aud_raw *best=NULL;
- int64_t x=film(io);
  unsigned rank=last+1;
  int move=0;
+ LOCK(a);   /* keep the move decision and its place together across START and cancel */
+ int64_t x=film_locked(io);
  for (unsigned i=0;i<UB_AUD_PLANS;i++) {
   struct ub_aud_raw *r=io->raw+i;
   struct ub_aud_plan *p=io->plan+i;
   int m=0;
   if (!r->published || (r->lane && r->lane->busy)) continue;
-  LOCK(a);
   int back=(!p->ref || p->failed || p->muted) && p->res.mem && !p->res.read, k=supply_owed(r,x,&m);
-  UNLOCK(a);
-  if (back) { supply_free(r); return 1; }
+  if (back) { UNLOCK(a); supply_free(r); return 1; }
   if (k>=0 && (unsigned)k<rank) { rank=k; best=r; move=m; }
  }
- if (!best) return 0;
+ if (!best) { UNLOCK(a); return 0; }
  struct ub_aud_reserve *v=&stream_plan(best)->res;
- LOCK(a);
  uint32_t at=v->at, starts=v->starts;
- if (move) { v->from=v->to=UB_RES_NONE; v->cuts=supply_cuts(io); }
+ if (move) v->from=v->to=UB_RES_NONE;
  UNLOCK(a);
  if (move) best->supply.next=best->supply.in=best->supply.ord=0;
  uint64_t was=supply_gain(best);
  int gained=supply_fill(best,at,move) && supply_gain(best)!=was;
- if (best->lane && best->lane->busy) stream_close(best);
+ if (best->lane && (best->lane->busy || best->lost)) stream_close(best);
  LOCK(a);
  const struct ub_aud_plan *p=stream_plan(best);
  int broken=!gained && v->at<v->count && (v->to==UB_RES_NONE || v->to<v->count) && v->starts==starts && p->ref && !p->failed && !p->muted;
@@ -1555,6 +1750,23 @@ static void tell(struct ub_aud_io *io,unsigned wait) {
  UNLOCK(io->audio);
  if (woke) io_wake(io->audio->ctl_fd);
 }
+/* The original is refused. PCM, chosen or automatic, still needs a whole first frame of the
+ * named family, the checksum it carries (Dolby, DTS-HD) and a following header unless this is the end. */
+static int cinema_pcm(struct ub_aud_raw *r,const uint8_t *p,unsigned n,uint64_t size,unsigned coding) {
+ unsigned input=coding==0x82 ? IN_DTS : coding==0x83 ? IN_THD : IN_DD;
+ struct duration time={0}, next={0};
+ int len=cinema_size(input,p,n,size,&time,1);
+ if (len<=0 || (unsigned)len>n || !time.hz || (input==IN_DD && !leads(0,p))) return 0;
+ if (size>(unsigned)len && cinema_size(input,p+len,n-len,size-len,&next,0)<=0) return 0;
+ if (input==IN_DD) {
+  unsigned sw=p[0]==0x77, crc=0;
+  if ((p[5^sw]>>3>8)!=(coding==0x84)) return 0;
+  for (unsigned i=2;i<(unsigned)len;i++) crc=ub_aud_crc(p+(i^sw),1,0x8005,16,crc);
+  if (crc) return 0;
+ }
+ index_raw(r,input,time.samples,time.hz,r->io->lead,r->e.size);
+ return 1;
+}
 static int step_probe(struct ub_aud_io *io) {
  struct ub_aud_raw *r = io->r;
  struct ub_aud_cbr *c = &r->cbr;
@@ -1580,13 +1792,19 @@ static int step_probe(struct ub_aud_io *io) {
   * chain of whole frames (AC-3, E-AC-3, DTS), natively and decoded to PCM
   * alike: the child opens it there. The child's own files, WAV, TrueHD and
   * aligned files keep byte 0. */
- uint32_t s=own || coding==0x83 || !memcmp(io->head,"RIFF",4) || !memcmp(io->head,"riff",4) ? 0 : chain_start(0,io->head,n);
+ uint32_t s=own || coding==0x83 || (n>=4 && (ub_wav_riff(io->head) || !memcmp(io->head,"riff",4))) ? 0 : chain_start(0,io->head,n);
  if (s) ub_log_line("bdv","audio start ticket=%u at byte %u",io->run_ticket,s);
  unsigned input=own ? raw_input(io->run.path,io->run.path_len) : 0;
  io->lead=input ? (uint32_t)raw_start(input,io->head,io->run.size) : s;   /* only a child reads it */
  if (input && input!=IN_LOAS) index_head(r,input,io->run.size);
  if (!own && (raw || !pcm)) {
   int why=coded_head(io,io->head+s,n-s,io->run.size-s,coding);
+  if (why && raw && cinema_pcm(r,io->head+s,n-s,io->run.size-s,coding)) {
+   if (!pcm) r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE|UB_AI_AUTO_TRACK;
+   memset(c,0,sizeof *c);
+   io->run.pcm=1;
+   return S_MORE;
+  }
   if (!pcm && why) return why;
   if (!why) r->channels=(uint8_t)ub_aud_channels(c);
   if (why || c->kind==UB_AUD_F_LPCM) raw=0;   /* a head only the child reads, or a WAV under another name */
@@ -1619,7 +1837,7 @@ static int first_fill(struct ub_aud_raw *r) {
   p->grid=f.time;
  }
  uint32_t at=ordinal(r,t);
- p->res.cuts=supply_cuts(io);
+ p->res.cuts=io->cuts;
  p->res.due=at+ub_clip_div(UB_RES_READY,r->cbr.au_ticks,NULL);   /* as every run of a track on its way: supply_chase */
  return supply_fill(r,at,1);
 }
@@ -1630,7 +1848,6 @@ static int step_lane(struct ub_aud_io *io) {
  tell(io,0);
  if (!r->lane && (!lane_free(io) || io->rings>=UB_RES_RINGS)) return S_IDLE;
  r->edit=io->run.edit;   /* a chosen track brings its own */
- (void)film(io);
  ub_aud_sink_ask(&io->sink);   /* at every start: a change of the HDMI(SUB) row in Setup sends no event */
  r->form=(uint8_t)ub_aud_sink_form(&io->sink);
  if (!r->asked) r->asked_at=io->events;
@@ -1646,10 +1863,11 @@ static int step_lane(struct ub_aud_io *io) {
    if (ok) return UB_AUD_ADM_OK;
    r->coded=0;
   }
+  if (r->lost) return UB_AUD_ADM_STICK;
   /* The same child answers again, for PCM. The original cannot be played from here (a first unit no output rule
    * covers, a timing break in front of this place): it is the file, not the outputs, so nothing asks again. */
   if (!r->autopcm) {
-   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE;
+   r->autopcm=UB_AI_AUTO_PCM|UB_AI_AUTO_FILE|(why ? UB_AI_AUTO_TRACK : 0);
    ub_log_line("bdv","audio original refused ticket=%u why=%d: PCM",io->run_ticket,why);
   }
   index_drop(r);
@@ -1712,7 +1930,8 @@ static void finish(struct ub_bdv_audio *a, int why) {
   io->state = J_DONE;
   io->done_why = why;
   io->done_plan = why == UB_AUD_ADM_OK ? p : 0;
-  memcpy(io->done_sha, io->sha, 32);
+  if (why==UB_AUD_ADM_STICK) memset(io->done_sha,0,32);
+  else memcpy(io->done_sha,io->sha,32);
  } else if (why == UB_AUD_ADM_OK) ub_aud_plan_put_locked(a, p);   /* superseded: RECLAIM closes it */
  UNLOCK(a);
  io->r = 0;
@@ -1754,6 +1973,9 @@ static int plan_step(struct ub_bdv_audio *a) {
  case S_SCAN: why = step_scan(io); break;
  default: why = step_lane(io); break;
  }
+ /* Only intermediate steps may keep unchecked reads. A list, refusal or plan is an answer. */
+ int answer=why!=S_MORE && why!=S_STAY && why!=S_IDLE;
+ if (io->r && (io->r->lost || (answer && io->r->vol.fs && !proven(io->r)))) why=UB_AUD_ADM_STICK;
  if (why==S_CHOICE) {
   LOCK(a);
   if (io->state==J_RUN && io->run_ticket==io->want_ticket) io->state=J_CHOICE;
@@ -1947,7 +2169,7 @@ int ub_aud_io_init(struct ub_bdv_audio *a, const char *root, const char *disc) {
  if (a->io) return 0;
  if (!(io = malloc(sizeof *io))) return -1;
  memset(io, 0, sizeof *io);
- if (!(io->win_mem = malloc(IO_WINDOW + IO_ALIGN))) { free(io); return -1; }
+ if (!(io->win_mem = malloc(IO_STORAGE))) { free(io); return -1; }
  io->win = (uint8_t *)(((uintptr_t)io->win_mem + IO_ALIGN - 1u) & ~(uintptr_t)(IO_ALIGN - 1u));
  io->audio=a;
  io->root = root;

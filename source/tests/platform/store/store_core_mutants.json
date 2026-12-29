@@ -1,0 +1,32 @@
+{
+ "mutants": [
+  {
+   "name": "clock_runs_on",
+   "what": "Let the store's clock run while its child still works",
+   "job": "store_core_test",
+   "cases": ["fz2_slow_child"],
+   "edits": [{"file": "tests/platform/store/store_core_test.c", "old": "  if (parked) return;                                   /* all it wrote", "new": "  if (parked || 1) return;                              /* all it wrote"}]
+  },
+  {
+   "name": "settled_too_late",
+   "what": "Go on after the settlement, so the next stick's own save can come first",
+   "job": "store_core_test",
+   "cases": ["b17_compose_swap"],
+   "edits": [{"file": "tests/platform/store/store_core_test.c", "old": " k.compose_cb = swap_b; k.nsets = 0;\n kv_set(&k, \"b\", \"2\"); ub_store_changed(&S, 1, UB_STORE_NOW);\n pump(2000, &k.nsets);", "new": " k.compose_cb = swap_b; k.nsets = 0;\n kv_set(&k, \"b\", \"2\"); ub_store_changed(&S, 1, UB_STORE_NOW);\n pump(2000, 0);"}]
+  },
+  {
+   "name": "retire_waits_for_runner",
+   "what": "Keep a waiting read whose stick went or whose time ran out while another run holds the tool",
+   "job": "store_core_test",
+   "cases": ["b7_t6_retire_while_active"],
+   "edits": [{"file": "platform/store/store.c", "old": " retired = retire(t);\n", "new": " retired = t->pid ? 0 : retire(t);\n"}]
+  },
+  {
+   "name": "mount_retry_early",
+   "what": "Try again before the player had time to mount the stick",
+   "job": "store_core_test",
+   "cases": ["m_review"],
+   "edits": [{"file": "platform/store/store.c", "old": "backoff_ms[] = {250,", "new": "backoff_ms[] = {50,"}]
+  }
+ ]
+}

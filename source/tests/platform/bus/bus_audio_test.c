@@ -393,7 +393,7 @@ static void sync_pcm_rule(void) {
  }
 }
 /* One action on SET and TOPIC. A SET PICK carries the file and no settings; CHOOSE and EDIT carry options only (the
- * revision pins the file); RECALL nothing. A TOPIC never carries FORGET. REPORT states back and stranded. */
+ * revision pins the file); RECALL nothing. A TOPIC never carries FORGET. */
 static void action_codec(void) {
  static const uint8_t path[]="a/b.flac";
  struct ub_ai_topic s={.h={.boot=1,.media=1,.rev=3,.load=7,.pid=8,.birth=9},.size=99,.path=path,.length=8},d;
@@ -422,13 +422,30 @@ static void action_codec(void) {
  }
  t.action=UB_AI_FORGET;
  CHECK(!ub_ai_body(&t,UB_AUD_TOPIC,body,NULL,sizeof body));
- struct ub_ai_topic r={.h=s.h,.state={.actual=UB_AI_UNKNOWN},.back=2,.stranded=1};
+ struct ub_ai_topic r={.h=s.h,.state={.actual=UB_AI_UNKNOWN}};
  int n=ub_ai_body(&r,UB_AUD_REPORT,body,NULL,sizeof body);
- CHECK(n && ub_ai_body(&d,UB_AUD_REPORT,NULL,body,n)==n && d.back==2 && d.stranded==1);
- r.action=UB_AI_NONE; r.back=2; r.stranded=1;
- CHECK(!ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body));               /* stranded is BDV's word only */
- r.stranded=0; r.back=33;
- CHECK(!ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body));
+ CHECK(n && ub_ai_body(&d,UB_AUD_REPORT,NULL,body,n)==n);
+ for (unsigned j=12;j<=13;j++) {
+  body[72+j]=1;
+  CHECK(!ub_ai_body(&d,UB_AUD_REPORT,NULL,body,n));
+  body[72+j]=0;
+ }
+ r.state.active=r.h.rev;
+ CHECK(ub_ai_body(&r,UB_AUD_REPORT,body,NULL,sizeof body)==n && ub_ai_body(&d,UB_AUD_REPORT,NULL,body,n)==n && d.state.active==3);
+ r.state.actual=UB_AI_DISC; CHECK(!ub_ai_body(&r,UB_AUD_REPORT,body,NULL,sizeof body));
+ r.state=(struct ub_ai_status){.pending=UB_AI_PICK};
+ int bare=ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body);
+ r.path=path; r.length=8; r.size=99;
+ n=ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body);
+ CHECK(bare && n>bare && ub_ai_body(&d,UB_AUD_TOPIC,NULL,body,n)==n && !d.action && d.length==8 && d.size==99);
+ for (int i=bare+1;i<n;i++) CHECK(!ub_ai_body(&d,UB_AUD_TOPIC,NULL,body,i));
+ CHECK(!ub_ai_body(&d,UB_AUD_TOPIC,NULL,body,n+1));
+ r.usb_lost=1;CHECK(!ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body));
+ r.state.reason=UB_AI_LOST;CHECK(!ub_ai_body(&r,UB_AUD_REPORT,body,NULL,sizeof body));
+ CHECK(ub_ai_body(&r,UB_AUD_TOPIC,body,NULL,sizeof body)==n && ub_ai_body(&d,UB_AUD_TOPIC,NULL,body,n)==n && d.usb_lost);
+ body[84]=2;CHECK(!ub_ai_body(&d,UB_AUD_TOPIC,NULL,body,n));
+ r.usb_lost=0;r.state.reason=UB_AI_RESERVED_RECALL;
+ CHECK(!ub_ai_body(&r,UB_AUD_REPORT,body,NULL,sizeof body));
 }
 static void choice_wire(void) {
  struct ub_ai_topic s={.action=UB_AI_CANCEL},d;

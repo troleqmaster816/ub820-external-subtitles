@@ -83,9 +83,8 @@ static void fl_catalogue_kind(uint32_t kind, int32_t result, unsigned count, con
  sl.cat.rev++; sl.cat.list_id = id; sl.cat.pending_id = 0; sl.cat.result = result; sl.cat.count = count;
  snprintf(sl.cat.dir, sizeof sl.cat.dir, "%s", dir); snprintf(sl.cat.message, sizeof sl.cat.message, "%s", message ? message : "");
  sl.have_cat = 1;
- if (count) memcpy(sl.items, items, sizeof *items * count);
- sl.cat.kind = kind; sl.kind = kind;
- sl.count = count; sl.have_rev = sl.cat.rev; memcpy(sl.dir, sl.cat.dir, sizeof sl.dir);
+ if (count) { assert(ub_item_rows(&sl.items)); memcpy(sl.items, items, sizeof *items * count); }
+ sl.cat.kind = kind; sl.done = sl.cat;
  list_track();
 }
 /* a folder's listing (CATALOGUE kind FOLDER); a flat list or a fallback names its kind (fl_catalogue_kind) */

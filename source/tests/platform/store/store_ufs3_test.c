@@ -974,7 +974,7 @@ static void classify_run(const struct result *r, uint8_t count, const uint8_t *o
  *complete = ub_ufs_gram_complete(&g, WIFEXITED(r->status), r->exit_code);
  ub_ufs_gram_classify(&g, WIFEXITED(r->status), r->exit_code, cls, &ver);
 }
-static void sol_r3(void) {
+static void failed_ops(void) {
  struct result r;
  const char *T = "/mnt/usb/sub/ub820_menu.cfg";
  uint8_t cls[UB_UFS_OPS_MAX];
@@ -1871,7 +1871,7 @@ int main(void) {
  UB_CASE(0, cleanup_stop);
  UB_CASE(0, r6_paired);
  UB_CASE(0, mkdir_op);
- UB_CASE(0, sol_r3);
+ UB_CASE(0, failed_ops);
  UB_CASE(0, presence_tests);
  UB_CASE(0, uf1_list);
  UB_CASE(0, uf1_read);

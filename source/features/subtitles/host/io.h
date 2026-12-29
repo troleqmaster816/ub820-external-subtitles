@@ -20,9 +20,9 @@
 #include "features/subtitles/host/sub_host.h"
 
 struct ub_catalogue {
- uint32_t count,kind;   /* kind: ub_sub_list_kind, written by the io thread with the list (the CATALOGUE's kind) */
+ uint32_t count,kind,stopped;   /* kind: ub_sub_list_kind, written by the io thread with the list (the CATALOGUE's kind) */
  char dir[UB_PATH_BYTES],message[128];
- struct ub_item items[UB_MAX_ITEMS];
+ struct ub_item *items;   /* the io thread's rows, count of them written */
 };
 enum { PICK_LIST=1, PICK_FLAT, PICK_START, PICK_AUDIO, PICK_AUDIO_FLAT };
 int ub_audio_filename(const char *name) UB_BD_LOCAL;

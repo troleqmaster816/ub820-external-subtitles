@@ -92,24 +92,28 @@ static void cbr_wav_wrapped_size(void) {
  le16(h + 20, 1); le16(h + 22, 6); le32(h + 24, 48000); le32(h + 28, 864000); le16(h + 32, 18); le16(h + 34, 24);
  memcpy(h + 36, "data", 4); le32(h + 40, (uint32_t)data);
  CHECK(ub_aud_cbr_probe(h, sizeof h, 44 + data, &c) == 0 && c.count * c.au_bytes == data);
+ /* Even a low word smaller than one frame can describe whole frames. */
+ data=UINT64_C(4294967296)+14; le32(h+4,(uint32_t)(36+data)); le32(h+40,(uint32_t)data);
+ CHECK(!ub_aud_cbr_probe(h,sizeof h,44+data,&c) && c.count==data/4320);
  /* under 4 GiB with a LIST chunk after the data: the data's own size */
  le32(h + 40, 864000u * 60u);
  CHECK(ub_aud_cbr_probe(h, sizeof h, 44 + 864000ull * 60u + 5000u, &c) == 0 && c.count * c.au_bytes == 864000ull * 60u);
 }
 
-/* A WAV or Wave64 whose fixed data length reaches past the file's end was cut short: refused, at an AU boundary too
- * (its prefix would play, then silence); RIFF's streaming sentinels (0 and 0xffffffff) still run to the end */
+/* Only the complete native units before the physical cut are readable.
+ * RIFF's streaming sentinels still run to the end. */
 static void cbr_wav_truncated(void) {
  struct ub_aud_cbr c;
  uint32_t n;
  n = wav(file, 2, 48000, 16, 0, 0, 960u * 2u, 960u * 10u);            /* declares 10 AUs, holds 2 */
- CHECK(probe(n, &c) == UB_AUD_CBR_SHORT);
+ CHECK(!probe(n, &c) && c.count==2);
+ CHECK(probe(n-961, &c)==UB_AUD_CBR_SHORT);
  n = wav(file, 2, 48000, 16, 0, 0, 960u * 10u + 5u, 960u * 10u + 5u);
- CHECK(probe(n - 965u, &c) == UB_AUD_CBR_SHORT && probe(n, &c) == 0 && c.count == 10);
+ CHECK(!probe(n - 965u, &c) && c.count==9 && probe(n, &c) == 0 && c.count == 10);
  n = wav(file, 2, 48000, 16, 0, 0, 960u * 5u, 0xffffffffu);
  CHECK(probe(n, &c) == 0 && c.count == 5);
  n = w64(file, 2, 48000, 16, 0x3, 960u * 6u);
- CHECK(probe(n, &c) == 0 && c.count == 6 && probe(n - 960u, &c) == UB_AUD_CBR_SHORT);
+ CHECK(probe(n, &c) == 0 && c.count == 6 && !probe(n - 960u, &c) && c.count==5);
 }
 
 /* A Wave64 chunk whose 64-bit size would send the walk back to an earlier chunk: refused, never a loop. */
@@ -157,7 +161,7 @@ static void ac3_native(void) {
  CHECK(!probe(n*2-1,&c)); /* truncation is checked by the index */
  CHECK(ub_aud_cbr_probe(file,n,UINT64_MAX/1792*1792,&c)!=0);
  CHECK(ub_aud_cbr_probe(file,n-1,n*2,&c)!=0);
- CHECK(probe(ac3(file,30,0,3,0),&c)!=0);
+ CHECK(!probe(ac3(file,30,0,3,0),&c) && c.presentation==6);
  CHECK(probe(ac3(file,30,0,7,1),&c)==0);
  CHECK(!probe(ac3(file,28,0,3,1),&c));
  /* Keep both remainders valid so only the sampling rate refuses this frame. */
@@ -170,7 +174,7 @@ static void ac3_native(void) {
  CHECK(probe(n,&c)!=0);
  ac3(file,30,0,3,1);
  ac3(file+n,30,0,2,1);
- CHECK(!probe(2*n,&c) && ub_aud_coded(&c,file+n,n)<0);
+ CHECK(!probe(2*n,&c) && !ub_aud_coded(&c,file+n,n));
 }
 
 /* Reproduce the independently decoded silence for the 3/0.1 test stream. */
@@ -204,6 +208,7 @@ static void ac3_integrity(void) {
  file[0] ^= 1;
  file[6] ^= 4;
  CHECK(ub_aud_cbr_prepare(&c,file)==1);
+ file[4] ^= 64; /* different rate after repairing the CRC */
  ac3_crcs(file,n);
  CHECK(ub_aud_cbr_prepare(&c,file)==-1);
  memcpy(file,original,n);
@@ -257,7 +262,7 @@ static void dts_native(void) {
  ub_aud_cbr_tuple(&c,&tuple);
  const struct ub_aud_qual *q=ub_aud_qual_find(&tuple,NULL);
  CHECK(q && q->gen==5);
- tuple.structure.u.dts[1]=7;
+ tuple.structure.u.dts[1]=6;
  CHECK(!ub_aud_qual_find(&tuple,NULL));
  CHECK(!ub_aud_silence_ref(5,&c.structure,file,2012,&d));
  CHECK(!ub_aud_silence_shape(&d,&sh) && sh.len==2012 && sh.dur==960 && sh.span==960);
@@ -304,7 +309,7 @@ static void ec3_native(void) {
   crc_end(file+n,2,n);
   struct ub_aud_cbr bad;
   CHECK(!probe(n*2,&bad) || i==17);
-  CHECK(ub_aud_cbr_prepare(&c,file+n)!=0);
+  CHECK((ub_aud_cbr_prepare(&c,file+n)==0)==(i==39)); /* 5.1 to 5.0 is a valid join */
  }
  memcpy(file+n,file,n); /* isolate truncation from the last header mutation */
  CHECK(probe(n-1,&c)!=0 && !probe(n*2-1,&c) && ub_aud_cbr_probe(file,n-1,n*2,&c)!=0);
@@ -338,8 +343,7 @@ static void ec3_silence(void) {
  CHECK(probe(n,&c)!=0);
 }
 
-/* MA assets: 7.1 and 6.1 over an XCh core only. Nine speakers, or 6.1
- * over a plain core, stay refused at the ExSS. */
+/* A plain 5.1 core needs coefficients for the extra centre, but not for a rear pair. */
 static void xg_channels(void) {
  struct ub_aud_xll h;
  unsigned n=xg_frame(file,0);
@@ -347,8 +351,24 @@ static void xg_channels(void) {
  CHECK(ub_exss(file,e,&h)==n && h.channels==8);
  put_bits(e,130,8,8); put_bits(e,144,16,0x41f);
  CHECK(!ub_exss(file,e,&h));
- put_bits(e,130,8,6); put_bits(e,144,16,0x1f);
- CHECK(!ub_exss(file,e,&h));
+ /* Padding between an odd-sized core and the HD part prevents a native split. */
+ struct ub_aud_cbr c;
+ memmove(e+4,e,n-2012); memset(e,0,4); put_bits(file,46,14,2012);
+ CHECK(probe(n+4,&c)==UB_AUD_CBR_UNSUPPORTED && ub_xg_check(file,n+4)<0);
+ for (unsigned mix=0;mix<=1;mix++) {
+  n=xg_frame(file,12*mix);
+  put_bits(e,130,8,6); put_bits(e,144,16,0x1f); xll_sum(e+5,127);
+  uint8_t *q=e+132+27; /* second set: one channel after the 5.1 bed */
+  if (mix) { /* Make room for 108 bits of mixing coefficients before NAVI. */
+   memmove(q+24,q+11,13); q[24]=1; xll_sum(q+24,6);
+  }
+  memset(q,0,11+13*mix);
+  put_bits(q,0,10,10+13*mix); put_bits(q,15,5,23); put_bits(q,20,5,23); put_bits(q,25,4,12);
+  put_bits(q,34,2,mix ? 2 : 1); put_bits(q,35+mix,1,1);
+  put_bits(q,36+109*mix,20,0x80040);
+  xll_sum(q,11+13*mix);
+  CHECK(ub_xg_size(file,e)==n && (ub_xg_check(file,n)==0)==mix);
+ }
 }
 static void xg_headers(void) {
  uint8_t *a=file+1, *ex=a+2012, *p=ex+132;
@@ -433,7 +453,7 @@ static void xg_silence(void) {
  uint32_t len=0;
  CHECK(ub_aud_silence_au(&d,0,out,sizeof out-1,&len)<0);
  CHECK(!ub_aud_silence_au(&d,0,out,sizeof out,&len) && len==2196 && !ub_xg_check(out,len));
- CHECK(!memcmp(out,file,13) && out[13]==8 && out[2144+14]>>4==15);
+ CHECK(!memcmp(out,file,13) && out[13]==0x18 && out[2144+14]>>4==15);
  CHECK(!memcmp(out+2012+15,file+2012+15,105));
  CHECK(!memcmp(out+2144+38,(uint8_t[]){1,1,0,0},4));
  CHECK(out[2144+13]==0x97 && out[2144+28]==0x87); /* counts and full channels */
@@ -539,7 +559,7 @@ static void mono_dd(void) {
  }
  CHECK(!probe(eac3(file,0,0,384,3,1,0),&c) && c.presentation==1 && c.coding==0x84);
  variant_fill(&c);
- CHECK(probe(ac3(file,20,0,1,1),&c)!=0);
+ CHECK(!probe(ac3(file,20,0,1,1),&c) && c.presentation==6);
  CHECK(probe(ac3(file,20,0,0,0),&c)!=0);
  CHECK(!probe(ac3(file,12,0,2,0),&c) && ub_aud_channels(&c)==2);
 }
@@ -567,9 +587,18 @@ static void mono_dts(void) {
 }
 
 static void ma_variants(void) {
- for (unsigned i=0;i<4;i++) {
+ for (unsigned i=0;i<5;i++) {
   unsigned ch=i==0 ? 1 : i==3 ? 6 : 2, depth=i==1 ? 16 : 24;
   unsigned n=small_ma(file,ch,depth), split=n-72;
+  if (i==3) { /* 96/24 core under a 96 kHz asset */
+   file[10]|=0x50; put_bits(file+split,159,12,0x205); xll_sum(file+split+5,27);
+  }
+  if (i==4) { /* Lt/Rt representation instead of a speaker map */
+   uint8_t *e=file+split;
+   put_bits(file,60,6,4); memset(e+17,0,13); put_bits(e,136,2,1);
+   put_bits(e,139,3,2); put_bits(e,146,12,0x201); put_bits(e,158,16,39); put_bits(e,174,1,1);
+   xll_sum(e+5,27); put_bits(e+44,34,7,0); xll_sum(e+44,15);
+  }
   struct ub_aud_struct key;
   struct ub_aud_xll x;
   CHECK(!ub_xg_read(file,n,&key,&x) && x.depth==depth && x.channels==ch && x.core==split);
@@ -579,7 +608,17 @@ static void ma_variants(void) {
   CHECK(!ub_aud_silence_ref(6,&key,file,n,&d));
   CHECK(!ub_aud_silence_au(&d,0,sil,sizeof sil,&size) && !ub_xg_check(sil,size));
   CHECK(!memcmp(file,sil,13) && size>split+32);
-  if (split==1024) {
+  if (i==3) {
+   unsigned dsync=8*((split-242)&~3u)+48+6+30+45+60+250+16+250;
+   CHECK(sil[(dsync>>3)+1]==255);
+  }
+  if (i==1) { /* A stereo MA track followed by a split 7.1 unit at the same rate and split. */
+   struct ub_aud_cbr c={.coding=0x86,.fs=1,.st={.sid=0xfd,.ext=0x71,.ext2=0x72,.split=2012},.structure=key};
+   unsigned bytes=xg_frame(file,0);
+   put_bits(file+2012,995,1,0); xll_sum(file+2017,127);
+   CHECK(!ub_xg_read(file,bytes,&key,&x) && x.fragment && x.core==c.st.split && ub_aud_goes_on(&c,&key));
+  }
+  if (split==1024 && i!=4) {
    CHECK((sil[split+26]&0xe0)==0x20 && !(file[split+26]&0xe0));
    uint8_t *e=file+split;
    put_bits(e,51,16,963); put_bits(e,90,16,931); put_bits(e,165,16,931);
@@ -673,13 +712,35 @@ static void dd_refusals(void) {
  unsigned n=eac3(file,0,0,1280,3,7,1);
  file[4]|=0xc0; crc_end(file,2,n);
  CHECK(probe(n,&c)==UB_AUD_CBR_UNSUPPORTED);
- /* Parsed layouts outside the qualified set: DD+ 5.0, AC-3 2/1, 3/0, 2/2. */
- CHECK(probe(eac3(file,0,0,1280,3,7,0),&c)==UB_AUD_CBR_UNSUPPORTED);
- CHECK(probe(ac3(file,30,0,4,0),&c)==UB_AUD_CBR_UNSUPPORTED);
- CHECK(probe(ac3(file,30,0,3,0),&c)==UB_AUD_CBR_UNSUPPORTED);
- CHECK(probe(ac3(file,30,0,6,0),&c)==UB_AUD_CBR_UNSUPPORTED);
- CHECK(probe(ac3(file,30,0,5,0),&c)==0 && c.presentation==6);
- CHECK(probe(ac3(file,30,0,2,1),&c)==0 && c.presentation==6);
+}
+/* Indexed by mode and LFE, independent of the production masks. A missing row is a test error. */
+static void layouts(void) {
+ static const char dual[]="two programmes", dd[]="unsupported independent DD+ bed", core[]="unsupported standalone DTS bed";
+ static const char *const reason[][20]={
+  {dual,dual,"ok","ok","ok","ok","ok","ok","ok","ok","ok","ok","ok","ok","ok","ok"},
+  {dual,dual,"ok",dd,"ok",dd,dd,dd,dd,dd,dd,dd,dd,dd,"ok","ok"},
+  {"ok",core,dual,dual,"ok","ok","sum/difference","sum/difference",core,core,
+   "ok","ok",core,core,"ok","ok","ok",core,"ok","ok"}
+ };
+ static const unsigned expected[]={14,4,10};
+ for (unsigned format=0;format<3;format++) {
+  unsigned accepted=0;
+  for (unsigned i=0;i<(format==2 ? 20u : 16u);i++) {
+   unsigned mode=i>>1,lfe=i&1,n;
+   if (!format) n=ac3(file,30,0,mode,lfe);
+   else if (format==1) n=eac3(file,0,0,1280,3,mode,lfe);
+   else {
+    xg_frame(file,0); n=2012;
+    put_bits(file,60,6,mode); put_bits(file,85,2,2*lfe);
+   }
+   struct ub_aud_cbr c;
+   const char *why=reason[format][i];
+   int ok=!probe(n,&c);
+   CHECKF(why && *why && ok==!strcmp(why,"ok"),"family %u mode %u LFE %u: %s",format,mode,lfe,why ? why : "missing row");
+   if (ok) { accepted++; variant_fill(&c); }
+  }
+  CHECK(accepted==expected[format]);
+ }
 }
 static void dd_variants(void) {
  struct ub_aud_cbr c;
@@ -689,7 +750,13 @@ static void dd_variants(void) {
    CHECK(!probe(n,&c) && c.presentation==(six ? 6 : 3) && c.au_bytes==n);
    variant_fill(&c);
   }
- CHECK(!probe(eac3(file,0,0,640,2,7,1),&c) && c.au_ticks==1440);
+ unsigned len=eac3(file,0,0,640,2,7,1), made;
+ put_bits(file,53,1,1); crc_end(file,2,len);
+ CHECK(!probe(len,&c) && c.au_ticks==1440);
+ struct ub_aud_desc d;
+ uint8_t out[1280];
+ CHECK(!ub_aud_silence_ref(3,&c.structure,file,len,&d));
+ CHECK(!ub_aud_silence_au(&d,0,out,sizeof out,&made) && !(out[6]&4) && (file[6]&4));
  variant_fill(&c);
 }
 
@@ -713,7 +780,7 @@ static void joc_fill(void) {
  struct ub_aud_struct key;
  struct ub_dd dd;
  CHECK(!ub_dd_read(out,n,&key,&dd) && !key.u.eac3[4] && key.u.eac3[2]==7 && key.u.eac3[3]==1);
- CHECK(ub_aud_cbr_prepare(&c,out)<0); /* a real file still has to retain its JOC identity */
+ CHECK(!ub_aud_cbr_prepare(&c,out)); /* JOC may come and go in an independent stream. */
 }
 static void standalone_71(void) {
  for (unsigned blocks=0;blocks<=3;blocks+=3) {
@@ -727,6 +794,7 @@ static void standalone_71(void) {
   CHECK(!ub_aud_cbr_probe(file,n+7,2*n,&c) && !c.count);
   CHECK(!probe(2*n,&c) && c.coding==0x84 && c.au_bytes==n && c.au_ticks==(blocks ? 2880u : 480u));
   CHECK(c.st.sid==0xfd && c.st.ext==0x72 && !c.st.split && !c.st.ext2);
+  CHECK(ub_aud_coded(&c,file,first)<0); /* missing dependent */
   CHECK(c.structure.u.eac3[4]==UB_DD_DEPENDENT && ub_aud_cbr_off(&c,1)==n);
   variant_fill(&c);
   dep[second-1]^=1;
@@ -772,10 +840,11 @@ static void dts_variants(void) {
  }
 }
 static void dts_extensions(void) {
- for (int hra=0;hra<=1;hra++) {
+ for (int hra=0;hra<=2;hra++) {
   struct ub_aud_desc d=extension_ref(file,hra);
+  if (hra==2) { d.d[17]=4; put_bits(d.d+22,159,16,0x41); }
   unsigned n=0;
-  CHECK(!ub_aud_silence_au(&d,0,file,7168,&n) && n==(hra ? 2108u : 2012u));
+  CHECK(!ub_aud_silence_au(&d,0,file,7168,&n) && n==(hra==2 ? 2084u : hra ? 2108u : 2012u));
   struct ub_sha256 hash;
   char hex[65];
   ub_sha256_init(&hash); ub_sha256_feed(&hash,file,n); ub_sha256_end(&hash,hex);
@@ -784,7 +853,7 @@ static void dts_extensions(void) {
   struct ub_aud_cbr c;
   CHECK(!probe(n,&c) && c.coding==d.coding && c.st.split==(hra ? 2012 : 0));
   variant_fill(&c);
-  file[hra ? 2068 : 1808]^=1;
+  file[hra==2 ? 2044 : hra ? 2068 : 1808]^=1;
   CHECK(probe(n,&c)!=0);
  }
 }
@@ -915,6 +984,7 @@ int main(void) {
  UB_CASE(0,stereo_ec3);
  UB_CASE(0,hra_51);
  UB_CASE(0,dd_refusals);
+ UB_CASE(0,layouts);
  UB_CASE(0,dd_variants);
  UB_CASE(0,joc_fill);
  UB_CASE(0,standalone_71);

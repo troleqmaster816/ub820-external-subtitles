@@ -77,10 +77,11 @@ static void reset(unsigned pct,unsigned raw){
  memset(&m,0,sizeof m);memset(&brightness,0,sizeof brightness);memset(widgets,0,sizeof widgets);used=0;seconds=100;deferred_read=0;commit_ticket=0;
  fl_reset();fl_up(10);
  fl_status()->flags=UB_SUB_F_ACTIVE|UB_SUB_F_ENABLED|UB_SUB_F_BRIGHT_KNOWN|UB_SUB_F_BRIGHT_AVAIL;
- fl_status()->brightness_percent=pct;fl_status()->text_level=raw;strcpy(sl.dir,"/mnt/usb");
+ fl_status()->brightness_percent=pct;fl_status()->text_level=raw;strcpy(sl.done.dir,"/mnt/usb");
  m.kind=PAGE_SUBS;read_status();m.needs_list=0;
  assert(m.epoch==10&&m.server&&subs_view.brightness_percent==pct);
  assert(!create_child());
+ assert(ub_item_rows(&subs_view.items));
 }
 /* the controller's answer to the page's op r: OK (DONE: BEGIN's carries the admitted percent; a COMMIT DEFERRED until
  * its save) with the level it shows, or a refusal; STATUS names the edit as the page's while it is open */

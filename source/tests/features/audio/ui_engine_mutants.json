@@ -28,8 +28,8 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": " if (h->mute && (c->life.binding || c->life.stream > c->load.discs)) {",
-     "new": " if (0) {"
+     "old": " if (claimed || c->view.refused || (h->mute && state.active)) return state;",
+     "new": " if (h->mute && state.active) state.actual=UB_AI_EXTERNAL;\n if (claimed || c->view.refused || (h->mute && state.active)) return state;"
     }
    ]
   },
@@ -43,8 +43,8 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": "    if (!c->a.claim) ub_ac_finish(c,AC_SUPERSEDED);\n   }\n  }\n  h->external = h->mute = 0;",
-     "new": "   }\n  }\n  h->external = h->mute = 0;"
+     "old": " if (!h->core.a.claim && h->core.a.action == AC_PICK) ub_ac_finish(&h->core,AC_SUPERSEDED);",
+     "new": ""
     }
    ]
   },
@@ -96,7 +96,7 @@
     }
    ]
   },
-  {"name": "codec_objects_dropped", "what": "Drop the route bits from the topic", "job": "bus_audio_private_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "   else if (j==10 && v<=127 && (v&(UB_AI_AUTO_PCM|UB_AI_AUTO_FILE))!=UB_AI_AUTO_FILE) t->objects=v;\n", "new": ""}]},
+  {"name": "codec_objects_dropped", "what": "Drop the route bits from the topic", "job": "bus_audio_private_test", "cases": ["memory_codec"], "edits": [{"file": "platform/bus/audio.h", "old": "   else if (j==10 && (!(v&UB_AI_AUTO_TRACK) || (v&UB_AI_AUTO_FILE)) && (v&(UB_AI_AUTO_PCM|UB_AI_AUTO_FILE))!=UB_AI_AUTO_FILE) t->objects=v;\n", "new": ""}]},
   {"name": "view_missing", "what": "Publish no remembered view while off", "job": "audio_memory_test", "cases": ["remembered_view"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": " audio_view(a);\n decoders(a,media);", "new": " decoders(a,media);"}]},
   {
    "name": "red_fresh_pick",
@@ -146,7 +146,7 @@
   {"name": "second_change_unmuted", "what": "Leave a second change's serving binding unmuted", "job": "audio_test", "cases": ["mute_second_change"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (h->mute != c->life.binding && c->life.binding && r < 2", "new": " if (!h->mute && c->life.binding && r < 2"}]},
   {
    "name": "second_change_rev",
-   "what": "Report the second change's unheard revision as active",
+   "what": "Report an older revision after a second muted START",
    "job": "audio_test",
    "cases": [
     "mute_second_change"
@@ -154,8 +154,8 @@
    "edits": [
     {
      "file": "hosts/bdv/audio_host.c",
-     "old": "  if (!h->mute) { h->mute_rev = c->bound[r].revision;",
-     "new": "  { h->mute_rev = c->bound[r].revision;"
+     "old": "  state.active = c->bound[r].revision;",
+     "new": "  state.active = h->mute ? 1 : c->bound[r].revision;"
     }
    ]
   },

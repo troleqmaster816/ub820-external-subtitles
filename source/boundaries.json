@@ -1029,6 +1029,7 @@
     "features/subtitles/engines/engines.h",
     "features/subtitles/engines/pgs_mode.h",
     "features/subtitles/engines/text_mode.h",
+    "features/subtitles/model/item_rows.h",
     "features/subtitles/model/subtitle_why.h",
     "features/subtitles/model/subtitle_wire.h",
     "features/subtitles/ui/links.h",

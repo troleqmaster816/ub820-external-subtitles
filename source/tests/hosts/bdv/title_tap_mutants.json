@@ -1,5 +1,8 @@
 {
  "mutants": [
+  {"name": "film_play_only", "what": "Lose the transition from stopping to stopped", "job": "audio_test", "cases": ["host_idle_log"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "h->log_pce!=pce", "new": "(h->log_pce==6)!=v.play"}]},
+  {"name": "film_repeated", "what": "Write another line while the state is unchanged", "job": "audio_test", "cases": ["host_idle_log"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && h->log_pce!=pce)", "new": ")"}]},
+  {"name": "film_previous_title", "what": "Compare the first state with the previous title", "job": "audio_test", "cases": ["host_idle_log"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "h->log_epoch==epoch", "new": "h->log_epoch!=0"}]},
   {
    "name": "title_tap_not_called",
    "what": "Skip the call that passes the title clock to the diagnostic tap",

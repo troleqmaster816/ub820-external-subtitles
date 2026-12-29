@@ -82,20 +82,20 @@ static void large_exfat(void) {
  if (!p) return;
  struct ub_ac_view v={.clock_valid=1};
  unsigned passes=0;
- while (passes<60 && !ub_aud_position(p,&v)) { CHECK(ub_aud_io_pass(&aud)); passes++; }
+ while (passes<60 && !position_at(p,&v)) { CHECK(ub_aud_io_pass(&aud)); passes++; }
  clock_gettime(CLOCK_MONOTONIC,&end);
  /* 24.6 Mb/s: the ring is full before 4 s are in it. Nothing is read twice but the index's first 96 frames. */
- CHECK(ub_aud_position(p,&v)==1 && !p->end && p->res.from==0 && p->res.to*32768u>UB_RES_BYTES-2*IO_WINDOW-UB_AUD_CARRY_MAX);
+ CHECK(position_at(p,&v)==1 && !p->end && p->res.from==0 && p->res.to*32768u>UB_RES_BYTES-2*IO_WINDOW-UB_AUD_CARRY_MAX);
  CHECK(large_audio.calls==1+passes && large_audio.read==65536+(uint64_t)passes*262144 && large_audio.read<=65536+97*32768+262144+UB_RES_BYTES);
  printf("large exFAT %llu B, host to eligible %lld us, %u data reads, %llu B before bind\n",
         (unsigned long long)p->size,(long long)(end.tv_sec-large_audio.begin.tv_sec)*1000000+(end.tv_nsec-large_audio.begin.tv_nsec)/1000,
         large_audio.calls,(unsigned long long)large_audio.read);
  v.x=360*90000;                                                       /* far from the run */
- CHECK(!ub_aud_position(p,&v));
+ CHECK(!position_at(p,&v));
  while (ub_aud_io_pass(&aud)) {}
  CHECK(!p->failed && p->end==142308*960 && p->res.count==142308 && aud.io->charged<20000);
  v.x=p->end;
- CHECK(ub_aud_position(p,&v)<0);
+ CHECK(position_at(p,&v)<0);
  played(p);
  for (unsigned i=0;i<2;i++) {
   int64_t lo=(int64_t)(i ? 93 : 131134)*960;
@@ -235,6 +235,20 @@ static void look_once(void) {
  long_frame=8192;
  struct ub_aud_plan *p=long_track(6000);
  if (!p) return;
+ /* Only the donor can settle its unverified scan before another plan takes a copy. */
+ struct ub_aud_raw *donor=p->ctx;
+ for (int i=0;i<4;i++) scan_child(donor);
+ CHECK(donor->drawn && donor->index->known);
+ donor->vol.digest^=1;
+ struct ub_aud_want w={.media=tmedia,.size=p->size,.path_len=8,.path="Long.dts"};
+ uint32_t id=ub_aud_plan_post(&aud,&w);
+ for (int i=0;i<4;i++) CHECK(plan_step(&aud));
+ struct ub_aud_plan *next=NULL;
+ int why;
+ CHECK(ub_aud_plan_take(&aud,id,&next,&why,(uint8_t[32]){0})==1 && !why && next);
+ if (!next) return;
+ CHECK(donor->lost && p->failed && !((struct ub_aud_raw *)next->ctx)->index->known);
+ put_plan(p); p=next;
  while (ub_aud_io_pass(&aud)) {}
  played(p);
  large_audio.read=0;
@@ -245,6 +259,25 @@ static void look_once(void) {
  while (ub_aud_io_pass(&aud)) {}
  uint32_t held=(p->res.to-p->res.from)*8192;   /* the ring is what is full here, and nothing in it is overwritten */
  CHECK(!p->res.owes && held<=UB_RES_BYTES && held>UB_RES_BYTES-2*IO_WINDOW-UB_AUD_CARRY_MAX);
+ /* Lose the volume during a borrow. Its checked bytes stay until packed. A later START cannot revive the slot. */
+ struct ub_aud_raw *r=p->ctx;
+ int count;
+ CHECK(!locate(&aud,&aud.rd[0],p,33*90000,34*90000,33*90000,90000,&count) && count>0 && p->res.read);
+ uint8_t before[8192],after[8192];
+ gather(p,aud.fau_off[0],8192,before);
+ const uint8_t *q;
+ CHECK(file_window(r,0,4096,&q)==4096);
+ uint8_t window[4096]; memcpy(window,q,sizeof window);
+ CHECK(current_media(r) && !memcmp(q,window,sizeof window));
+ CHECK(file_window(r,0,4096,&q)==4096);
+ r->vol.digest^=1;
+ CHECK(!proven(r) && r->lost && !p->failed);
+ r->vol.digest^=1;
+ gather(p,aud.fau_off[0],8192,after);
+ CHECK(!memcmp(before,after,8192));
+ p->res.read=0;
+ ub_aud_cancel(&aud,1); start_el(0,0);
+ CHECK(!file_window(r,0,4096,&q) && !proven(r));
  large_audio.size=0; long_frame=32768;
 }
 /* A track of 6 Mb/s on a stick of 8 MB/s while its index is still being read. Stock's buffers hold 4 s. Sound begins 1.3 s after the
@@ -275,9 +308,9 @@ static void map_charge(void) {
  size_t arena=sizeof(struct ub_aud_seg)*UB_AUD_LOADS*UB_CLIP_PI_MAX+
      (2*(sizeof(struct ub_clip_au)+sizeof(uint64_t))+sizeof(struct ub_clip_place)+1)*UB_AUD_SEG_AUS+
      UB_AUD_STAGING+UB_AUD_PACK_MAX+UB_AUD_SIL_BUF+(UB_AUD_READERS+1)*sizeof(struct ub_aud_front);
- size_t total=arena+sizeof(struct ub_aud_io)+IO_WINDOW+IO_ALIGN+MAP_CAP;
+ size_t total=arena+sizeof(struct ub_aud_io)+IO_STORAGE+MAP_CAP;
  printf("index budget arena=%zu worker=%zu total=%zu\n",arena,sizeof(struct ub_aud_io),total);
- CHECK(sizeof(void*)!=4 || total<=3807840);   /* the reserves come on top while tracks play: at most two, of this size */
+ CHECK(IO_STORAGE>=IO_WINDOW+2*IO_ALIGN && (sizeof(void*)!=4 || total<=3812048));   /* the reserves come on top while tracks play: at most two, of this size */
  CHECK(UB_RES_RINGS*(UB_RES_BYTES+UB_AUD_CARRY_MAX+UB_RES_UNITS*sizeof(struct ub_aud_unit)+sizeof(struct ub_thd_fifo))<=17300000);
  struct ub_aud_plan *p=long_track(384);
  if (!p) return;

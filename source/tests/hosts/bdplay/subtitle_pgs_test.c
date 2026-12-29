@@ -2325,7 +2325,7 @@ static void s7_publish(void) {
    s7_rc = ub_pres_step();                          /* the presenter thread at that wake */
   }
 }
-static void sol7_publication_test(void) {
+static void publication_wakes_presenter_test(void) {
  struct ub_sub_state st;
  unsigned k0, w0, i;
  int t = 0;
@@ -3074,7 +3074,7 @@ int main(void) {
   tb_free(&longsup);
  }
  cases++;
- sol7_publication_test(); cases++;
+ publication_wakes_presenter_test(); cases++;
  g7c_begin_failures(); cases++;
  unlink(play_path); unlink(lock_path); unlink(log_path); unlink(UB_SUB_SELECTION_FILE); rmdir(dir);
  pr16_threads();                 /* last: its threads stay */

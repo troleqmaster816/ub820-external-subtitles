@@ -40,6 +40,8 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#define UB_CASE_TEST "dispsrv_bdplay_e2e"
+#include "tests/ub_test_case.h"
 #include "tests/platform/bus/bus_test.h"
 #include "tests/hosts/dispsrv/menu_payload.h"
 const char *gettext_ppro2(unsigned int id){return id==0xb03u?"On":id==0xb02u?"Off":"";}
@@ -190,7 +192,8 @@ static ssize_t hold_send(int fd,const uint8_t *frame,size_t n){
  if(h.kind!=UB_BUS_K_QUERY||h.op!=UB_SUB_Q_LIST||h.body_len!=8u)return -2;
  pages_held++;errno=EAGAIN;return -1;
 }
-static int walked(void){return sl.have_cat&&sl.cat.rev==sl.have_rev&&!sl.walk_ticket&&!sl.list_ticket;}
+static int walked(void){return sl.have_cat&&sl.cat.rev==sl.done.rev&&!sl.walk_ticket&&!sl.list_ticket;}
+static int big_listed(void){return !m.pending&&walked();}
 static int page_held(void){return pages_held&&sl.walk_ticket;}
 static int auto_listed(void){auto_list();return m.pending;}   /* the menu's tick: read_status, then auto_list (hooks.c) */
 
@@ -208,6 +211,17 @@ int main(void){
  m.kind=PAGE_SUBS;m.active=1;m.window=0;m.needs_list=0;
  CHECK(send_request(UB_SUB_Q_LIST,"/mnt/usb/sub")==0&&m.pending);
  CHECK(until(listed,5000)&&!strcmp(subs_view.dir,"/mnt/usb/sub")&&!strcmp(subs_view.items[0].name,"..")&&subs_view.items[2].kind==UB_KIND_FILE&&!strcmp(subs_view.items[2].name,"b.srt"));cases++;
+ if(!ub_case_begin("folder_pages",NULL)){reap(0);return ub_case_finish();}
+ /* Both families traverse several pages through the real socket, including the tail file. */
+ CHECK(send_request(UB_SUB_Q_LIST,"/mnt/usb/big")==0&&until(big_listed,5000));
+ if(bus_test_failures&&getenv("UB820_TEST_FAILFAST")){reap(0);return 1;}
+ CHECK(subs_view.count==303&&!strcmp(subs_view.items[300].name,"Film 300")&&!strcmp(subs_view.items[302].path,"/mnt/usb/big/b.srt"));
+ CHECK(!sub_link_audio_list(0,"/mnt/usb/big")&&until(audio_listed,5000)&&audio_end==1);
+ {const struct ub_item *rows=NULL;const struct ub_sub_cat *c=sub_link_audio(&rows);
+  CHECK(c&&c->count==302&&!strcmp(rows[301].path,"/mnt/usb/big/c.mka")&&rows[301].size==UINT64_C(0x100000005));}
+ audio_end=0;
+ ub_case_end(0,bus_test_failures);
+ if(getenv("UB820_TEST_CASE")&&*getenv("UB820_TEST_CASE")){reap(0);return ub_case_finish()||bus_test_failures;}
  /* E13: External Audio's half of the catalogue wire: LIST_FLAT_AUDIO, its pages walked with the audio op against the real
   * controller (its domain guard), the row of the audio kind with its u64 size; then the subtitle listing its own again */
  CHECK(!sub_link_audio_list(1,"/mnt/usb")&&sub_link_listing());

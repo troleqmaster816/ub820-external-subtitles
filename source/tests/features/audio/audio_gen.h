@@ -132,6 +132,13 @@ static uint32_t wav(uint8_t *p, uint32_t ch, uint32_t rate, uint32_t bits, int e
  le32(p + 4, at + data - 8);
  return at + data;
 }
+/* RF64 with a 28-byte ds64 and virtual PCM data. Return the data offset. */
+static uint32_t rf64_head(uint8_t *p, unsigned ch, uint64_t bytes) {
+ uint32_t n=36+wav(p+36,ch,48000,16,0,0,0,UINT32_MAX);
+ memcpy(p,"RF64",4); le32(p+4,UINT32_MAX); memcpy(p+8,"WAVEds64",8); le32(p+16,28);
+ le64(p+20,n-8+bytes); le64(p+28,bytes); le64(p+36,bytes/(2*ch)); le32(p+44,0);
+ return n;
+}
 static const uint8_t w64_tail[12] = { 0xf3, 0xac, 0xd3, 0x11, 0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a };
 static uint32_t w64_chunk(uint8_t *p, const char *id, uint64_t body) { memcpy(p, id, 4); memcpy(p + 4, w64_tail, 12); le64(p + 16, body + 24u); return 24; }
 /* a Wave64 file: riff, wave, a 'junk' chunk of 5 bytes (padded to 8), fmt (EXTENSIBLE), data */

@@ -48,8 +48,13 @@ void audio_ui_topic(const uint8_t *body,uint16_t n){
  struct ub_ai_topic next;
  EA.dirty=1;
  if(!body || !ub_ai_body(&next,UB_AUD_TOPIC,NULL,body,n)){EA.known=0;EA.listed=0;return;}
- if(!ea_same(&next.h) || next.h.rev!=AUD.h.rev)EA.error=NULL;
- if(!ea_same(&next.h)){EA.listed=0;EA.picked[0]=0;}
+ if(!ea_same(&next.h) || next.h.rev!=AUD.h.rev){
+  EA.error=NULL;
+  if((EA.bar || EA.dialog) && (!ea_same(&next.h) || next.action!=UB_AI_EDIT ||
+      !next.path || !AUD.path || next.length!=AUD.length || memcmp(next.path,AUD.path,next.length) ||
+      next.size!=AUD.size || next.token!=AUD.token))EA.obsolete=1;
+ }
+ if(!ea_same(&next.h))EA.listed=0;
  ea_noticed(&next);
  next.path=ea_copy(EA.path,next.path,next.length);
  next.view.path=ea_copy(EA.memory,next.view.path,next.view.length);
@@ -64,7 +69,8 @@ void audio_ui_answer(uint32_t ticket,uint8_t state){
   /* An admitted SET raises the revision exactly once (engage_bus.c audio_request). Only this
    * acknowledged request owns its question, even when another caller picked the same file. */
   if(EA.action==UB_AI_PICK || EA.action==UB_AI_RECALL){EA.own=EA.sent;EA.own.rev++;EA.go_now=1;EA.cancelled=0;}
-  else if(EA.action==UB_AI_CHOOSE || EA.action==UB_AI_CANCEL)EA.own.load=0;
+  else if(EA.action==UB_AI_CHOOSE || EA.action==UB_AI_CANCEL ||
+           (EA.action==UB_AI_OFF && ub_ai_same_load(&EA.own,&EA.sent) && EA.own.rev==EA.sent.rev))EA.own.load=0;
   else if(EA.action==UB_AI_EDIT && EA.fixing){EA.fixed=EA.sent;EA.fixed.rev++;}
  }else if(ea_same(&EA.sent) && AUD.h.rev==EA.sent.rev)EA.error="Not possible right now.";
 }
@@ -82,13 +88,11 @@ static int ea_send(struct ub_ai_topic *q){
 static int ea_pick(const char *rel,uint64_t size,uint64_t token,unsigned pcm,unsigned ignore){
  struct ub_ai_topic q={.action=UB_AI_PICK,.size=size,.token=token,.pcm=pcm,.path=(const uint8_t *)rel,.length=(uint16_t)strlen(rel)};
  q.edit.v[8]=ignore;
- if(!ea_send(&q))return 0;
- ui_copy(EA.picked,rel,sizeof EA.picked);EA.picked_size=size;
- return 1;
+ return ea_send(&q);
 }
 /* ---- the catalogue (bdplay's one listing, audio ops) ---- */
 static void ea_list(int flat,const char *path){
- EA.flat=flat;EA.listed=0;EA.error=NULL;m.first=m.selected=0;
+ EA.flat=flat;EA.listed=0;EA.error=NULL;EA.list_error[0]=0;m.first=m.selected=0;
  if(!EA.known || !AUD.h.load || !AUD.h.media || !sub_link_up())return;
  EA.listing=AUD.h;EA.epoch=sub_link_status()->play_gen;EA.server=sub_link_server();
  if(sub_link_audio_list(flat,path)){EA.error="Cannot read the USB stick.";EA.listed=3;}
@@ -174,8 +178,6 @@ static int ea_card(struct card *c){
   c->path=(const char *)AUD.view.path;c->size=AUD.view.size;c->token=AUD.view.token;c->pcm=AUD.view.pcm;
   c->route=AUD.view.route;c->v=AUD.view.edit.v;c->multi=AUD.view.multi;c->map=AUD.view.edit.v[8];
   c->track=ub_ai_token(AUD.view.track)?AUD.view.track:NULL;
- }else if(EA.picked[0] && AUD.state.pending==UB_AI_PICK && ea_same(&EA.own)){
-  c->path=EA.picked;c->size=EA.picked_size;
  }else return 0;
  return 1;
 }
@@ -190,7 +192,10 @@ static int ea_pcm_out(const struct card *c){return c->route?c->route==1 || ea_pc
 static void ea_output(const struct card *c,int pcm,int automatic,char *o,unsigned n){
  const char *codec=pcm?"":ea_codec(ea_card_family(c));
  unsigned at=(unsigned)snprintf(o,n,"%s%s%s",automatic?"PCM (auto)":pcm?"PCM":"Original",*codec?" \xc2\xb7 ":"",codec);
- unsigned ch=pcm && c->live && (AUD.objects&UB_AI_FOLD)?2:c->track?c->track[9]:c->live?AUD.channels:0;   /* a raw file has no track list: its own header's count */
+ unsigned ch=c->track?c->track[9]:0;
+ if(c->live && pcm==ea_pcm_out(c) && (pcm || !c->track))ch=AUD.channels;
+ else if(c->live && pcm && (AUD.objects&UB_AI_FOLD))ch=2;
+ else if(c->live && pcm && !c->track)ch=AUD.channels;
  if(ch && at<n)snprintf(o+at,n-at," \xc2\xb7 %u channel%s",ch,ch==1?"":"s");
 }
 /* A container whose track, route and PCM choice are not stated yet: Original or PCM is unknown. */
@@ -228,29 +233,47 @@ static const char *ea_value(const struct card *c,unsigned r,char *b,unsigned n){
 }
 static int ea_on(void){return AUD.state.active || AUD.state.pending==UB_AI_PICK;}
 /* EDIT needs the playing revision, nothing pending (engage_bus.c audio_request). */
-static int ea_editable(void){return AUD.path && !AUD.failed.path && AUD.pick && AUD.route && AUD.state.active==AUD.h.rev && !AUD.state.pending;}
-static int ea_applying(void){return AUD.state.pending==UB_AI_PICK && AUD.state.actual==UB_AI_EXTERNAL;}
+static int ea_editable(void){return AUD.path && !AUD.failed.path && AUD.pick && AUD.route && ub_ai_plays(&AUD) && !AUD.state.pending;}
+static int ea_applying(void){return AUD.state.pending==UB_AI_PICK && AUD.state.actual!=UB_AI_DISC && AUD.keep;}
 /* Ours plays, also while a change of it is being applied: the bar and the PCM question have something to adjust. */
 static int ea_ours(void){return ea_editable() || ea_applying();}
 /* The track before the pick plays on: it can be kept while the new file is prepared, or named again after its sync file
  * was refused. */
 static int ea_keepable(void){
- return AUD.keep && AUD.state.actual==UB_AI_EXTERNAL && (AUD.state.pending==UB_AI_PICK?AUD.scan!=0:AUD.failed.path!=NULL);
+ return AUD.keep && AUD.state.active && (AUD.state.pending==UB_AI_PICK?AUD.scan!=0:AUD.failed.path!=NULL);
 }
 /* Why PCM plays, for a viewer who chose the original, or that an edit of theirs just made PCM the choice. */
 static const char *ea_why_pcm(void){
  if(AUD.pcm && EA.fixed.rev==AUD.h.rev && ea_same(&EA.fixed))return "This track now stays on PCM. With a receiver, choose Original.";
  if(!AUD.path || AUD.pcm || !(AUD.objects&UB_AI_AUTO_PCM))return "";
+ if(AUD.objects&UB_AI_AUTO_TRACK)return "This track's format or layout plays as PCM.";
  if(!(AUD.objects&UB_AI_AUTO_FILE))return "Original can't be sent on this connection. Playing as PCM.";
  return ub_ai_sync_pcm(&AUD.edit)?"This sync file needs PCM. For Original, set Sync file to Ignore.":
         "Original can't be played from here. Playing as PCM.";
+}
+/* Only engage knows which choice lost its attachment. STORE describes what is here now. */
+static const char *ea_usb(const struct ub_ai_topic *t,int notice){
+ const struct ub_store_state_hdr *s=&hl.model.store;
+ if(!hl.model.link_up || !(hl.model.fresh&HM_FRESH_STORE) || t->h.boot!=(s->boot_lo|((uint64_t)s->boot_hi<<32)) ||
+    t->h.media!=(s->media_state==UB_STORE_M_VERIFIED?s->media_gen:0))
+  return notice?"External audio stopped.":"Not possible right now.";
+ switch(s->media_state){
+ case UB_STORE_M_NONE:return notice?"External audio stopped: USB stick removed":t->usb_lost?"USB stick removed.":"No USB stick.";
+ case UB_STORE_M_AMBIGUOUS:return notice?"External audio stopped: more than one USB disk":"More than one USB disk.";
+ case UB_STORE_M_UNREADABLE:return notice?"External audio stopped: cannot read the USB stick":"Cannot read the USB stick.";
+ case UB_STORE_M_READABLE:
+  if(s->media_reason==UB_STORE_W_UNVERIFIABLE)
+   return notice?"External audio stopped: can't use this USB stick":"Can't verify this USB stick. Try one FAT32 or exFAT partition.";
+  return notice?"External audio stopped: USB stick not ready":"USB stick not ready for audio.";
+ default:return notice?"External audio stopped: USB connection lost":"USB connection lost. Pick the file again.";
+ }
 }
 static const char *ea_reason(char *b,unsigned n){
  switch(AUD.state.reason){
  case UB_AI_OK:return AUD.reset?"Settings reset \xe2\x80\x94 the file or its sync file changed":ea_why_pcm();
  case UB_AI_BUSY:return "Audio is stuck. Skipping a chapter may free it.";
  case UB_AI_FORMAT:return "This format is not supported.";
- case UB_AI_LOST:return AUD.h.media?"Cannot read the file.":"USB stick removed.";
+ case UB_AI_LOST:return AUD.usb_lost?ea_usb(&AUD,0):"Cannot read the file.";
  case UB_AI_SLOW:return "The player can't keep up with this file.";
  case UB_AI_STALLED:return AUD.state.actual==UB_AI_DISC?"External audio stopped. The disc's audio plays.":"External audio stopped.";
  case UB_AI_TRACK_LIMIT:return "More than 16 tracks in this file.";
@@ -260,7 +283,6 @@ static const char *ea_reason(char *b,unsigned n){
   return "Not possible right now.";
  case UB_AI_DEPARTED:return "Disc audio chosen with AUDIO";
  case UB_AI_ENDED:return "External audio ended";
- case UB_AI_NO_RECALL:return AUD.h.media?"The remembered audio is not available.":"USB stick removed.";
  default:return "Not possible right now.";
  }
 }
@@ -273,10 +295,10 @@ static const char *ea_status(char *b,unsigned n){
  if(AUD.choosing)return "";
  if(AUD.scan){
   snprintf(b,n,"Finding your place in the file: %u%%.%s",AUD.scan,
-           !pick?"":ours?" The previous track plays until then.":" The disc plays until then.");
+           !pick?"":ours?" The previous track plays until then.":AUD.state.actual==UB_AI_DISC?" The disc plays until then.":"");
   return b;
  }
- if(pick)return ea_waits(AUD.state.reason==UB_AI_STALLED?"Restarting external audio...":ours?"Applying...":"Preparing...");
+ if(pick)return ea_waits(AUD.state.reason==UB_AI_STALLED?"Restarting external audio...":ea_applying()?"Applying...":"Preparing...");
  if(AUD.state.pending && AUD.film && !AUD.state.reason)return ea_waits("");   /* Off */
  const char *why=ea_reason(b,n);
  if(!AUD.keep || !ours || !AUD.state.reason)return why;
@@ -419,13 +441,13 @@ static void ea_noticed(const struct ub_ai_topic *now){
   EA.told=0;
   EA.note="The new audio file can't be played. The previous track plays on.";
  }
- if(now->state.active && now->state.active==now->h.rev && !now->state.pending){EA.played=now->h;return;}
+ if(ub_ai_plays(now) && !now->state.pending){EA.played=now->h;return;}
  if(!EA.played.rev || !ub_ai_same_load(&EA.played,&now->h) || now->h.rev!=EA.played.rev ||
     now->state.actual!=UB_AI_DISC || now->state.pending)return;
  EA.played.rev=0;
  switch(now->state.reason){
  case UB_AI_STALLED:EA.note="External audio stopped. The disc's audio plays.";break;
- case UB_AI_LOST:EA.note=now->h.media?"External audio stopped: file cannot be read":"External audio stopped: USB stick removed";break;
+ case UB_AI_LOST:EA.note=now->usb_lost?ea_usb(now,1):"External audio stopped: file cannot be read";break;
  case UB_AI_ENDED:EA.note="External audio ended";break;
  case UB_AI_FORMAT:EA.note="External audio stopped: format not supported";break;
  case UB_AI_SLOW:EA.note="The player can't keep up with this file.";break;
@@ -464,7 +486,14 @@ static void ea_choose(void){
   for(unsigned i=0;i<AUD.tracks.n;i++)if(AUD.tracks.row[i][10]&1){EA.choice=i;break;}
  }
 }
+static void ea_discard(void){
+ if(!EA.obsolete)return;
+ EA.obsolete=0;
+ if(EA.bar)ea_close_bar();
+ if(EA.dialog)ea_close_dialog();
+}
 void audio_ui_tick(void){
+ ea_discard();
  ea_choose();
  ea_notice_tick();
  if(!m.active || m.kind!=PAGE_AUDIO)return;
@@ -485,7 +514,10 @@ void audio_ui_tick(void){
     const struct ub_sub_cat *c=result>0?sub_link_audio(&rows):NULL;
     EA.dirty=1;EA.listed=3;
     if(c && (c->result==UB_OK || c->result==UB_LIMIT)){EA.revision=c->rev;EA.listed=2;EA.flat=c->kind==UB_LIST_AUDIO_FLAT;}
-    else EA.error=c && c->message[0]?c->message:"Cannot read the USB stick.";   /* bdplay's own word for the listing */
+    else{
+     const char *why=result==-2?UB_LIST_MEMORY:c && c->message[0]?c->message:"Cannot read the USB stick.";
+     ui_copy(EA.list_error,why,sizeof EA.list_error);EA.error=EA.list_error;
+    }
    }
   }
  }
@@ -520,7 +552,7 @@ static void ea_footer(int files){
  int x=ROW_X;
  int keep=!files && ea_keepable();
  const char *words[]={"External audio","Sync",keep?"Keep previous track":"View"};
- int on[]={ea_on() || AUD.remembered,!files && ea_editable(),files || keep};
+ int on[]={AUD.state.pending!=UB_AI_OFF && (ea_on() || AUD.remembered),!files && ea_editable(),files || keep};
  for(unsigned i=0;i<3;i++){
   int show=!m.preview && on[i];
   show_if(m.keypix[i],show);show_if(m.keytext[i],show);
@@ -542,38 +574,47 @@ static void ea_render_files(void){
  const struct ub_sub_cat *c=ea_files(&rows);
  struct card now;int have=ea_card(&now);
  unsigned n=ea_shown(c,&rows,&parent);
- char line[300],b[160];
+ /* Finish reading the link before GTK can dispatch another catalogue. */
+ char label[VIEW_ROWS][264],crumb[300]="",counter[48]="",status[160],b[160];
+ int folder[VIEW_ROWS]={0};
+ scroll_rows(n);
+ unsigned first=m.first,selected=m.selected;
+ for(unsigned i=0;i<VIEW_ROWS && first+i<n;i++){
+  const struct ub_item *it=rows+first+i;
+  char name[256];folder[i]=it->kind==UB_KIND_DIR;
+  ui_display(name,sizeof name,folder[i]?it->name:ea_leaf(it->path),68);
+  int mine=!folder[i] && have && !strncmp(it->path,"/mnt/usb/",9) && !strcmp(it->path+9,now.path);
+  snprintf(label[i],sizeof label[i],"%s%s%s",mine?"\xe2\x97\x8f ":"",name,folder[i]?" /":"");
+ }
+ if(n && m.preview)snprintf(counter,sizeof counter,n<100?"%u file%s":"%u",n,n==1?"":"s");
+ else if(n)snprintf(counter,sizeof counter,n<100?"%u / %u":n<1000?"%u/%u":"%u",selected+1,n);
+ if(c){
+  char line[UB_PATH_BYTES];ui_copy(line,c->dir,sizeof line);
+  if(EA.flat && n){ui_copy(line,rows[selected].path,sizeof line);char *end=strrchr(line,'/');if(end)*end=0;}
+  snprintf(crumb,sizeof crumb,"USB%s%s",strlen(line)>8?" > ":"",strlen(line)>8?line+9:"");
+ }
+ const char *why=ea_status(b,sizeof b);
+ if(!*why)why=!AUD.h.media?ea_usb(&AUD,0):EA.listed==3?EA.list_error:!c?"Reading...":
+              c->result==UB_LIMIT || c->kind==UB_LIST_AUDIO_FALLBACK?c->message:
+              n?"":EA.flat?"No audio files on the USB stick.":"No audio files in this folder.";
+ ui_copy(status,why,sizeof status);
  int x=EA.flat?196:296,w=EA.flat?96:84;
  for(unsigned i=0;i<2;i++)show_if(m.tab[i],1);
  for(unsigned i=0;i<5;i++)show_if(m.tabframe[i],1);
  rw_move(m.fixed,m.tabframe[0],x-2,4,w+4,2);rw_move(m.fixed,m.tabframe[1],x-2,4,2,36);
  rw_move(m.fixed,m.tabframe[2],x+w,4,2,36);rw_move(m.fixed,m.tabframe[3],ROW_X,40,x-18,2);
  rw_move(m.fixed,m.tabframe[4],x+w+2,40,PAGE_W-18-x-w,2);
- scroll_rows(n);ui_vscroll_set(m.scroll,m.first,n,VIEW_ROWS);   /* the pages window's bar (options_page.c) */
+ ui_vscroll_set(m.scroll,first,n,VIEW_ROWS);
  for(unsigned i=0;i<VIEW_ROWS;i++){
-  unsigned k=m.first+i;int dir=k<n && rows[k].kind==UB_KIND_DIR;
+  unsigned k=first+i;int dir=folder[i];
   show_if(m.vbox[i],0);show_if(m.rows[i],k<n && !dir);show_if(m.dirrows[i],dir);
   if(k>=n)continue;
   Widget row=dir?m.dirrows[i]:m.rows[i];
-  char name[256];ui_display(name,sizeof name,dir?rows[k].name:ea_leaf(rows[k].path),68);
-  int mine=!dir && have && !strncmp(rows[k].path,"/mnt/usb/",9) && !strcmp(rows[k].path+9,now.path);
-  snprintf(line,sizeof line,"%s%s%s",mine?"\xe2\x97\x8f ":"",name,dir?" /":"");
   rw_move(m.fixed,row,ROW_X,SUBS_ROW_Y+(int)i*ROW_STRIDE,ROW_W,ROW_H);
-  rw_btext(row,line);rw_state(row,k==m.selected && !m.preview && !EA.dialog?2:0);
+  rw_btext(row,label[i]);rw_state(row,k==selected && !m.preview && !EA.dialog?2:0);
  }
- if(!n)line[0]=0;
- else if(m.preview)snprintf(line,sizeof line,"%u file%s",n,n==1?"":"s");
- else snprintf(line,sizeof line,"%u / %u",m.selected+1,n);
- rw_text(m.counter,line);show_if(m.counter,1);
- if(c){
-  ui_copy(line,c->dir,sizeof line);
-  if(EA.flat && n){ui_copy(line,rows[m.selected<n?m.selected:0].path,sizeof line);char *end=strrchr(line,'/');if(end)*end=0;}
-  char crumb[300];snprintf(crumb,sizeof crumb,"USB%s%s",strlen(line)>8?" > ":"",strlen(line)>8?line+9:"");rw_text(m.crumb,crumb);
- }else rw_text(m.crumb,"");
- show_if(m.crumb,1);
- const char *status=ea_status(b,sizeof b);
- if(!*status)status=!AUD.h.media?"USB stick removed.":!c?"Reading...":c->result==UB_LIMIT || c->kind==UB_LIST_AUDIO_FALLBACK?c->message:
-                    n?"":EA.flat?"No audio files on the USB stick.":"No audio files in this folder.";
+ rw_text(m.counter,counter);show_if(m.counter,1);
+ rw_text(m.crumb,crumb);show_if(m.crumb,1);
  rw_text(m.info,status);show_if(m.info,*status);rw_move(m.fixed,m.info,ROW_X,408,618,32);
  ea_footer(1);
 }
@@ -749,7 +790,7 @@ static int ea_files_key(unsigned key){
  }else if(key==KEY_UP || key==KEY_DOWN)m.selected=ea_move(m.selected,n,key);
  else if(key==KEY_OK){
   if(!c || m.selected>=n){ea_list(EA.flat,"/mnt/usb");return PK_DONE;}
-  const struct ub_item *it=rows+m.selected;
+  struct ub_item chosen=rows[m.selected];const struct ub_item *it=&chosen;
   if(it->kind==UB_KIND_DIR)ea_list(0,it->path);
   else if(it->kind==UB_KIND_AUDIO && !strncmp(it->path,"/mnt/usb/",9))ea_pick(it->path+9,it->size,0,0,0);
  }
@@ -757,17 +798,20 @@ static int ea_files_key(unsigned key){
 }
 int audio_ui_key(unsigned key){
  int result=PK_DONE;
+ if(EA.obsolete){ea_discard();render();return PK_DONE;}
  if(EA.bar)result=ea_bar_key(key);
  else if(key>=0x90 && (key<KEY_BLUE || key>KEY_YELLOW))return PK_OTHER;
- else if(EA.dialog){
+ else if(key==KEY_RED){
+  if(AUD.state.pending!=UB_AI_OFF && (ea_on() || AUD.remembered))
+   ea_send(&(struct ub_ai_topic){.action=ea_on()?UB_AI_OFF:UB_AI_RECALL});
+ }else if(EA.dialog){
+  if(EA.ticket && key!=KEY_BACK)return PK_DONE;   /* RETURN closes a question also while an answer is out */
   unsigned n=EA.dialog==EA_CHOOSE || EA.dialog==EA_TRACK?AUD.tracks.n:EA.dialog==EA_LIST?EA.items:2;
   if(key==KEY_UP || key==KEY_DOWN)EA.choice=ea_move(EA.choice,n,key);
   else if(key==KEY_BACK){
    if(EA.dialog==EA_CHOOSE){EA.leave=1;ea_choose();}
    else ea_close_dialog();
   }else if(key==KEY_OK)ea_take();
- }else if(key==KEY_RED){
-  if(ea_on() || AUD.remembered)ea_send(&(struct ub_ai_topic){.action=ea_on()?UB_AI_OFF:UB_AI_RECALL});
  }else result=EA.view==EA_NOW?ea_now_key(key):ea_files_key(key);
  render();return result;
 }

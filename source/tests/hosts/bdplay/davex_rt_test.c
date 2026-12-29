@@ -395,7 +395,7 @@ static void phase_shift_case(void) {
  * still possibly mapped); an END right after it unmaps again in its confirmation, and the window is never
  * destroyed while the server still has it mapped. An X error delivered in the window's setup
  * XSync is a failed open (WINDOW_FAILED, nothing left open), not an open window. */
-static void sol_r1_cases(void) {
+static void x_error_cases(void) {
  int i, u0;
  uint32_t seq;
  reset();
@@ -442,7 +442,7 @@ int main(void) {
  timing_cases();
  probe_cases();
  phase_shift_case();
- sol_r1_cases();
+ x_error_cases();
  free(screen);
  printf("davex_rt_test passed: %u cases; open and release order, the confirmed hide (clear, unmap, XSync), BadWindow then a bare XSync, another error then the unmap again, three failed retries then a fresh connection (failing once), the planned-send wait (sent at the plan's time, on the aimed vsync, the kind's lead taught), a refusal at the authorisation (no X call, the written area pending and sent with the retry), Off and END during the wait (no X call, hidden or released), probes learning the grid before the first content and the lead again between contents, the rate hint, health, PR13 (a phase shift at the same rate: a new revision, the waiting plan sent untimed with no vote, PGS's first set on its own lead on the new phase); an idle or unbound window's unmap with an X error still taken as mapped (retried after 500 ms) and unmapped by the END before its destroy; no presenter lock held in any X call\n", cases);
  return 0;

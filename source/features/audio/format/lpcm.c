@@ -38,6 +38,11 @@ int ub_aud_lpcm_native(const struct ub_wav_pcm *f) {
  struct ub_aud_tuple t;
  memset(&c, 0, sizeof c);
  if (ub_aud_lpcm_fmt(f, &c)) return 0;
+ if (f->cut) {
+  uint32_t tail;
+  ub_clip_div(f->data_bytes,c.au_bytes,&tail);
+  if (tail) return 0;   /* the decoder pads a partial 5 ms unit */
+ }
  /* the admission's second half (qual.h): a native LPCM tuple also needs its qualified entry */
  ub_aud_tuple_make(&t, c.coding, &c.st, c.fs, c.presentation, (uint8_t)(c.sample_bytes << 3), &c.structure);
  return ub_aud_qual_find(&t, NULL) != NULL;
@@ -45,5 +50,6 @@ int ub_aud_lpcm_native(const struct ub_wav_pcm *f) {
 
 int ub_aud_wav_decoded(const uint8_t *head, uint32_t n, uint64_t size) {
  struct ub_wav_walk w = {.size = size};
- return ub_wav_step(&w, head, n) == UB_WAV_OK && (w.pcm.channels > 2 || !ub_aud_lpcm_native(&w.pcm));
+ enum ub_wav_result status = ub_wav_step(&w, head, n);
+ return status == UB_WAV_MORE || (status == UB_WAV_OK && (w.pcm.channels > 2 || !ub_aud_lpcm_native(&w.pcm)));
 }

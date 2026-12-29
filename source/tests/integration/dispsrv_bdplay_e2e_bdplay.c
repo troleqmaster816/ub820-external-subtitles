@@ -29,10 +29,11 @@ int UFS_Stat(const char *p,void *out){
  ub_bus_put32(s+UB_UFS_STAT_MODE_OFF,UB_UFS_S_IFREG|0644u);ub_bus_put32(s+UB_UFS_STAT_SIZE_OFF,5);ub_bus_put32(s+UB_UFS_STAT_SIZE_OFF+4,1);
  return 0;
 }
-static __thread unsigned dir_next;
-int UFS_OpenDir(const char *p,uint32_t *h){(void)p;*h=1;dir_next=0;return 0;}
+static __thread unsigned dir_next,folders;
+int UFS_OpenDir(const char *p,uint32_t *h){folders=!strcmp(p,"/mnt/usb/big")?300:0;*h=1;dir_next=0;return 0;}
 int UFS_ReadDir(uint32_t h,void *rec,void **res){
  unsigned char *r=rec;(void)h;
+ if(folders){r[10]=4;snprintf((char *)r+11,0x100,"Film %03u",folders--);*res=rec;return 0;}
  if(!dir_names[dir_next]){*res=0;return 0;}
  r[10]=8;snprintf((char *)r+11,0x100,"%s",dir_names[dir_next]);dir_next++;*res=rec;return 0;
 }

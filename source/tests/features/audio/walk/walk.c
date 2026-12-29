@@ -120,7 +120,7 @@ static volatile int paused;
 static double film_at;
 static double rate = 1, rate_at;
 static double movie(void) { return paused ? film_at : film0 + T() + (rate - 1) * (T() - rate_at); }
-static int offs(void) { return rate != 1; }
+static int offs(void) { return paused || rate != 1; }
 static uint32_t gate = 1;
 static struct ub_ac_sample film_sample(struct ub_ac_life, int64_t);
 uint32_t ub_bdv_apts_gate(void) { return gate; }
@@ -129,8 +129,9 @@ int ub_bdv_apts_status(struct ub_apts_status *o) {
  return 1;
 }
 struct ub_ac_sample ub_bdv_apts_read(struct ub_ac_life l, int64_t a, int t) {
- (void)t;
- return film_sample(l, a);
+ struct ub_ac_sample s=film_sample(l,a);
+ s.trick=!!t;
+ return s;
 }
 volatile uint32_t *ub_precision_pce_state;
 static uint32_t pce_now(void) { return paused ? 7 : 6; }
@@ -481,11 +482,19 @@ static void unload(void) {
  stop = 0;
  slp(.13);
 }
-/* stock carries out a change of stream (or a start of the same one after a jump): stop, close, getter, open, START */
+/* stock carries out a change of stream (or a start of the same one after a jump): stop, close, getter, open, START.
+ * It belongs to the title of session mm: a close ends the session, and stock's stop drops a change that waits (0x11428c). */
 static pthread_mutex_t chm = PTHREAD_MUTEX_INITIALIZER;
 static volatile int want_idx = -1;
-static void change(uint32_t idx, double open_s) {
+static uint32_t want_mm;
+static volatile unsigned selects;
+static void change(uint32_t idx, double open_s, uint32_t mm) {
  pthread_mutex_lock(&chm);
+ if (mm != MM) {
+  pthread_mutex_unlock(&chm);
+  SAY("CHANGE dropped with its title");
+  return;
+ }
  changing = 1;
  ours = 0;
  int start = !running && cur_idx == idx;   /* after a jump; else a change in play */
@@ -525,9 +534,10 @@ static void *avl(void *x) {
   if (!changing) core_watch();
   int w = want_idx;
   if (w >= 0) {
+   uint32_t mm = want_mm;
    want_idx = -1;
    slp(.1);
-   change(w, E("WALK_SEL", .65) - .1);
+   change(w, E("WALK_SEL", .65) - .1, mm);
   }
  }
  return 0;
@@ -545,10 +555,13 @@ static int sel2(uint32_t stream, const struct ub_aud_fence *f, uint32_t *rc) {
  (void)f;
  uint64_t us = 0;
  ub_payload_now_us(&us);
+ if (aud.host.grant.from.binding && offs()) return UB_AUD_SEL_SPEED;
  if (!ub_ah_claim(&aud, stream, MM, (int64_t)us)) return 1;
  *rc = 0;
  changing = 1;
+ want_mm = MM;
  want_idx = (int)stream - 1;
+ selects++;
  SAY("SELECT stream %u", stream);
  return 0;
 }
@@ -704,7 +717,7 @@ static int walk(int c, char **v) {
   }
   mp.n_pi = PN;
  }
- if (ub_clip_mpls_geoms(&mp, mg) || !memcpy(PG, mg, sizeof PG) || ub_aud_load_commit(&aud, &mp, mg, ub_aud_names_find(&aud, 2), 7) == UB_AUD_NONE) {
+ if (ub_clip_mpls_geoms(&mp, mg) || !memcpy(PG, mg, sizeof PG) || ub_aud_load_commit(&aud, &mp, mg, ub_aud_names_find(&aud, 2), 7, 1) == UB_AUD_NONE) {
   SAY("no load");
   return 1;
  }
@@ -719,7 +732,7 @@ static int walk(int c, char **v) {
   snprintf(p, sizeof p, "%s/dev/sda", v[1]);
   static struct ub_aud_io tio;
   static struct ub_aud_raw r;
-  static uint8_t win[IO_WINDOW + IO_ALIGN];
+  static uint8_t win[IO_STORAGE];
   tio.win = (void *)(((uintptr_t)win + 4095) & ~4095ul);
   r.io = &tio;
   tio.audio = &aud;
@@ -785,7 +798,7 @@ static int walk(int c, char **v) {
     film0 += d;
    }
    pthread_mutex_unlock(&chm);
-   change(cur_idx, E("WALK_JUMP", .5));
+   change(cur_idx, E("WALK_JUMP", .5), MM);
   } else if (!strcmp(n, "pause")) {
    film_at = movie();
    paused = 1;
@@ -812,7 +825,7 @@ static int walk(int c, char **v) {
    uint32_t k = atoi(n + 4);
    ub_ah_announce(k);
    asked_by = "audio";
-   change(k - 1, E("WALK_SEL", .65));
+   change(k - 1, E("WALK_SEL", .65), MM);
    asked_by = 0;
   } /* stock's own change of stream */
   else if (!strcmp(n, "engstop"))
@@ -848,7 +861,7 @@ static int walk(int c, char **v) {
    if (*n == 't') {
     slp(2);
     aud.host.disc_mm = next;
-    if (ub_aud_load_commit(&aud, &mp, mg, ub_aud_names_find(&aud, 2 * PN), next) == UB_AUD_NONE) SAY("no load");
+    if (ub_aud_load_commit(&aud, &mp, mg, ub_aud_names_find(&aud, 2 * PN), next, 1) == UB_AUD_NONE) SAY("no load");
     LOCK(&aud);
     aud.edition[0] = 1;
     UNLOCK(&aud);
@@ -863,6 +876,10 @@ static int walk(int c, char **v) {
     gate++;
     SAY("NEW title");
    }
+  } else if (!strcmp(n, "select")) {   /* until the controller asks for a change */
+   unsigned was = selects;
+   for (double t = T(); selects == was && T() < t + 60;) slp(.002);
+   if (selects == was) SAY("WALK FAIL no select");
   } else if (strcmp(n, "wait")) page(n);
   slp(wait);
  }

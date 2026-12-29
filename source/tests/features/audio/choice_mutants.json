@@ -187,36 +187,6 @@
    ]
   },
   {
-   "name": "empty_is_loss",
-   "what": "Report no automatic choice as a read failure",
-   "job": "audio_memory_test",
-   "cases": [
-    "no_recall_stated"
-   ],
-   "edits": [
-    {
-     "file": "platform/supervisor/engage_bus.c",
-     "old": "!row ? UB_AI_OK : UB_AI_NO_RECALL",
-     "new": "!row ? UB_AI_LOST : UB_AI_NO_RECALL"
-    }
-   ]
-  },
-  {
-   "name": "invalid_is_loss",
-   "what": "Report invalid memory as an audio read failure",
-   "job": "audio_memory_test",
-   "cases": [
-    "no_recall_invalid"
-   ],
-   "edits": [
-    {
-     "file": "platform/supervisor/engage_bus.c",
-     "old": "!row ? UB_AI_OK : UB_AI_NO_RECALL",
-     "new": "!row ? UB_AI_OK : UB_AI_LOST"
-    }
-   ]
-  },
-  {
    "name": "red_stays_recall",
    "what": "Publish the recall's action before a changed RED becomes a pick",
    "job": "audio_memory_test",

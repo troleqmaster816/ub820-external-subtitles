@@ -25,17 +25,17 @@
  *         A reserve starts only where the index has been. The worker alone walks the paged anchors. TrueHD
  *         verifies the sample grid up to that frontier. Each AU is checked again on its way into the reserve.
  *         Less than one AU of cut frame or padding at the physical end ends the file at the last whole AU.
- *  RAW    A decoded raw stream without timestamps (ADTS, LOAS, MP2, as the child's probe reports) and an
+ *  RAW    A decoded raw stream without timestamps (ADTS, LOAS, MPEG audio) and an
  *         elementary Dolby or DTS file played as PCM get the same paged anchors over their frame lengths. A cold
  *         seek requests the anchor two seconds before its target (TrueHD: the next major sync) and waits until
  *         the scan has passed it. Each input past the turn's furthest byte renews the turn. A change between the
  *         original and PCM, or a second pick of the file, goes on from the index the other plan has built.
  * The plan keeps its descriptor, volume, index and runs until its last reference (RECLAIM).
  *
- * A data read: the sysfs sample still equal and the boot sector's digest unchanged (ub_vol_check_digest), then
- * the extents' bytes through aligned windows of at most 256 KiB (none larger than the window buffer, a short read
- * only exactly at the disk's end). Any difference or error ends the reserve's run there: what lies in memory is heard
- * to its end, then the track is lost and the disc plays. */
+ * File reads use aligned windows up to 256 KiB. Check the sysfs identity and boot digest after reading, before
+ * publishing units, accepting a decoder reply, copying an index or answering an admission. Check a running scan
+ * at one-second intervals and when it stops. A failed comparison rejects the pick. A playing track can drain its
+ * verified reserve, then the disc plays. Another pick opens the file anew. */
 #ifndef UB_HOSTS_BDV_AUDIO_IO_H
 #define UB_HOSTS_BDV_AUDIO_IO_H
 #include <stdint.h>
@@ -89,17 +89,17 @@ int ub_aud_io_pass(struct ub_bdv_audio *a);
 /* The thread's loop until *stop (tests; the player's thread never stops). */
 void ub_aud_io_loop(struct ub_bdv_audio *a, const volatile int *stop);
 
-/* Queues an admission (replacing one queued, running or unclaimed): its ticket, or 0 when the worker's
- * context does not exist. */
 /* What the worker has taken since the last call, for the log: ms on a CPU, ready but waiting for one, and waiting for a disk; -1: the kernel
  * does not say. The controller's alone. */
 struct ub_aud_cost { int cpu, ready, disk; };
 void ub_aud_io_cost(struct ub_bdv_audio *a, struct ub_aud_cost *c);
 struct ub_ai_topic;
 int ub_aud_choose(struct ub_bdv_audio *,uint32_t,const struct ub_ai_topic *,int64_t);
+/* Queues an admission (replacing one queued, running or unclaimed): its ticket, or 0 when the worker's
+ * context does not exist. */
 uint32_t ub_aud_plan_post(struct ub_bdv_audio *a, const struct ub_aud_want *w);
 /* The answer for ticket: 1 with *plan (one reference passed to the caller) or 0 and *why; 0 not yet, *why is
- * what it waits for: 0 nothing, 1 to 99 its file's index (percent so far);
+ * what it waits for: 0 nothing, 1 to 99 its file's index (percent so far).
  * A NULL plan retires this ticket, including an unfinished scan. -1 superseded (or never posted). sha: the file's first-64-KiB SHA-256 on success. */
 int ub_aud_plan_take(struct ub_bdv_audio *a, uint32_t ticket, struct ub_aud_plan **plan, int *why, uint8_t sha[32]);
 

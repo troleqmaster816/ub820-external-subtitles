@@ -28,6 +28,7 @@
 #define UB_CLIP_DECL_CODING 0x83u
 #define UB_CLIP_DECL_PRESENTATION 3u
 #define UB_CLIP_DECL_FS 1u
+#define UB_CLIP_DECL_LANG "und"
 
 /* Why a playlist is not served (the disc's audio then plays as stock). */
 enum ub_clip_refusal {

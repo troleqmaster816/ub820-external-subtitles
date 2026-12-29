@@ -253,6 +253,8 @@ static int dd_ref(const struct ub_dd *s, const uint8_t *au, uint32_t len, struct
   q[4]=f->bsid; q[5]=f->strmtyp; q[6]=f->acmod; q[7]=f->lfeon;
   q[8]=f->numblkscod==3 ? 6 : f->numblkscod+1;
   memcpy(header,au+o,hb);
+  /* Let the decoder group short silent frames into six blocks. */
+  if (f->group_bit) header[f->group_bit>>3]&=~(0x80u>>(f->group_bit&7));
   if (f->joc_bit) header[f->joc_bit>>3]&=~(0x80u>>(f->joc_bit&7));
   if (f->hdr_bits&7) header[hb-1]&=(uint8_t)(0xff00u>>(f->hdr_bits&7));
   at+=DD_REC+hb;
@@ -276,16 +278,19 @@ static void dts_channels_zero(struct bw *w, unsigned nch) {
  for (n = 0; n < 10u; n++) for (ch = 0; ch < nch; ch++) put(w, sel_bits[n], 0);   /* SEL */
  for (n = 0; n < 10u; n++) for (ch = 0; ch < nch; ch++) put(w, 2, 0);             /* ADJ (SEL 0 has one) */
 }
-/* The admitted 16-block core uses two subsubframes. */
-static void dts_body(struct bw *w,const struct ub_aud_struct *key) {
- unsigned amode=key->u.dts[1], ch=amode==9 ? 5 : amode==8 ? 4 : amode==2 ? 2 : 1;
- put(w,4,0); put(w,3,ch-1);
+/* Stock 1.82/1.85 MA (AVCORE 0x81694c) reads transitions even on empty bands when two
+ * subsubframes share a subframe. Give each its own subframe so the HD format survives silence. */
+static void dts_body(struct bw *w,const struct ub_aud_struct *key,unsigned parts) {
+ unsigned ch=ub_dts_speakers(ub_dts_bed(key->u.dts[1])), lfe=key->u.dts[3];
+ put(w,4,parts-1); put(w,3,ch-1);
  dts_channels_zero(w,ch);
- put(w,2,1);
- w->pos+=3+10*ch; /* partial samples, prediction and allocations */
- if (key->u.dts[3]) w->pos+=8+32*key->u.dts[3]; /* LFE samples and scale */
- if (w->p[10]&8) put(w,16,0xffff); /* ASPF */
- put(w,16,0xffff);
+ for (unsigned i=0;i<parts;i++) {
+  put(w,2,2-parts);
+  w->pos+=3+10*ch; /* partial samples, prediction and allocations */
+  if (lfe) w->pos+=8+(32u>>(parts-1))*lfe;
+  if (parts==1 && (w->p[10]&8)) put(w,16,0xffff);
+  put(w,16,0xffff);
+ }
 }
 
 /* ---------------------------------------------------------------- DTS-HD MA */
@@ -318,8 +323,9 @@ static int xll_ref(const struct ub_aud_xll *h,const uint8_t *au,struct ub_aud_de
  clear_bits(ex,51,16);
  clear_bits(ex,h->asset_pos,16);
  clear_bits(ex,(h->hs-2)*8,16);
- if (h->xbr) {
-  clear_bits(ex,h->pos_xll,h->xxch ? 28 : 14);
+ if (h->xbr || h->xxch) {
+  if (!h->xbr) map[4]=4;
+  clear_bits(ex,h->pos_xll,h->xbr && h->xxch ? 28 : 14);
   d->len=at;
   return 0;
  }
@@ -349,52 +355,54 @@ static void xll_crc(struct bw *w, uint32_t from) {
  put(w, 16, w->p && !w->over ? ub_aud_crc(w->p + from, (w->pos >> 3) - from, 0x1021u, 16, 0xffffu) : 0);
 }
 
-/* One subframe, two DSYNC words, no residuals. Use the same
+/* Two DSYNC words distributed as in the core. Use the same
  * zero-allocation coding header for the extra centre or rear pair. */
-static void dts_extra(struct bw *w, unsigned ch) {
+static void dts_extra(struct bw *w, unsigned ch,unsigned parts) {
  dts_channels_zero(w,ch);
  if (ch==2) xll_crc(w,11);
- w->pos+=10*ch;
- put(w,32,0xffffffff);
+ for (unsigned i=0;i<parts;i++) { w->pos+=10*ch; put(w,32u>>(parts-1),0xffffffff); }
 }
 /* map[4]: 1 5.1 (one XBR set), 2 7.1 (one set and XXCH), 3 6.1 (sets
- * for the five core channels and the XCh back centre). */
+ * for the five core channels and the XCh back centre), 4 XXCH alone. */
 static int hra_silence(const struct ub_aud_desc *d,uint8_t *e,unsigned *len) {
  const uint8_t *map=d->d+UB_DTS_HEADER;
- unsigned header=be16(map), pos=be16(map+2), asset=be16(map+7), kind=map[4], six=kind!=2;
- if (d->len!=UB_DTS_HEADER+XLL_MAP+header || header<10 || asset+16>pos || !kind || kind>3 ||
-     pos+(six ? 14 : 28)>(header-2)*8) return -1;
- unsigned bytes=kind==3 ? 32 : 24, hs=kind==3 ? 16 : six ? 14 : 13;
+ unsigned header=be16(map), pos=be16(map+2), asset=be16(map+7), kind=map[4], six=kind&1;
+ if (d->len!=UB_DTS_HEADER+XLL_MAP+header || header<10 || asset+16>pos || !kind || kind>4 ||
+     pos+(kind==2 ? 28 : 14)>(header-2)*8) return -1;
+ unsigned bytes=kind==4 ? 0 : kind==3 ? 32 : 24, hs=kind==3 ? 16 : six ? 14 : 13;
  *len=header+bytes+(six ? 0 : 40);
  if (!e) return 0;
  memcpy(e,map+XLL_MAP,header);
  struct bw w={e,header*8,51,0};
  put(&w,16,*len-1); w.pos=asset; put(&w,16,*len-header-1);
- w.pos=pos; put(&w,14,bytes-1);
+ w.pos=pos;
+ if (bytes) put(&w,14,bytes-1);
  if (!six) put(&w,14,39);
  w.pos=(header-2)*8;
  xll_crc(&w,5);
- w=(struct bw){e+header,bytes*8,0,0};
- put(&w,32,0x655e315e); put(&w,6,hs-1); put(&w,2,kind==3);
- put(&w,14,bytes-hs-1-6*(kind==3));   /* the core channels' set: ten bytes, eleven for 7.1 */
- if (kind==3) put(&w,14,5);           /* six bytes: the back centre */
- put(&w,1,0); put(&w,3,4);
- if (kind==3) { w.pos+=27; put(&w,3,0); }
- w.pos=(hs-2)*8; /* one band each */
- xll_crc(&w,4);
- for (unsigned set=0;set<(kind==3 ? 2u : 1u);set++) {
-  unsigned ch=set ? 1 : 5;
-  w.pos=(hs+10*set)*8+4*ch;           /* two-bit widths, then zero allocations */
-  for (unsigned i=0;i<ch;i++) put(&w,3,1);
-  put(&w,32,0xffffffff);
+ if (bytes) {
+  w=(struct bw){e+header,bytes*8,0,0};
+  put(&w,32,0x655e315e); put(&w,6,hs-1); put(&w,2,kind==3);
+  put(&w,14,bytes-hs-1-6*(kind==3));   /* the core channels' set: ten bytes, eleven for 7.1 */
+  if (kind==3) put(&w,14,5);           /* six bytes: the back centre */
+  put(&w,1,0); put(&w,3,4);
+  if (kind==3) { w.pos+=27; put(&w,3,0); }
+  w.pos=(hs-2)*8; /* one band each */
+  xll_crc(&w,4);
+  for (unsigned set=0;set<(kind==3 ? 2u : 1u);set++) {
+   unsigned ch=set ? 1 : 5;
+   w.pos=(hs+10*set)*8+4*ch;           /* two-bit widths, then zero allocations */
+   for (unsigned i=0;i<ch;i++) put(&w,3,1);
+   put(&w,32,0xffffffff);
+  }
  }
  if (six) return w.over ? -1 : 0;
- w=(struct bw){e+header+24,40*8,0,0};
+ w=(struct bw){e+header+bytes,40*8,0,0};
  put(&w,32,0x47004a03); put(&w,6,10); put(&w,1,1);
  put(&w,5,10); put(&w,2,0); put(&w,14,40-11-1); put(&w,11,0x627);
  xll_crc(&w,4);
  put(&w,7,20); put(&w,3,1); put(&w,5,6); put(&w,1,0);
- dts_extra(&w,2);
+ dts_extra(&w,2,1);
  return w.over ? -1 : 0;
 }
 
@@ -416,7 +424,7 @@ static int xll_extension(const struct ub_aud_desc *d, uint8_t *out, uint32_t *le
   set[i] = d->d + at;
   bits = be16(set[i]); ch = set[i][2];
   at += 3u + ((bits + 7u) >> 3);
-  if (at > d->len || !ch || ch > 16u || bits < 26u + ch + map[5] || (set[i][3] >> 4) + 1u != ch) return -1;
+  if (at > d->len || !ch || ch > 16u || bits < 23u + ch || (set[i][3] >> 4) + 1u != ch) return -1;
   size[i] = ((10u + bits + 1u + 6u * ch + 7u) >> 3) + 2u;
   if (size[i] > 1024u) return -1;
   body += size[i];
@@ -566,7 +574,7 @@ int ub_aud_silence_shape(const struct ub_aud_desc *ref, struct ub_aud_sil *s) {
   break;
  case UB_AUD_GEN_XLL:
   if (ref->coding != 0x86u || ref->len < DTS_HDR_BITS >> 3 || !(len=ub_dts_key(ref->d,&key)) ||
-      key.u.dts[4]>1 || xll_extension(ref, 0, &n)) return -1;
+      xll_extension(ref, 0, &n)) return -1;
   len += n;
   s->dur = 960;
   break;
@@ -598,7 +606,8 @@ int ub_aud_silence_au(const struct ub_aud_desc *ref, uint32_t i, uint8_t *out, u
   unsigned core=ub_dts_key(ref->d,&key);
   if (ref->gen == UB_AUD_GEN_XLL && (xll_extension(ref, out + core, &ext) || ext != s.len - core)) return -1;
   w = (struct bw){ out, core << 3, DTS_HDR_BITS, 0 };
-  dts_body(&w,&key);
+  unsigned parts=ref->gen==UB_AUD_GEN_XLL ? 2 : 1;
+  dts_body(&w,&key,parts);
   if (key.u.dts[4]==2) {
    /* X96 revision 1. Five channels, bands 27..31 with zero
     * linear allocation and scale. The two DSYNCs match the core. */
@@ -610,13 +619,13 @@ int ub_aud_silence_au(const struct ub_aud_desc *ref, uint32_t i, uint8_t *out, u
    w.pos+=15;
    for (unsigned j=0;j<5;j++) put(&w,3,5);
    put(&w,15,0x7fff);
-   w.pos+=5*12+25*(1+3+6);
-   put(&w,32,0xffffffff);
+   w.pos+=5*12;
+   for (unsigned i=0;i<parts;i++) { w.pos+=25*(1+3+6); put(&w,32u>>(parts-1),0xffffffff); }
   } else if (key.u.dts[4]) {
    if (core<204+((w.pos+7)>>3)) return -1;
    w.pos=((core-201)&~3u)*8;
    put(&w,32,0x5a5a5a5a); put(&w,10,core-(w.pos>>3)+3); put(&w,4,1); put(&w,3,0);
-   dts_extra(&w,1);
+   dts_extra(&w,1,parts);
   }
   /* A 6.1 HRA core carries XCh above and XBR for both sets below. */
   if (ref->coding==0x85 && (hra_silence(ref,out+core,&ext) || ext!=s.len-core)) return -1;
@@ -660,7 +669,7 @@ int ub_aud_silence_ref(uint8_t gen, const struct ub_aud_struct *s, const uint8_t
  }
  if (gen==UB_AUD_GEN_AC3 || gen==UB_AUD_GEN_EAC3) {
   struct ub_dd dd;
-  if (ub_dd_read(au,len,&key,&dd) || !ub_aud_key_same(s,&key) || (gen==UB_AUD_GEN_AC3)!=(s->coding==0x81)) return -1;
+  if (ub_dd_read(au,len,&key,&dd) || (gen==UB_AUD_GEN_AC3)!=(s->coding==0x81)) return -1;
   return dd_ref(&dd,au,len,d);
  }
  if (gen!=UB_AUD_GEN_LPCM || s->coding!=UB_AUD_LPCM_CODING) return -1;

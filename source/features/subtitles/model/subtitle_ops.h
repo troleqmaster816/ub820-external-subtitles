@@ -96,11 +96,13 @@ enum ub_sub_lost {UB_SUB_LOST_SKIPPED=1u,UB_SUB_LOST_CUT=2u,UB_SUB_LOST_REPLACED
 #define UB_IO_ERROR 4
 #define UB_PARSE_ERROR 5
 #define UB_STALE 6
-#define UB_LIMIT 7          /* a listing cut at UB_MAX_ITEMS (or a stick too large to walk): partial, as current */
+#define UB_LIMIT 7          /* a listing that leaves something out: partial, as current */
 #define UB_SUB_R_LISTING 8
 
 /* ---- the catalogue (LIST pages; CATALOGUE topic) ---- */
-#define UB_MAX_ITEMS 64u
+#define UB_FLAT_ITEMS 64u         /* files in the one list of a whole stick */
+#define UB_FOLDER_READS 8192u     /* entries read of one folder */
+#define UB_MAX_ITEMS (UB_FOLDER_READS + 1u)   /* rows of a list: every entry read, and the parent */
 #define UB_PATH_BYTES 256u  /* a path with its NUL */
 #define UB_PATH_LIMIT 250u  /* bytes a USB path may use */
 #define UB_NAME_BYTES 128u
@@ -186,5 +188,7 @@ struct ub_enc_choice {
 
 _Static_assert((UB_SUB_SELECT >> 8) == 0x04u && (UB_SUB_ROOM_STOP >> 8) == 0x04u, "family 0x04");
 _Static_assert(UB_SUBF_ENC <= 7, "at most 7 deferred families per server");
-_Static_assert(UB_PATH_LIMIT < UB_PATH_BYTES && UB_MAX_ITEMS <= 255u, "catalogue bounds");
+_Static_assert(UB_PATH_LIMIT < UB_PATH_BYTES, "catalogue bounds");
+_Static_assert(UB_MAX_ITEMS <= UINT16_MAX, "picker row index and its sentinel");
+#define UB_LIST_MEMORY "Not enough memory for the list; try again"
 #endif

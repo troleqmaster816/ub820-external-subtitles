@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #include "platform/supervisor/ub.h"
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -23,11 +24,31 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "tests/platform/supervisor/engage_fakes.h"
+static int failures;
+#define UB_CASE_TEST "ssh_test"
+#include "tests/ub_test_case.h"
+/* The module's fork() and clock. With hold_child set, the child stops itself before it does anything,
+ * the parent goes on only once the child has stopped (or ended), and the module's clock stands still:
+ * whatever the scheduler does, the module's code after the fork meets a child that is still there,
+ * inside its deadline. SIGCONT lets the child go on. */
+static int hold_child;
+static pid_t module_fork(void){
+ siginfo_t si;pid_t p=fork();
+ if(!hold_child)return p;
+ if(!p){raise(SIGSTOP);hold_child=0;}
+ if(p>0)while(waitid(P_PID,(id_t)p,&si,WSTOPPED|WEXITED|WNOWAIT)<0&&errno==EINTR){}
+ return p;
+}
+static unsigned long long module_now_ms(void){static unsigned long long at;if(!hold_child||!at)at=ub_now_ms();return at;}
+#define fork module_fork
+#define ub_now_ms module_now_ms
 #include "features/ssh/module.c"
+#undef fork
+#undef ub_now_ms
 
 struct ub_module *const ub_modules[]={&ub_module_ssh,0};
-static int failures;
-#define CHECK(c) do{if(!(c)){printf("FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);failures++;}}while(0)
+#define CHECK(c) do{if(!(c)){printf("FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);failures++; \
+ if(getenv("UB820_TEST_FAILFAST")){printf("FAIL ssh_test: case %s: ended at its first failed check\n",ub_case_now);exit(1);}}}while(0)
 
 static int check(const char *pw,const char *salt,const char *want){
  char out[128];ub_sha512_crypt(pw,salt,out);
@@ -89,14 +110,15 @@ static unsigned group_left(pid_t master){
 }
 /* The child runs the stand-in dropbear binary (its exec is done). */
 static int exec_done(pid_t c){WAIT_UNTIL(is_our_dropbear(c));return is_our_dropbear(c);}
-/* The child was killed by sig and is not reaped yet (a zombie): waitid
- * WNOWAIT, polled within the common bound. */
-static int killed_by(pid_t c,int sig){
+/* The child ended this way (CLD_KILLED: by the signal, CLD_EXITED: with the code) and is not reaped
+ * yet (a zombie): waitid WNOWAIT, polled within the common bound. */
+static int ended_as(pid_t c,int how,int status){
  siginfo_t si;int r;
  memset(&si,0,sizeof si);
  WAIT_UNTIL((r=waitid(P_PID,(id_t)c,&si,WEXITED|WNOHANG|WNOWAIT))<0||si.si_pid==c);
- return r==0&&si.si_pid==c&&si.si_code==CLD_KILLED&&si.si_status==sig;
+ return r==0&&si.si_pid==c&&si.si_code==how&&si.si_status==status;
 }
+static int killed_by(pid_t c,int sig){return ended_as(c,CLD_KILLED,sig);}
 /* No child c left to reap (it was reaped, or never ours): right now. */
 static int reaped(pid_t c){siginfo_t si;return waitid(P_PID,(id_t)c,&si,WEXITED|WNOHANG|WNOWAIT)<0&&errno==ECHILD;}
 static void test_guard(void){
@@ -104,7 +126,7 @@ static void test_guard(void){
  if(prctl(PR_GET_CHILD_SUBREAPER,&was_subreaper)||prctl(PR_SET_CHILD_SUBREAPER,1)){
   CHECK(0);return;
  }
- ub_log_open();unlink(UB_LOG_URGENT);
+ unlink(UB_LOG_URGENT);
  /* a normal session: left alone */
  m=master_with(2,3,1);CHECK(m>0);if(m<=0)goto done;
  WAIT_UNTIL(below(m,&deepest)==6);
@@ -183,12 +205,16 @@ static void test_dropbear_pid(void){
  CHECK(exec_done(c));dropbear_pid=c;state=S_RUNNING;
  /* the sessions' sweep runs in a child, not in this pass: the pass returns with the
   * sweep under way (STOPPING, phase -1), the server is ended after it */
- {unsigned long long t0=ub_now_ms();
-  action(&ub_module_ssh,UB_SYS_A_SSH_STOP,1,0);pass(&ub_module_ssh);
-  CHECK(state==S_STOPPING&&stop_phase==-1&&sweeper_pid>0&&dropbear_pid==c&&!kill(c,0));(void)t0;
-  WAIT_UNTIL(tree_held(c)||state!=S_STOPPING);CHECK(tree_held(c)||state!=S_STOPPING);}   /* no new session meanwhile */
- for(int i=0;i<300&&state!=S_STOPPED;i++){ub_sleep_ms(10);pass(&ub_module_ssh);}
- CHECK(!sweeper_pid);
+ {pid_t sweep;
+  action(&ub_module_ssh,UB_SYS_A_SSH_STOP,1,0);
+  hold_child=1;pass(&ub_module_ssh);hold_child=0;
+  CHECK(state==S_STOPPING&&stop_phase==-1&&sweeper_pid>0&&dropbear_pid==c&&!kill(c,0));
+  WAIT_UNTIL(tree_held(c));CHECK(tree_held(c));   /* no new session meanwhile */
+  sweep=sweeper_pid;
+  if(sweep>0){CHECK(!kill(sweep,SIGCONT));CHECK(ended_as(sweep,CLD_EXITED,0));}}
+ /* the sweep ended: this pass reaps it and ends the server */
+ pass(&ub_module_ssh);CHECK(state==S_STOPPING&&stop_phase==0&&!sweeper_pid);
+ CHECK(killed_by(c,SIGTERM));pass(&ub_module_ssh);
  /* ended and reaped by the stop, before anything else could reap it */
  CHECK(state==S_STOPPED);CHECK(!dropbear_pid);CHECK(reaped(c));CHECK(kill(c,0));
  CHECK(!strcmp(last_note,"stopped"));CHECK(fx.act[UB_SYS_A_SSH_STOP].outcome==UB_SYS_OC_OK);
@@ -268,17 +294,19 @@ static void test_dead_server_status(void){
 }
 int main(void){
  int f=0;
+ ub_log_open();
  f+=check("testpass123","ub820salt",
    "$6$ub820salt$WE84zVU4TfFhcDFp.9u4knweIvM.viScKK.uysS27L.Xu8IP7VULSi8KXfmWOkgpk9s2W3Yjdx9kDVZszbd3h.");
  f+=check("x","saltsaltsaltsa16",
    "$6$saltsaltsaltsa16$092U8cCE0tpzYFFaDTSj4X4b4t2PKvl1CaQ86hcMg1eCmBTtzmDQxzIkRYdHU9SXhhS95w.Bfl.PBlsS3xJcK1");
  failures+=f;
- test_guard();
- test_clean_exec();
- test_dropbear_pid();
- test_lost_child_ownership();
- test_guard_descriptors();
- test_dead_server_status();
+ UB_CASE(0,test_guard);
+ UB_CASE(0,test_clean_exec);
+ UB_CASE(0,test_dropbear_pid);
+ UB_CASE(0,test_lost_child_ownership);
+ UB_CASE(0,test_guard_descriptors);
+ UB_CASE(0,test_dead_server_status);
+ if(ub_case_finish())failures++;
  printf("%s (%d failures)\n",failures?"ssh_test FAILED":"ssh_test passed",failures);
  return failures!=0;
 }

@@ -37,6 +37,8 @@ uint64_t ub_aud_cbr_off(const struct ub_aud_cbr *c, uint64_t i);
 /* The AUs whose start t (file time, 90 kHz) lies in [lo, hi), in order, with their offsets; data left 0.
  * The count, or -1 when more than cap. */
 int ub_aud_cbr_aus(const struct ub_aud_cbr *c, int64_t lo, int64_t hi, struct ub_clip_au *au, uint64_t *off, uint32_t cap);
+/* Whether a track may continue with a frame of this layout. */
+int ub_aud_goes_on(const struct ub_aud_cbr *c,const struct ub_aud_struct *key);
 /* LPCM is reordered in place. Coded frames are validated without changing their bytes. */
 int ub_aud_coded(const struct ub_aud_cbr *c,const uint8_t *au,unsigned len);
 int ub_aud_cbr_prepare(const struct ub_aud_cbr *c, uint8_t *au);

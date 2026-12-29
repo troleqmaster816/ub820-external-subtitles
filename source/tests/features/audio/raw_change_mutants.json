@@ -1,7 +1,7 @@
 {
  "title": "a change to another raw file deep in the film",
  "mutants": [
-  {"name": "scan_never_leaves", "what": "the reserve stays silent for the whole scan", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  ub_ac_bridge(&a->host.core,ub_ah_back(h));\n", "new": "  (void)0;\n"}]},
+  {"name": "scan_never_leaves", "what": "the reserve stays silent for the whole scan", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "  ub_ac_bridge(&h->core,ub_ah_back(h));\n", "new": "  (void)0;\n"}]},
   {"name": "jump_drops_pick", "what": "a jump in the silent part ends the pick", "job": "audio_test", "cases": ["keep_sounds"], "edits": [{"file": "hosts/bdv/audio_ctl.c", "old": "  if (a->from.epoch == c->life.epoch", "new": "  if (a->action != AC_PICK && a->from.epoch == c->life.epoch"}]},
   {"name": "bridge_drops_candidate", "what": "the scan is thrown away at the select", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && !c->a.bridge) release_candidate", "new": ") release_candidate"}]},
   {
@@ -20,8 +20,6 @@
    ]
   },
   {"name": "bridge_ends_pick", "what": "the pick ends on the disc", "job": "audio_test", "cases": ["keep_fails"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": "|| !ub_ac_land(c)", "new": "|| 1"}]},
-  {"name": "resume_scan_silent", "what": "a resumed film stays silent for the whole scan", "job": "flac_test", "cases": ["scan_resumed"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " if (!heard(a,1) && ", "new": " if (h->core.life.binding && !heard(a,1) && "}]},
-  {"name": "bridge_in_pause", "what": "a paused film goes to the disc although its scan ends before Play", "job": "flac_test", "cases": ["scan_resumed_paused"], "edits": [{"file": "hosts/bdv/audio_host.c", "old": " && h->core.view.play && h->core.view.clock_valid)", "new": " && h->core.view.clock_valid)"}]},
   {
    "name": "bridge_ignores_audio",
    "what": "the pick survives the AUDIO key pressed while the select to the disc runs",

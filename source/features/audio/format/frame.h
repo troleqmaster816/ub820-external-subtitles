@@ -39,6 +39,7 @@ struct ub_aud_dd_frame {
  uint16_t chanmap;                             /* a dependent E-AC-3 frame's chanmap; 0 without chanmape */
  uint8_t bsid, strmtyp, numblkscod, acmod, lfeon;
  /* Silence copies syncinfo and BSI, including addbsi. */
+ uint16_t group_bit; /* convsync in a short independent DD+ frame, zero otherwise */
  uint16_t hdr_bits, joc_bit; /* zero when ec3_extension_type_a is absent or clear */
 };
 
@@ -48,9 +49,22 @@ struct ub_dd {
  struct ub_aud_dd_frame f[UB_AUD_DD_FRAMES];
 };
 enum { UB_DD_DEPENDENT=2, UB_DD_PAIR=3 }; /* distinct from the independent frame's JOC bit */
+unsigned ub_ac3_bytes(unsigned code,unsigned fs);
 unsigned ub_dd_bytes(const uint8_t *p, unsigned n);
 int ub_dd_read(const uint8_t *p, unsigned n, struct ub_aud_struct *key, struct ub_dd *dd);
 int ub_dts_key(const uint8_t *p, struct ub_aud_struct *key);
+/* ExSS names pairs once. Bit 3 (LFE) is separate from the full-band core mode. */
+static inline unsigned ub_dts_bed(unsigned mode) {
+ static const uint8_t mask[]={1,0,2,2,2,3,0x12,0x13,6,7};
+ return mode<sizeof mask ? mask[mode] : 0;
+}
+static inline unsigned ub_dts_presentation(unsigned mode,unsigned lfe) {
+ return lfe || mode>4 ? 6 : mode ? 3 : 1;
+}
+unsigned ub_dts_speakers(unsigned mask);
+static inline int ub_dts_hd(const uint8_t *p) {
+ return p[0]==0x64 && p[1]==0x58 && p[2]==0x20 && p[3]==0x25;
+}
 int ub_dts_check(const uint8_t *p, unsigned n, struct ub_aud_struct *key);
 enum { UB_XG_HS = 256 };
 uint16_t ub_xg_crc(const uint8_t *p, uint32_t n);
@@ -60,11 +74,11 @@ struct ub_aud_xll_set {
  uint8_t channels;
 };
 #define UB_AUD_XLL_SETS 2u
-enum { UB_EXSS_NO_LEVEL = 32 };
+enum { UB_EXSS_NO_LEVEL = 32, UB_EXSS_LTRT = 0x1000 };
 struct ub_aud_xll {
  struct ub_aud_xll_set set[UB_AUD_XLL_SETS];
  uint16_t hs, pos_xll, core, offset, asset_pos, id_pos, xbr, xxch, speakers;
- uint8_t sets, mask_bits, rate, channels, depth, fragment;
+ uint8_t sets, mask_bits, rate, channels, depth, fragment, xch;
  uint8_t dialogue; /* the asset's own dialogue level, dB below full; UB_EXSS_NO_LEVEL when it states none */
 };
 /* Narrow ExSS. Size needs the core and at most UB_XG_HS bytes of header. */

@@ -23,7 +23,7 @@ struct ub_ah_idle_line {
  uint32_t fields[8];
  uint8_t seen;
 };
-_Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0), "the AUDIO hook reads its words lock-free");
+_Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0), "the audio hooks exchange load and selection words lock-free");
 struct ub_aud_host {
  struct ub_ac core;
  struct ub_aud_facts facts;
@@ -37,8 +37,8 @@ struct ub_aud_host {
  uint64_t boot;
  struct ub_ai_topic reported;
  uint8_t action, running, selection, reason, dirty;
- /* J_CHOICE waits; the viewer's AUDIO left our reserve this load; engage's return target for this disc (TOPIC) */
- uint8_t choosing, departed, carried;
+ uint8_t search;                 /* the pending ticket or candidate reports an index wait this pass */
+ uint8_t choosing;               /* J_CHOICE waits */
  uint8_t stays;                  /* the last pick ended and the track before it goes on, under its revision, until it is silenced */
  uint8_t unnamed;                /* a pick that began before engage heard of it plays under a newer one: it cannot go on in its place */
  uint8_t scan;                   /* percent of the index a pick or a jump waits for, as reported: anew once a second */
@@ -46,17 +46,24 @@ struct ub_aud_host {
  uint32_t back, getter, serving, copied, fed, discontinuity, binding_gen[2];
  uint32_t last_rev, log_budget, observed, dispatch_attempt;
  uint32_t last_op, external;     /* external: the confirmed external revision a departure leaves */
- uint32_t mute, mute_rev, ack, kept; /* the muted binding and its revision; the pending revision acknowledged; a reason kept */
+ uint32_t mute, ack, kept; /* the muted binding; the pending revision acknowledged; a reason kept */
  int64_t mute_us, mute_at;       /* normal-play time muted */
  int64_t rerun_x;                /* the film's place of this file's last automatic restart (0 none): one that stalls again within 60 s of film leaves for the disc */
- uint64_t key, mark;               /* the AUDIO hook's snapshot (ub_ac_key) and its press mark (session << 32 | target) */
- uint8_t film;                     /* the report's film: what is pending waits only for PLAY */
- uint32_t held, held_what, held_logged; /* 0x8b18c's held program changes: count, last pce << 16 | stream; logged */
+ /* Atomic projection of one composition. Only the API-locked decision writes the output bits.
+  * call is the controller's single permission while it holds MMEX. mark belongs to the viewer's load. */
+ uint64_t projection, call;
+ uint32_t mark, quick;
+ uint8_t film;
+ uint8_t program;    /* synchronous 0x93c6c -> 0xbab58 only, under PCE's API lock */
  struct ub_ah_idle_line observe_line, none_line;
+ uint32_t log_epoch, log_pce;   /* last playback state sampled within one playlist */
  struct ub_aud_feed feed;
  struct ub_aud_tally tally;
  uint32_t use;                   /* the worker's: reserves << 8 | decoders (atomic) */
- uint32_t old_clock;               /* the film clock's record at the last start or cut: the feed limit follows newer ones */
+ uint32_t old_clock;             /* the film clock's record at the last load, start or cut: only a newer one says where the film is */
+ int64_t film_x, film_ran;       /* the film's last place, and the us it has played since */
+ uint32_t moved;                 /* the worker discards its old head start when this changes */
+ uint8_t film_known;
  uint64_t busy_at, copy_at;      /* ms: the first busy answer in stock's change loop (AVL thread only); the last copy into AVBuf */
  uint32_t read_ms;               /* the longest single read of the stick since the log's last line (atomic) */
  uint32_t busy_ms, copy_rc, raises, film45, film_tag; /* that loop's limit; that copy's answer; feed limit raises since the start; the film's place in its PlayItem */
@@ -71,24 +78,24 @@ struct ub_aud_host {
  int64_t prot_retry;
 };
 
-#define UB_AH_SILENT_US 8000000   /* how long a change stays silent while its raw file is scanned, before the disc plays meanwhile */
-/* Return to the observed disc stream or the target saved with the current binding.
- * If stock resumes an unbound reserve, use the stream engage remembered for this disc and
- * edition. Fall back to stream 1 when no valid target is available. */
+/* Output in bits 0..1, authored audio count in 2..6, SubPath count in 7..14,
+ * five-digit playlist in 15..31, load epoch in the high word. */
+static inline uint64_t ub_ah_projection(uint32_t epoch, uint32_t pl, uint32_t count, uint32_t subs) {
+ return (uint64_t)epoch<<32 | pl<<15 | subs<<7 | count<<2;
+}
 static inline uint32_t ub_ah_back(const struct ub_aud_host *h) {
  const struct ub_ac *c = &h->core;
+ if (c->life.stream <= c->load.discs) return h->back;
  uint32_t r = c->life.stream - c->load.discs - 1u;
- if (c->life.stream <= c->load.discs || r >= 2) return h->back;
- if (c->life.binding) return c->bound[r].binding == c->life.binding ? c->bound[r].back : 0;
- return h->carried && h->carried <= c->load.discs ? h->carried : 1;
+ return r < 2 && c->life.binding && c->bound[r].binding == c->life.binding ? c->bound[r].back : 0;
 }
 static inline void ub_ah_changed(struct ub_aud_host *h) {
  __atomic_store_n(&h->permit, 0, __ATOMIC_SEQ_CST);
  h->facts.version++;
 }
-/* Any thread, under aud_mtx: the load the key word named is gone. */
-static inline void ub_ah_unkey(struct ub_aud_host *h) {
- __atomic_store_n(&h->key, 0, __ATOMIC_RELEASE);
+static inline void ub_ah_retire_output(struct ub_aud_host *h) {
+ __atomic_store_n(&h->projection, 0, __ATOMIC_RELEASE);
+ __atomic_store_n(&h->quick, 0, __ATOMIC_RELEASE);
  __atomic_store_n(&h->mark, 0, __ATOMIC_RELEASE);
 }
 static inline int ub_ah_running(const struct ub_aud_host *h) {

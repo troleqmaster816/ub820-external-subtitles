@@ -317,7 +317,8 @@ static inline int ub_sub_cat_get(const uint8_t *b, uint16_t len, struct ub_sub_c
  if (len < UB_SUB_CAT_BYTES || !b) return UB_BUS_E_LENGTH;
  c->rev = ub_bus_get32(b); c->list_id = ub_bus_get32(b + 4); c->pending_id = ub_bus_get32(b + 8);
  c->result = (int32_t)ub_bus_get32(b + 12); c->count = ub_bus_get32(b + 16); c->kind = ub_bus_get32(b + UB_SUB_CAT_O_KIND);
- if (c->count > UB_MAX_ITEMS || c->result < 0 || c->kind >= UB_LIST_KIND_END) return -1;
+ if ((c->kind == UB_LIST_FLAT || c->kind == UB_LIST_AUDIO_FLAT) && c->count > UB_FLAT_ITEMS) return -1;
+ if ((!c->rev && c->count) || c->count > UB_MAX_ITEMS || c->result < 0 || c->kind >= UB_LIST_KIND_END) return -1;
  if (ub_sub_text_get(b + UB_SUB_CAT_O_DIR, c->dir, UB_PATH_BYTES, UB_PATH_LIMIT)) return -1;
  return ub_sub_text_get(b + UB_SUB_CAT_O_MESSAGE, c->message, UB_SUB_MESSAGE_BYTES, UB_SUB_MESSAGE_BYTES - 1u);
 }

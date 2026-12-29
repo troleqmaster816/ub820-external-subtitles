@@ -15,7 +15,7 @@
     }
    ]
   },
-  {"name": "again_while_pending", "what": "engage starts the pick again over the viewer's change", "job": "audio_memory_test", "cases": ["again_pending"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "if (m.again && t->pick && t->route && t->state.active==t->h.rev && !t->state.pending", "new": "if (m.again && t->pick"}]},
+  {"name": "again_while_pending", "what": "engage starts the pick again over the viewer's change", "job": "audio_memory_test", "cases": ["again_pending"], "edits": [{"file": "platform/supervisor/engage_bus.c", "old": "if (m.again && t->pick && t->route && ub_ai_plays(t) && !t->state.pending", "new": "if (m.again && t->pick"}]},
   {
    "name": "again_lost_in_jump",
    "what": "the call is said once and gone after a jump",

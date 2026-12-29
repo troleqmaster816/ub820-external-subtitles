@@ -1,6 +1,8 @@
 {
  "title": "The decoder child exits cleanly when its parent closes the lane",
  "mutants": [
+  {"name": "trust_refusal", "what": "take a decoder's refusal although the stick has changed", "job": "flac_test", "cases": ["read_failure_stated"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "!as_match(s,got,kind+1) || !proven(r)", "new": "!as_match(s,got,kind+1)"}]},
+  {"name": "trust_reply", "what": "use a decoder's answer before the stick is compared", "job": "flac_test", "cases": ["read_failure_stated"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "   if (!proven(r)) return 0;\n", "new": ""}]},
   {
    "name": "lane_reset_is_failure",
    "what": "ECONNRESET (the parent closed with our record unread) counted as the child's failure",
@@ -76,7 +78,7 @@
     }
    ]
   },
-  {"name": "read_failure_as_revocation", "what": "bdv takes a failed stick read or media check for a revocation (no error reply)", "job": "flac_test", "cases": ["read_failure_stated"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (!current_media(r)) return wanted(r)?-1:0;", "new": "if (!current_media(r)) return 0;"}, {"file": "hosts/bdv/audio_io.c", "old": "if (!got) return wanted(r)?-1:0;", "new": "if (!got) return 0;"}]},
+  {"name": "read_failure_as_revocation", "what": "a failed input read is treated as revocation", "job": "flac_test", "cases": ["read_failure_stated"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": "if (!got) return wanted(r)?-1:0;", "new": "if (!got) return 0;"}]},
   {
    "name": "read_refusal_ignored",
    "what": "The child forgets bdv's stated read failure once the lane closes (exit 0)",
@@ -92,6 +94,6 @@
     }
    ]
   },
-  {"name": "lane_open_after_revoked_call", "what": "a call a newer pick revoked leaves its lane open: a posted read follows it into the child", "job": "flac_test", "cases": ["muted_in_call"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (best->lane && best->lane->busy) stream_close(best);\n", "new": ""}]}
+  {"name": "lane_open_after_revoked_call", "what": "a call a newer pick revoked leaves its lane open: a posted read follows it into the child", "job": "flac_test", "cases": ["muted_in_call"], "edits": [{"file": "hosts/bdv/audio_io.c", "old": " if (best->lane && (best->lane->busy || best->lost)) stream_close(best);\n", "new": ""}]}
  ]
 }

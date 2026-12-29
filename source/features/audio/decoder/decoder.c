@@ -9,6 +9,7 @@
 #include <libavutil/sha.h>
 #include "platform/bus/audio.h"
 #include "features/audio/format/frame.h"
+#include "features/audio/format/wav.h"
 #include <libavformat/avformat.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/log.h>
@@ -118,14 +119,17 @@ struct decoder {
  AVPacket *head;   /* DTS and TrueHD: the first packet that states the track's dialogue level */
  AVFrame *frame;
  SwrContext *swr;
- int channels,stride,rate,hz,format,track,pending,input_channels,force_pcm;
+ int channels,stride,rate,hz,initial_hz,format,track,pending,input_channels,force_pcm;
  int fold,loud,acts;   /* the parent wants our own stereo, a TV's level; which of the two (1, 2) act on this track */
  /* A cinema track without explicit PCM goes out as its coded packets.
   * pend: d->pkt holds the packet after the last reply. */
  int coded,pend;
+ int64_t packet90,expected90;   /* pending packet and its expected time on the Matroska run */
  struct ub_ai_tracks list;
  int index[16],video,container,mkv,first,rebase,timed;
  int64_t video90,audio90,shift,limit;
+ int64_t wave_samples;  /* upper bound for a PCM seek, in source frames */
+ int wave_exact;         /* demuxer and WAV grammar agree on the payload */
  uint64_t layout;
  int64_t size,pos,frames,lo,hi,next,produced,origin,ready,mapped;
  double level,lift;   /* lift: how far configure() scaled a fold down so that no sum can clip; level() gives it back */
@@ -215,36 +219,63 @@ static int dialogue(enum AVCodecID id,const uint8_t *p,int n,int channels) {
   return level && level<31 ? 31-level : 0;
  }
  if (id==AV_CODEC_ID_AC3 || id==AV_CODEC_ID_EAC3) {   /* five bits behind the channel mode, its mix levels and the LFE bit */
-  if (n<9 || p[0]!=0x0b || p[1]!=0x77) return 0;
-  int m=p[6]>>5, at=p[5]>>3>10 ? 45 : 52+2*((m&1) && m!=1)+2*!!(m&4)+2*(m==2);
-  int level=(p[at/8]<<8|p[at/8+1])>>(11-at%8)&31;
+  int sw=n && p[0]==0x77;
+  if (n<10 || p[sw]!=0x0b || p[1^sw]!=0x77) return 0;
+  int m=p[6^sw]>>5, at=p[5^sw]>>3>10 ? 45 : 52+2*((m&1) && m!=1)+2*!!(m&4)+2*(m==2);
+  int level=(p[(at/8)^sw]<<8|p[(at/8+1)^sw])>>(11-at%8)&31;
   return level ? 31-level : 0;
  }
  struct ub_aud_xll x;
  if (id!=AV_CODEC_ID_DTS || n<16 || memcmp(p,"\x7f\xfe\x80\x01",4)) return 0;
  int core=((p[5]&3)<<12|p[6]<<4|p[7]>>4)+1;
+ core=(core+3)&~3;
  if (n>=core+9 && !memcmp(p+core,"\x64\x58\x20\x25",4) && n>=core+1+((p[core+5]<<3|p[core+6]>>5)&255) &&
      ub_exss(p,p+core,&x) && x.dialogue!=UB_EXSS_NO_LEVEL) return x.dialogue;
  int at=p[4]&2 ? 14 : 12, version=p[at-1]>>3&15;
  return version==7 ? p[at]&15 : version==6 ? 16+(p[at]&15) : 0;
 }
+static int32_t sample24(const uint8_t *p);
+/* level() will apply the new divisor to every unfinished sample. Give those
+ * samples the same headroom, including what the tempo stage still holds. */
+static void rebase(struct decoder *d,double lift) {
+ double ratio=d->lift/lift;
+ for (int64_t i=FFMAX(d->ready,d->lo);i<d->hi;i++) {
+  uint8_t *p=d->pcm+(i-d->lo)*d->stride;
+  for (int j=0;j<d->channels;j++,p+=3) {
+   int32_t v=lrint(sample24(p)*ratio);
+   p[0]=v; p[1]=v>>8; p[2]=v>>16;
+  }
+ }
+ sonicStream s=d->tempo;
+ if (s) {
+  for (int i=0;i<s->numInputSamples*d->channels;i++) s->inputBuffer[i]*=ratio;
+  for (int i=0;i<s->numOutputSamples*d->channels;i++) s->outputBuffer[i]*=ratio;
+ }
+ d->level/=ratio;
+}
+static AVChannelLayout input_layout(const AVFrame *f) {
+ AVChannelLayout in=f->ch_layout;
+ if (in.order==AV_CHANNEL_ORDER_UNSPEC && in.nb_channels<=2) av_channel_layout_default(&in,in.nb_channels);
+ return in;
+}
 /* All channel placement is by speaker. Output order is the WAV order
  * expected by the common LPCM packer, with missing speakers zeroed. */
 static int configure(struct decoder *d,const AVFrame *f) {
- AVChannelLayout in=f->ch_layout;
+ AVChannelLayout in=input_layout(f);
  if (in.nb_channels<1 || in.nb_channels>8 || f->sample_rate<8000 || f->sample_rate>192000) return 0;
- if (in.order==AV_CHANNEL_ORDER_UNSPEC && in.nb_channels<=2) av_channel_layout_default(&in,in.nb_channels);
  if (in.order!=AV_CHANNEL_ORDER_NATIVE || !av_channel_layout_check(&in)) return 0;
  uint64_t mask=in.u.mask, side=AV_CH_SIDE_LEFT|AV_CH_SIDE_RIGHT, back=AV_CH_BACK_LEFT|AV_CH_BACK_RIGHT;
  if ((mask & ~(AV_CH_LAYOUT_7POINT1|AV_CH_BACK_CENTER)) ||
      ((mask&side) && (mask&side)!=side) || ((mask&back) && (mask&back)!=back) ||
-     (mask!=AV_CH_LAYOUT_MONO && (mask&AV_CH_LAYOUT_STEREO)!=AV_CH_LAYOUT_STEREO) ||
+     ((mask&~AV_CH_LOW_FREQUENCY)!=AV_CH_LAYOUT_MONO && (mask&AV_CH_LAYOUT_STEREO)!=AV_CH_LAYOUT_STEREO) ||
      ((mask&AV_CH_BACK_CENTER) && (mask&side) && (mask&back))) return 0;
  unsigned ch=mask==AV_CH_LAYOUT_MONO?1:mask==AV_CH_LAYOUT_STEREO?2:
-             ((mask&side)&&(mask&back)) || (mask&AV_CH_BACK_CENTER)?8:6;
+             !!(mask&side)+!!(mask&back)+!!(mask&AV_CH_BACK_CENTER)>1 ? 8 : 6;
  int rate=f->sample_rate<=48000?48000:ch==2 && f->sample_rate>=176400?192000:96000;
  AVChannelLayout out;
- if ((d->acts=ch>2) && d->fold) ch=2;
+ int fixed=d->swr!=NULL;
+ if (fixed) { ch=d->channels; rate=d->rate; }
+ else if ((d->acts=ch>2) && d->fold) ch=2;
  av_channel_layout_default(&out,ch);
  enum AVCodecID id=d->codec->codec_id;
  int down=d->head ? dialogue(id,d->head->data,d->head->size,in.nb_channels) : 0, done=id==AV_CODEC_ID_AC3 || id==AV_CODEC_ID_EAC3 ? down : 0, less=0;
@@ -254,33 +285,42 @@ static int configure(struct decoder *d,const AVFrame *f) {
  double matrix[8][8]={{0}}, sum=0;
  for (int i=0;i<in.nb_channels;i++) {
   enum AVChannel speaker=av_channel_layout_channel_from_index(&in,i);
-  if (d->fold && d->acts&1) {   /* L + 0.707 (C + left surrounds), no LFE, the back centre at half to each side */
+  if (ch==1 ? mask!=AV_CH_LAYOUT_MONO : ch==2 && mask!=AV_CH_LAYOUT_STEREO) {   /* L + 0.707 (C + left surrounds), no LFE, the back centre at half to each side */
    uint64_t bit=UINT64_C(1)<<speaker;
    double g=bit&AV_CH_LAYOUT_STEREO ? 1 : bit&AV_CH_LOW_FREQUENCY ? 0 : bit&AV_CH_BACK_CENTER ? .5 : 0.7071067811865476;
    matrix[0][i]=bit&(AV_CH_FRONT_RIGHT|AV_CH_SIDE_RIGHT|AV_CH_BACK_RIGHT) ? 0 : g;
    matrix[1][i]=bit&(AV_CH_FRONT_LEFT|AV_CH_SIDE_LEFT|AV_CH_BACK_LEFT) ? 0 : g;
-   sum+=matrix[0][i];
+   if (ch==1) matrix[0][i]=(matrix[0][i]+matrix[1][i])*.5;
    continue;
   }
   if (speaker==AV_CHAN_BACK_CENTER) {
-   matrix[4][i]=matrix[5][i]=0.7071067811865476;
+   unsigned pair=ch==8 && !(mask&(side|back)) ? 6 : 4;
+   matrix[pair][i]=matrix[pair+1][i]=0.7071067811865476;
    continue;
   }
   if (ch==6 && (mask&side) && (speaker==AV_CHAN_SIDE_LEFT || speaker==AV_CHAN_SIDE_RIGHT))
    speaker=speaker==AV_CHAN_SIDE_LEFT?AV_CHAN_BACK_LEFT:AV_CHAN_BACK_RIGHT;
-  if (ch==8 && (mask&AV_CH_BACK_CENTER) && (speaker==AV_CHAN_BACK_LEFT || speaker==AV_CHAN_BACK_RIGHT))
+  if (ch==8 && !(mask&side) && (speaker==AV_CHAN_BACK_LEFT || speaker==AV_CHAN_BACK_RIGHT))
    speaker=speaker==AV_CHAN_BACK_LEFT?AV_CHAN_SIDE_LEFT:AV_CHAN_SIDE_RIGHT;
   int slot=av_channel_layout_index_from_channel(&out,speaker);
   if (slot<0) return 0;
   matrix[slot][i]=1;
  }
- d->lift=FFMAX(sum*pow(10,(less-down)/20.),1);
+ for (unsigned j=0;j<ch;j++) {
+  double row=0;
+  for (int i=0;i<in.nb_channels;i++) row+=matrix[j][i];
+  sum=FFMAX(sum,row);
+ }
+ double lift=FFMAX(sum*pow(10,(less-down)/20.),1);
+ if (!fixed) { d->lift=lift; d->initial_hz=f->sample_rate; }
+ else if (lift>d->lift) { rebase(d,lift); d->lift=lift; }
  for (int i=0;i<64;i++) matrix[i/8][i%8]*=pow(10,(less+done-down)/20.)/d->lift;
  d->channels=ch; d->rate=rate; d->stride=3*ch; d->hz=f->sample_rate;
  d->format=f->format; d->layout=mask; d->input_channels=in.nb_channels;
  ub_ai_ratio(&d->edit,&d->num,&d->den);
  d->in_rate=d->hz*d->num; d->out_rate=rate*d->den;
- if (!reset_tempo(d)) return 0;
+ if (!fixed && !reset_tempo(d)) return 0;
+ swr_free(&d->swr);
  return swr_alloc_set_opts2(&d->swr,&out,d->tempo?AV_SAMPLE_FMT_FLT:AV_SAMPLE_FMT_S32,
         d->tempo?rate:d->out_rate,&in,f->format,d->tempo?d->hz:d->in_rate,0,NULL)>=0 &&
         swr_set_matrix(d->swr,&matrix[0][0],8)>=0 && swr_init(d->swr)>=0;
@@ -368,6 +408,29 @@ static int open_codec(struct decoder *d,const AVCodecParameters *p,AVRational cl
  }
  return avcodec_open2(d->codec,codec,NULL)>=0;
 }
+/* Read the same extent as the native WAV route. A short file has no
+ * authoritative declared size. The demuxer's data start still bounds
+ * seeks by the bytes actually present. */
+static int wave_extent(struct decoder *d,struct ub_wav_walk *w) {
+ uint8_t header[64];
+ w->size=d->size;
+ for (;;) {
+  if (avio_seek(d->io,w->at,SEEK_SET)<0) return 0;
+  int n=avio_read(d->io,header,sizeof header);
+  if (n<=0 || d->refused) return 0;
+  enum ub_wav_result rc=ub_wav_step(w,header,n);
+  if (rc==UB_WAV_MORE) continue;
+  if (rc!=UB_WAV_OK) w->pcm.data_bytes=0;
+  return avio_seek(d->io,0,SEEK_SET)==0;
+ }
+}
+/* For PCM whose header supplies no speaker names, use the home-cinema
+ * order FL FR FC LFE BL BR [SL SR]. UNSPEC alone can hide a bad mask. */
+static void unnamed_pcm(AVCodecParameters *p) {
+ int n=p->ch_layout.nb_channels;
+ if (p->ch_layout.order==AV_CHANNEL_ORDER_UNSPEC && (n==6 || n==8))
+  av_channel_layout_default(&p->ch_layout,n);
+}
 static int open_format(struct decoder *d) {
  d->pos=0;
  d->fmt=avformat_alloc_context();
@@ -386,8 +449,37 @@ static int open_format(struct decoder *d) {
  const AVInputFormat *format=NULL;
  if (av_probe_input_buffer2(d->io,&format,NULL,d->fmt,lead,0)<0) return 0;
  if (!strcmp(format->name,"flac")) d->fmt->flags|=AVFMT_FLAG_FAST_SEEK;
+ int wave=!strcmp(format->name,"wav") || !strcmp(format->name,"w64");
+ struct ub_wav_walk w={0};
+ if (wave && !wave_extent(d,&w)) return 0;
  d->fmt->skip_initial_bytes=d->start<d->size ? d->start : 0;
+ /* Only a RIFF extent recovered exactly to physical EOF can ignore
+  * the short length. Suppress the demuxer's footer walk inside its PCM. */
+ int wrapped=!w.wave64 && !w.rf64_bytes && w.pcm.data_bytes>UINT32_MAX && w.pcm.data_off+w.pcm.data_bytes==w.size;
+ if (wrapped) d->io->seekable=0;
  if (avformat_open_input(&d->fmt,NULL,format,NULL)<0) return 0;
+ if (wrapped) d->io->seekable=AVIO_SEEKABLE_NORMAL;
+ d->wave_samples=0; d->wave_exact=0;
+ if (wave) {
+  AVCodecParameters *p=d->fmt->streams[0]->codecpar;
+  int64_t pos=avio_tell(d->io);
+  int bytes=av_get_exact_bits_per_sample(p->codec_id)/8;
+  if (!w.pcm.mask && w.pcm.channels==p->ch_layout.nb_channels && w.pcm.container_bits==8*bytes)
+   unnamed_pcm(p);
+  if (bytes && p->block_align==bytes*p->ch_layout.nb_channels && p->block_align>0 && pos>=0 && pos<d->size) {
+   uint64_t len=d->size-pos;
+   if (w.pcm.data_bytes && w.pcm.data_off==(uint64_t)pos && w.pcm.rate==(unsigned)p->sample_rate &&
+       w.pcm.channels==p->ch_layout.nb_channels && w.pcm.container_bits==8*bytes &&
+       (w.wave64 || w.rf64_bytes || w.pcm.data_bytes<=UINT32_MAX || wrapped)) {
+    if (wrapped && av_opt_set_int(d->fmt->priv_data,"ignore_length",1,0)<0) return 0;
+    len=w.pcm.data_bytes;
+    d->wave_exact=!(len%p->block_align);
+   }
+   d->wave_samples=len/p->block_align;
+   /* ff_pcm_read_seek uses this redundant field to compute the byte offset. */
+   p->bit_rate=(int64_t)p->sample_rate*p->block_align*8;
+  }
+ }
  d->mkv=!strncmp(format->name,"matroska",8);
  d->container=d->mkv || !strncmp(format->name,"mov",3);
  d->timed=d->container || !strcmp(format->name,"flac") || !strcmp(format->name,"ogg");
@@ -398,6 +490,14 @@ static unsigned family(enum AVCodecID codec) {
   AV_CODEC_ID_MP3,AV_CODEC_ID_MP2,AV_CODEC_ID_OPUS,AV_CODEC_ID_VORBIS,AV_CODEC_ID_ALAC,
   AV_CODEC_ID_AC3,AV_CODEC_ID_EAC3,AV_CODEC_ID_DTS,AV_CODEC_ID_TRUEHD,
   AV_CODEC_ID_PCM_S16LE,AV_CODEC_ID_PCM_S24LE,AV_CODEC_ID_PCM_S32LE,AV_CODEC_ID_PCM_F32LE};
+ /* The menu has one PCM name. Keep the actual codec for conversion. */
+ switch (codec) {
+ case AV_CODEC_ID_PCM_U8: case AV_CODEC_ID_PCM_S16BE: return 13;
+ case AV_CODEC_ID_PCM_S24BE: return 14;
+ case AV_CODEC_ID_PCM_S32BE: return 15;
+ case AV_CODEC_ID_PCM_F64LE: return 16;
+ default: break;
+ }
  for (unsigned i=0;i<sizeof ids/sizeof ids[0];i++) if (ids[i]==codec) return i+1;
  return 0;
 }
@@ -412,11 +512,16 @@ static int open_media(struct decoder *d) {
  AVRational tb=st->time_base;
  int id=family(p->codec_id);
  if (!id || av_dict_get(st->metadata,"enc_key_id",NULL,0)) return 0;
+ /* FFmpeg 7.1.6 leaves native Matroska PCM untagged. A_MS/ACM keeps
+  * the WAVE tag even if the demuxer dropped a mismatching speaker mask. */
+ if (d->mkv && !p->codec_tag && (p->codec_id==AV_CODEC_ID_PCM_S16LE || p->codec_id==AV_CODEC_ID_PCM_S24LE ||
+                                 p->codec_id==AV_CODEC_ID_PCM_S32LE || p->codec_id==AV_CODEC_ID_PCM_F32LE))
+  unnamed_pcm(p);
  d->coded=id>=9 && id<=12 && !d->force_pcm;
  if (d->coded) {
   /* Packet 0 is AU 0 for the worker's admission (at most its 32 KiB). */
   if (!d->container || next_packet(d)!=1 || d->pkt->size>32768) return 0;
-  d->pend=1;
+  d->pend=1; d->packet90=0;
   d->origin=d->pkt->pts;
   d->channels=p->ch_layout.nb_channels; d->rate=p->sample_rate;
  } else {
@@ -429,7 +534,7 @@ static int open_media(struct decoder *d) {
    * Without find_stream_info the MPEG audio demuxer names MP2 as MP3. */
   d->skip=d->packets-1;
   d->label=!d->container && ((d->origin==AV_NOPTS_VALUE && id>=2 && id<=5) || (id>=9 && id<=12)) &&
-           tb.num>0 && tb.den>0 && !((int64_t)d->first*tb.den%((int64_t)d->hz*tb.num)) ? d->first : 0;
+           tb.num>0 && tb.den>0 && ((int64_t)d->hz*tb.num<=tb.den || !((int64_t)d->first*tb.den%((int64_t)d->hz*tb.num))) ? d->first : 0;
  }
  d->pending=1;
  d->shift=0;
@@ -447,6 +552,10 @@ static int open_media(struct decoder *d) {
  if (!d->coded) {
   int64_t trim=(int32_t)ub_bus_get32(d->edit.v)*(int64_t)(d->rate/1000);
   d->shift+=trim; d->produced+=trim;
+  /* Only a one-to-one conversion has an exact output count before
+   * drain. Keep the existing sample bound and the signed edit shift. */
+  if (d->wave_exact && !d->tempo && d->wave_samples<=(INT64_C(1)<<39) && d->in_rate==d->out_rate &&
+      d->shift+d->wave_samples>0) d->frames=d->shift+d->wave_samples;
  }
  return 1;
 }
@@ -575,18 +684,28 @@ static int probe(struct decoder *d) {
 
 /* READ_CODED: whole packets of the track from the first one at or after
  * lo (TrueHD: a major sync) while they start before hi and fit room, in
- * parts of at most AS_PART with the first packet's time (90 kHz after
- * packet 0). The packet after a reply stays pending, so a request at its
- * time continues without a seek. Times are the track's own timestamps. */
-static int64_t ticks(const struct decoder *d) {
- return d->pkt->pts==AV_NOPTS_VALUE ? INT64_MIN :
-        av_rescale_q(d->pkt->pts,d->fmt->streams[d->track]->time_base,(AVRational){1,90000})-d->audio90;
+ * parts with the first packet's time (90 kHz after packet 0). Matroska
+ * Dolby and DTS runs state each packet length after the last part's data.
+ * The packet after a reply stays pending across requests. */
+static int coded_next(struct decoder *d,unsigned step) {
+ int got=next_packet(d);
+ if (got<=0) return got;
+ int64_t t=d->pkt->pts==AV_NOPTS_VALUE ? INT64_MIN :
+           av_rescale_q(d->pkt->pts,d->fmt->streams[d->track]->time_base,(AVRational){1,90000});
+ if (t<d->audio90-INT64_C(128849018880) || t>d->audio90+INT64_C(128849018880)) {
+  d->packet90=INT64_MIN;
+  return step ? -1 : 1;
+ }
+ d->packet90=t-d->audio90;
+ return d->packet90>INT64_C(128849018880) ? -1 : 1;
 }
-static int part(struct decoder *d,uint32_t at,int64_t t,unsigned flags,unsigned n) {
+static int part(struct decoder *d,uint32_t at,int64_t t,unsigned flags,unsigned n,unsigned count) {
  uint8_t *b=d->bus.bytes+24;
  ub_bus_put32(b,at); as_put(b+4,t); b[12]=flags;
- memcpy(b+13,d->pcm,n);
- return transmit(d,as_pack(&d->bus,AS_CODED+1,13+n));
+ b[13]=count; ub_bus_put16(b+14,n);
+ memcpy(b+AS_CODED_HEADER,d->pcm,n);
+ memcpy(b+AS_CODED_HEADER+n,d->pcm+AS_PART,2*count);
+ return transmit(d,as_pack(&d->bus,AS_CODED+1,AS_CODED_HEADER+n+2*count));
 }
 /* The stream a seek to ts (the track's own timestamp) goes through: a film's video cues, unless the demuxer has
  * read an audio entry within ten seconds before ts that lies no further back in the file than the nearest video
@@ -597,7 +716,7 @@ static int seek_stream(struct decoder *d,int64_t ts) {
  int cue=d->mkv && d->video>=0?d->video:d->track;
  int near=cue!=d->track?av_index_search_timestamp(st,ts,AVSEEK_FLAG_BACKWARD):-1;
  const AVIndexEntry *e=near>=0?avformat_index_get_entry(st,near):NULL;
- if (e && ts-e->timestamp<=av_rescale_q(10,(AVRational){1,1},st->time_base)) {
+ if (e && e->timestamp<=ts && (uint64_t)ts-(uint64_t)e->timestamp<=(uint64_t)av_rescale_q(10,(AVRational){1,1},st->time_base)) {
   AVStream *v=d->fmt->streams[cue];
   int vi=av_index_search_timestamp(v,av_rescale_q(ts,st->time_base,v->time_base),AVSEEK_FLAG_BACKWARD);
   const AVIndexEntry *c=vi>=0?avformat_index_get_entry(v,vi):NULL;
@@ -607,41 +726,61 @@ static int seek_stream(struct decoder *d,int64_t ts) {
 }
 static int coded(struct decoder *d) {
  uint8_t *b=d->bus.bytes+24;
- int64_t lo=as_u64(b),hi=as_u64(b+8),first=INT64_MIN,t=d->pend?ticks(d):INT64_MIN;
+ int64_t lo=as_u64(b),hi=as_u64(b+8),first=INT64_MIN,t=d->pend?d->packet90:INT64_MIN;
  uint32_t room=ub_bus_get32(b+16),sent=0,fill=0;
  int got=d->pend;
- if (!d->coded || hi<=lo) return 0;
- if (t==INT64_MIN || t<lo-90 || t>lo+90) {
+ unsigned step=d->mkv ? ub_bus_get16(b+20) : 0, cold=b[22], count=0, flags=AS_LAST, hole=0;
+ int64_t near=step/2+180;   /* how far a time may lie from its slot: the nearest slot, and its block's and its lace's rounding to 1 ms */
+ if (!d->coded || hi<=lo || lo<0 || hi>INT64_C(128849018880)+180000 || cold>1) return 0;
+ if (step && !cold && !got) return 0;
+ if ((!step || cold) && (t==INT64_MIN || t<lo-90 || t>lo+90)) {
   AVStream *st=d->fmt->streams[d->track];
   int64_t at=d->audio90+(lo>0?lo:0);
   int cue=seek_stream(d,av_rescale_q(at,(AVRational){1,90000},st->time_base)), thd=st->codecpar->codec_id==AV_CODEC_ID_TRUEHD;
   if (cue!=d->track) at-=22500;   /* a video cue may precede the first audio of its cluster */
   if (av_seek_frame(d->fmt,cue,av_rescale_q(at,(AVRational){1,90000},d->fmt->streams[cue]->time_base),
                     AVSEEK_FLAG_BACKWARD)<0) return 0;
-  do got=next_packet(d);
-  while (got>0 && (ticks(d)<lo || (thd && (d->pkt->size<8 || memcmp(d->pkt->data+4,"\xf8\x72\x6f\xba",4)))));
+  do got=coded_next(d,step);
+  while (got>0 && (d->packet90<lo || (thd && (d->pkt->size<8 || memcmp(d->pkt->data+4,"\xf8\x72\x6f\xba",4)))));
  }
  while (got>0) {
-  t=ticks(d);
+  t=d->packet90;
   if ((sent+fill && t!=INT64_MIN && t>=hi) || (unsigned)d->pkt->size>room-sent-fill) break;
+  if (step) {
+   /* A recording whose clock runs fast: this frame has no slot of its own and is left out. */
+   if ((count || !cold) && t<d->expected90-near && t>=d->expected90-near-step) { got=coded_next(d,step); continue; }
+   /* Finish the good prefix first. On the next call a backward packet
+    * fails, a forward one begins a new run at its own absolute time. */
+   if (count && (t<d->expected90-near || t>d->expected90+near)) break;
+   if (t< -90 || (!cold && t<d->expected90-near) || (d->pkt->flags&AV_PKT_FLAG_CORRUPT) ||
+       count==AS_PACKETS || !d->pkt->size || d->pkt->size>32768) return 0;
+   if (!count && !cold && t>d->expected90+near) flags|=AS_GAP;
+   if (!count && ((flags&AS_GAP) || t>=hi)) hole=1, hi=t+90000;   /* look past the first block for a contradictory time */
+   if (!count && (cold || (flags&AS_GAP))) d->expected90=t>0 ? (t+step/2)/step*step : 0;   /* span_ordinal's slot */
+   d->expected90+=step;
+   ub_bus_put16(d->pcm+AS_PART+2*count++,d->pkt->size);
+  }
   if (!sent && !fill) {
    if (t==INT64_MIN) return 0;
    first=t;
   }
   for (int k=0;k<d->pkt->size;) {
-   unsigned n=FFMIN((unsigned)(AS_PART-fill),(unsigned)(d->pkt->size-k));
+   unsigned n=FFMIN((unsigned)(AS_CHUNK-fill),(unsigned)(d->pkt->size-k));
    memcpy(d->pcm+fill,d->pkt->data+k,n);
    fill+=n; k+=n;
-   if (fill==AS_PART) {
-    if (!part(d,sent,first,0,fill)) return 0;
+   if (fill==AS_CHUNK) {
+    if (!part(d,sent,first,0,fill,0)) return 0;
     sent+=fill; fill=0;
    }
   }
-  got=next_packet(d);
+  got=coded_next(d,step);
  }
- if (got<0) return 0;
+ if (got<0 || (got && !sent && !fill)) return 0;
+ /* A lone timestamp spike followed by an earlier packet proves no hole. */
+ if (hole && got && d->packet90<d->expected90-near-step) return 0;
+ if (count) flags|=AS_TIMED;
  d->pend=got>0;
- return part(d,sent,first,got?1:3,fill);
+ return part(d,sent,first,flags|(got ? 0 : AS_EOF),fill,count);
 }
 
 static int grid_period(const struct decoder *d) {
@@ -650,16 +789,21 @@ static int grid_period(const struct decoder *d) {
 
 /* The track opened as new, at its first frame: 1 when it is still the track the parent was told about. */
 static int reopen(struct decoder *d) {
- int old=d->rate,channels=d->channels,hz=d->hz;
- uint64_t layout=d->layout;
+ int old=d->rate,channels=d->channels;
  close_media(d);
- return open_media(d) && old==d->rate && channels==d->channels && hz==d->hz && layout==d->layout;
+ return open_media(d) && old==d->rate && channels==d->channels;
 }
 /* Decode at least one full input period before the target so rounding
  * the restart forward to the next grid point cannot skip the target. */
 static int restart(struct decoder *d,int64_t start) {
+ /* The parent's hint always belongs to the first input grid. */
+ if ((!d->swr || d->hz!=d->initial_hz) && !reopen(d)) return 0;
  AVStream *st=d->fmt->streams[d->track];
- int64_t anchor=av_rescale(start-d->shift,d->in_rate,d->out_rate)-FFMAX3(d->hz,st->codecpar->seek_preroll,grid_period(d));
+ /* Seeking beyond PCM data can make the demuxer scan from the old
+  * position. For converted audio drain the real tail on its usual grid. */
+ int64_t target=av_rescale(start-d->shift,d->in_rate,d->out_rate);
+ if (d->wave_samples) target=FFMIN(target,d->wave_samples);
+ int64_t anchor=target-FFMAX3(d->hz,st->codecpar->seek_preroll,grid_period(d));
  /* Keep the native seek table or demuxer's built-in index. Never
   * infer a VBR position from average bitrate. */
  AVRational sample={1,d->hz};
@@ -758,8 +902,25 @@ static int decode(struct decoder *d,int64_t start,int64_t end) {
   int skip=0;
   if (got<0) return 0;
   if (got==1) {
-   if (f->nb_samples<=0 || f->format!=d->format || f->sample_rate!=d->hz || f->ch_layout.nb_channels!=d->input_channels ||
-       (f->ch_layout.order==AV_CHANNEL_ORDER_NATIVE && f->ch_layout.u.mask!=d->layout)) return 0;
+   if (f->nb_samples<=0) return 0;
+   AVChannelLayout in=input_layout(f);
+   if (f->format!=d->format || f->sample_rate!=d->hz || in.order!=AV_CHANNEL_ORDER_NATIVE || in.u.mask!=d->layout ||
+       in.nb_channels!=d->input_channels) {
+    /* Keep this frame pending until the old conversion has emptied. */
+    d->pending=1;
+    n=swr_convert(d->swr,&output,2048,NULL,0);
+    if (n<0) return 0;
+    if (n) goto made;
+    int hz=d->hz;
+    if (!configure(d,f)) { swr_free(&d->swr); return 0; }
+    if (hz!=d->hz) {
+     d->clock=-1;
+     d->next=av_rescale(d->next,d->hz,hz);
+     d->lost=av_rescale(d->lost,d->hz,hz);
+     d->limit=av_rescale(d->limit,d->hz,hz);
+    }
+    continue;
+   }
    /* A damaged frame (AC-3 repeating its last good block for a truncated one) plays as silence of its length,
     * never as the file's sound. */
    if ((f->flags&AV_FRAME_FLAG_CORRUPT) || f->decode_error_flags)
@@ -800,6 +961,7 @@ static int decode(struct decoder *d,int64_t start,int64_t end) {
   n=swr_convert(d->swr,&output,2048,got?planes:NULL,got==1?f->nb_samples-skip:0);
   if (got && n==2048) d->pending=2; /* drain buffered input before sending another frame */
   if (n<0) return 0;
+made:
   if (tempo) {
    if (!got && !n) {
     d->drained=1;
@@ -871,12 +1033,15 @@ static int render_pcm(struct decoder *d,int64_t end,int cold) {
   /* The decoder counts uninterrupted media samples. Only the retained
    * window uses title time, even for a seek into an inserted silence. */
   int64_t lo=d->lo;
-  d->lo-=off; d->hi-=off;
-  if (!decode(d,begin-off,FFMIN(end,next)-off)) return 0;
-  d->lo=lo; d->hi=FFMIN(d->hi+off,next);
+  d->lo-=off; d->hi-=off; d->ready-=off;
+  int ok=decode(d,begin-off,FFMIN(end,next)-off);
+  d->lo=lo; d->hi=FFMIN(d->hi+off,next); d->ready+=off;
+  if (!ok) return 0;
   d->mapped=mapped_end(d);
   if (d->mapped<0) return 0;
-  if (d->mapped && d->hi>=d->mapped) {
+  /* A cut may end the title later than the mapped position of the
+   * last source sample. A cold read beyond it has an empty window. */
+  if (d->mapped && (begin>=d->mapped || d->hi>=d->mapped)) {
    d->hi=d->mapped;
    if (d->hi<d->lo) d->lo=d->hi;
   }
@@ -902,7 +1067,9 @@ static void level(struct decoder *d) {
  double scale=pow(10.,gain/40.)*d->lift;
  while (d->ready<d->hi && (d->hi==d->mapped || d->hi-d->ready>=2*step)) {
   uint8_t *p=d->pcm+(d->ready-d->lo)*d->stride;
-  int n=FFMIN(step,d->hi-d->ready), span=FFMIN(2*step,d->hi-d->ready);
+  /* A preceding unity-gain window can end between blocks. Return to the
+   * same 5 ms grid as a cold start after a change to a mix. */
+  int n=FFMIN(step-d->ready%step,d->hi-d->ready), span=FFMIN(n+step,d->hi-d->ready);
   double limit=scale;
   for (int i=0;i<span*d->stride;i+=3) {
    int peak=abs(sample24(p+i));
@@ -922,6 +1089,7 @@ static void level(struct decoder *d) {
 static int warm(struct decoder *d,int64_t start) {
  int64_t end=start+d->rate*121/100+(d->edit.v[4] || d->lift!=1?d->rate/100:0);
  d->mapped=mapped_end(d);
+ if (d->mapped<0) return 0;
  if (d->mapped && end>d->mapped) end=d->mapped;
  int cold=0;
  if (start>=0 && d->mapped && start>=d->mapped) { d->lo=d->hi=d->ready=d->mapped; return 1; }   /* at or past a known end */
@@ -963,9 +1131,12 @@ static int pcm(struct decoder *d) {
  uint64_t pad=d->ready==d->mapped ? (hi+au-1)/au*au : hi;
  if ((off<lo || off>=pad || n>pad-off) && (n || d->ready!=d->mapped)) return 0;
  ub_bus_put32(b,rev); as_put(b+4,off);
- as_put(b+12,d->lo*90000/d->rate);
- as_put(b+20,(d->ready*90000+d->rate-1)/d->rate);
- as_put(b+28,d->mapped?(d->mapped*90000+d->rate-1)/d->rate:-1);
+ /* Inward rounding cannot offer part of the next 5 ms unit. Only the
+  * actual end permits the reader to round up and fetch zero padding. */
+ int64_t end=d->mapped ? (d->mapped*90000+d->rate-1)/d->rate : -1;
+ as_put(b+12,(d->lo*90000+d->rate-1)/d->rate);
+ as_put(b+20,d->ready==d->mapped ? end : d->ready*90000/d->rate);
+ as_put(b+28,end);
  unsigned real=off>=hi?0:hi-off<n?(unsigned)(hi-off):n;
  if (real) memcpy(b+36,d->pcm+(off-lo),real);
  memset(b+36+real,0,n-real);
@@ -990,7 +1161,7 @@ static int session(struct decoder *d) {
   if (!++s->seq) return 0;
   if (n>=62 && s->bytes[61]<=64 && n==62+8*s->bytes[61] && as_match(s,n,AS_PROBE)) { if (!probe(d)) return 0; }
   else if (n==80 && as_match(s,n,AS_PCM)) { if (!pcm(d) && !nothing(d,AS_PCM)) return 0; }
-  else if (n==44 && as_match(s,n,AS_CODED)) { if (!coded(d) && !nothing(d,AS_CODED)) return 0; }
+  else if (n==24+AS_CODED_REQUEST && as_match(s,n,AS_CODED)) { if (!coded(d) && !nothing(d,AS_CODED)) return 0; }
   else return 0;
  }
 }

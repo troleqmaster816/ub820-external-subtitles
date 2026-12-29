@@ -1064,6 +1064,10 @@ def full_build():
     for i,h in enumerate(hooks):body+='{0x%x,%d,"%s","%s",%s_expected_%d,%s_trampoline_%d,%d,%d},\n'%(h['target'],h['length'],h['replacement'],h['original_pointer'],v,i,v,i,len(h['trampoline']),int(bool(module) and not h.get('source_image')))
     body+='};\n'
     bindings=var['bindings']
+    if 'ub_aud_bind_current_mode' in sym:
+     mode=[int(b['value'],0) for b in bindings if b['symbol']=='ub_aud_bind_current_mode']
+     if mode!=[{'1.82':0xb3a358,'1.85':0xb3a448}.get(var['firmware'])]:
+      raise ValueError(f"{mpath}: missing or wrong primary mode binding for {var['firmware']}")
     body+=f'static const struct ub_binding {v}_bindings[]={{\n'
     for b in bindings:
      assert b['symbol'] in sym

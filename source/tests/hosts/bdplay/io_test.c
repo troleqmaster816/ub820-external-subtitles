@@ -33,10 +33,12 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/file.h>
+#include <sys/syscall.h>
 #ifndef UB_CASE_TEST
 #define UB_CASE_TEST "io_test"   /* a test that embeds this one names itself first */
 #endif
 #include "tests/ub_test_case.h"
+#include "tests/item_rows_fake.h"
 static int failures;   /* the cases assert(); a failed one aborts the test */
 #include "platform/os/payload_time.h"
 static volatile uint64_t virt_ms=5000000u;   /* the units' clock (ms); stepped cases move it */
@@ -129,7 +131,24 @@ static void holder_take(void){holder_fd=open(UB_UFS_LOCK_PATH,O_RDWR);assert(hol
 static void holder_release(void){if(holder_fd>=0)close(holder_fd);holder_fd=-1;}
 /* a store's LOCK_EX|LOCK_NB attempt (its own description): 1 had (then released) */
 static int store_try(void){int fd=open(UB_UFS_LOCK_PATH,O_RDWR),ok;assert(fd>=0);ok=!flock(fd,LOCK_EX|LOCK_NB);close(fd);return ok;}
-static int fds(void){int n=0;DIR *d=opendir("/proc/self/fd");struct dirent *e;if(!d)return -1;while((e=readdir(d)))n++;closedir(d);return n;}
+/* pthread_join returns before the thread has left the process: under qemu-arm its exit then still opens the
+ * emulator's own libraries. io_tid is the last io thread the test started (0 none); a count of the descriptors
+ * waits until that thread is gone, never while it runs. */
+static int io_tid;static void (*io_gone_seam)(void);
+static void io_gone(void){
+ char p[48];int tid=__atomic_load_n(&io_tid,__ATOMIC_ACQUIRE);
+ if(!tid)return;
+ snprintf(p,sizeof p,"/proc/self/task/%d",tid);
+ while(!access(p,F_OK)){if(io_gone_seam)io_gone_seam();sched_yield();}
+ io_tid=0;
+}
+static void io_named(void){__atomic_store_n(&io_tid,(int)syscall(SYS_gettid),__ATOMIC_RELEASE);}
+static void *io_thread(void *u){io_named();return ub_io_main(u);}
+static void io_thread_on(void){pthread_t t;io_gone();ub_test_io_mode(IO_THREADED);assert(!pthread_create(&t,0,io_thread,0));ub_test_io_thread(t);}
+/* a thread that leaves with a descriptor open until the count waits for it */
+static int io_let_go;static void io_go(void){__atomic_store_n(&io_let_go,1,__ATOMIC_RELEASE);}
+static void *io_leaver(void *u){int fd=open("/dev/null",O_RDONLY);io_named();while(!__atomic_load_n(&io_let_go,__ATOMIC_ACQUIRE))sched_yield();close(fd);return u;}
+static int fds(void){int n=0;io_gone();DIR *d=opendir("/proc/self/fd");struct dirent *e;if(!d)return -1;while((e=readdir(d)))n++;closedir(d);return n;}
 /* the probe's callback: the call log, a store attempt (no hold may be held by the io thread), the clock */
 static int probe_store_ok=-1;static uint64_t probe_advance;
 static int probe_release;static void holder_release(void);
@@ -157,12 +176,12 @@ static void setup(void){
 
 /* ---- LT21 -------------------------------------------------------------------------------------------- */
 static void lt21_threaded(unsigned *cases){
- pthread_t t;char p[64];uint32_t id;
+ char p[64];uint32_t id;
  setup();
  for(int i=0;i<63;i++){snprintf(p,sizeof p,"/mnt/usb/d%02d/",i);add(p);}
  add("/mnt/usb/d10/x.srt");add("/mnt/usb/d40/y.srt");
  pthread_mutex_lock(&fk);snprintf(gate_dir,sizeof gate_dir,"/mnt/usb/d05");gate_held=1;pthread_mutex_unlock(&fk);
- ub_test_io_mode(IO_THREADED);assert(!pthread_create(&t,0,ub_io_main,0));ub_test_io_thread(t);
+ io_thread_on();
  id=req_send(UB_SUB_Q_LIST_FLAT,"/mnt/usb");
  pthread_mutex_lock(&fk);while(!gate_entered)pthread_cond_wait(&gate_cv,&fk);pthread_mutex_unlock(&fk);
  /* slice k (folder d05) is held: the probe is posted now, and runs after it, before folder d06's lock attempt */
@@ -195,6 +214,18 @@ static void lt21_lock_wait(unsigned *cases){
 static void io4(unsigned *cases){
  uint32_t a,b;struct ub_sub_state st;
  setup();add("/mnt/usb/sub/");add("/mnt/usb/sub/a.srt");add("/mnt/usb/b.srt");
+ /* First use by each owner. No READY cell, lock or successful empty result left behind. */
+ forget_rows(&io.rows);forget_rows(&bd.state.items);refuse_rows=1;
+ struct ub_catalogue bad;
+ assert(scan_catalogue("bad",&bad,NULL)==UB_BAD_PATH&&!strcmp(bad.message,"Invalid USB directory"));
+ for(unsigned i=0;i<3;i++){
+  a=req_send(i==0?UB_SUB_Q_LIST_FLAT_AUDIO:UB_SUB_Q_LIST,"/mnt/usb/sub");
+  assert(rcpt(a)&&bd.state.cat_rev==i+1&&!bd.state.count&&bd.state.cat_result==UB_IO_ERROR);
+  assert(!strcmp(bd.state.cat_message,UB_LIST_MEMORY)&&!strcmp(bd.state.dir,i?"/mnt/usb/sub":"/mnt/usb"));
+  assert(bd.state.cat_kind==(i?UB_LIST_FOLDER:UB_LIST_AUDIO_FLAT)&&ioq.cell.state==CELL_FREE&&store_try());
+  if(i==1){refuse_rows=0;assert(ub_item_rows(&io.rows));refuse_rows=1;}
+ }
+ refuse_rows=0;
  a=req_send(UB_SUB_Q_LIST,"/mnt/usb/sub");assert(ub_receipt_find(&bd.state,a)!=0&&bd.state.count==2);   /* AUTO: answered on the next pass */
  ub_test_io_mode(IO_STEPPED);
  b=req_send(UB_SUB_Q_LIST,"/mnt/usb");
@@ -229,6 +260,9 @@ static void io5(unsigned *cases){
  uint32_t a,b;int w,f0;struct ub_sub_state st;
  setup();add("/mnt/usb/A/");add("/mnt/usb/A/a.srt");add("/mnt/usb/B/");add("/mnt/usb/B/b.srt");add("/mnt/usb/r.srt");
  f0=fds();
+ {pthread_t t;assert(!pthread_create(&t,0,io_leaver,0));   /* the count itself: a thread on its way out is not in it */
+  while(!__atomic_load_n(&io_tid,__ATOMIC_ACQUIRE))sched_yield();
+  io_gone_seam=io_go;assert(fds()==f0);io_gone_seam=0;pthread_join(t,0);}
  ub_test_io_mode(IO_STEPPED);
  a=req_send(UB_SUB_Q_LIST_FLAT,"/mnt/usb");
  assert(ub_io_step(&w)&&opendirs==1&&fds()==f0+1);   /* slice 1 (the root), its request's descriptor open */
@@ -318,7 +352,7 @@ static void io9(unsigned *cases){
  (*cases)++;
  /* no eventfd: the io thread polls every 10 ms (clamped), a post is still handled */
  setup();add("/mnt/usb/n.srt");
- io_test_no_eventfd=1;ub_test_io_mode(IO_THREADED);assert(!pthread_create(&t,0,ub_io_main,0));ub_test_io_thread(t);
+ io_test_no_eventfd=1;io_thread_on();
  id=req_send(UB_SUB_Q_LIST,"/mnt/usb");
  for(;;){struct ub_sub_state st;ub_test_refresh(&st);if(ub_receipt_find(&st,id)!=0)break;sched_yield();}
  ub_test_io_thread_stop();io_test_no_eventfd=0;
@@ -414,7 +448,6 @@ static void on_probe_held(const char *p){
 }
 static void ph_wait_in(void){pthread_mutex_lock(&ph);while(!ph_in)pthread_cond_wait(&ph_cv,&ph);pthread_mutex_unlock(&ph);}
 static void ph_release(void){pthread_mutex_lock(&ph);ph_hold=0;pthread_cond_broadcast(&ph_cv);pthread_mutex_unlock(&ph);}
-static void io_thread_on(void){pthread_t t;ub_test_io_mode(IO_THREADED);assert(!pthread_create(&t,0,ub_io_main,0));ub_test_io_thread(t);}
 static void until_idle(void){   /* the io thread has nothing queued or running, and its results were taken */
  for(;;){int idle;pthread_mutex_lock(&ioqs.lock);idle=!ioq.probe.ticket&&!ioq.probing&&!ioq.running&&!ioq.list.ticket&&!ioq.probe_done.ticket&&ioq.cell.state!=CELL_READY;
   pthread_mutex_unlock(&ioqs.lock);if(idle)break;sched_yield();}

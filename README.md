@@ -61,7 +61,7 @@ To use the player without Helper, fully restart it and leave `LOADER.MKV` alone.
 ### Update an existing stick
 
 1. Shut the player down and unplug it. Back up the stick on your computer.
-2. From the 0.5 ZIP, copy `sub/engage` and `sub/helper-fonts/` into the existing `sub` folder,
+2. From the new ZIP, copy `sub/engage` and `sub/helper-fonts/` into the existing `sub` folder,
    replacing the old program and bundled fonts. Keep your other files, including `sub/modules.cfg`
    and your saved choices.
 3. Put the stick back in, start the player and play `LOADER.MKV` once as above.
@@ -119,7 +119,7 @@ Press **INTERNET**, or choose **OPTION > External Subtitles**. Highlight a file 
 The subtitles start at the current point in the film. A dot marks the file in use.
 
 Use `.srt` files, or `.txt` files in SRT or TMPlayer format. For Blu-ray and Ultra HD Blu-ray
-you can also pick `.sup` files (PGS). Each folder shows up to 64 entries.
+you can also pick `.sup` files (PGS).
 
 | Button | What it does |
 | --- | --- |

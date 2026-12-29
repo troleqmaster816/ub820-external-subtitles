@@ -44,11 +44,8 @@ static int failures;
 #define RAM UB_UFS_RAM_PREFIX
 
 /* ---- clock ---------------------------------------------------------------------------------- */
-static uint64_t skew;
-static int manual;                              /* the store's clock moves only when the test moves it */
-static uint64_t manual_ms;
-static uint64_t real_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u; }
-static uint64_t fake_now(void *ctx) { (void)ctx; return manual ? manual_ms : real_ms() + skew; }
+static uint64_t manual_ms = 1000000;            /* the store's clock: it moves only when the test moves it */
+static uint64_t fake_now(void *ctx) { (void)ctx; return manual_ms; }
 
 /* ---- the fake bus ------------------------------------------------------------------------------ */
 struct ub_bus_call { struct ub_bus_op op; uint32_t session, seq; const uint8_t *body; uint16_t len; int answered, kind; int32_t result; uint32_t aux; uint8_t ans[UB_STORE_ANSWER_HDR + UB_STORE_VALUE_MAX]; uint16_t ans_len; struct ub_bus_ref ref; int busy_turn, done_rc; };
@@ -331,47 +328,39 @@ static void open_store(int write_gate) {
  CHECK(ub_store_open(&S, &cfg) == 0);
 }
 static int store_opened;
+static int lock_held_elsewhere(void);
+static void quiet(volatile int *until);
 static struct ub_store_state_hdr state(void);
 static void reset(int write_gate) {
  /* the previous world drains first: no child of an earlier test may outlive it (it would log into, and
   * take a plan line of, the next world). The old store is closed, never run again (its domains and jobs may
   * live in a finished test's stack frame); a child still running holds usb_owner.lock, so the world is
   * drained exactly when a fresh description can take that lock. */
- manual = 0;
  ub_store_close(&S);
  if (store_opened) {
-  sh("touch /tmp/fake/release");                         /* the old world's holds end */
-  for (int i = 0; i < 500; i++) {
-   int fd = open(UB_STORE_LOCK, O_RDWR | O_CLOEXEC), free_now = fd < 0;
-   if (fd >= 0) { free_now = !flock(fd, LOCK_EX | LOCK_NB); close(fd); }
-   if (free_now) break;
-   usleep(10000);
-  }
+  sh("touch /tmp/fake/release /tmp/fake/exitgo");        /* the old world's holds end */
+  while (lock_held_elsewhere()) usleep(10000);
  }
  store_opened = 1;
  sh("rm -rf " W " /tmp/fake /tmp/.ub820 && mkdir -p /tmp/fake/stick/sub /tmp/.ub820 && chmod 700 /tmp/.ub820");
  disk('a', 0);
  plan("");
  memset(doms, 0, sizeof doms);
- nsettles = 0; skew = 0; total_done = 0; ndone_order = 0; stale_events = 0; viewed_events = 0; nsettled_order = 0;
- manual = 0;
+ nsettles = 0; total_done = 0; ndone_order = 0; stale_events = 0; viewed_events = 0; nsettled_order = 0;
  open_store(write_gate);
 }
-/* engage's loop for up to ms of real time or until *until is set. */
-static void pump(int ms, volatile int *until) {
- uint64_t end = real_ms() + (uint64_t)ms;
- drive();
- while (real_ms() < end && !(until && *until)) {
-  struct ub_bus_watch w[2];
-  struct pollfd p[2];
-  unsigned n = ub_store_watch(&S, w, 2);
-  for (unsigned i = 0; i < n; i++) { p[i].fd = w[i].fd; p[i].events = w[i].events; p[i].revents = 0; }
-  if (n) poll(p, n, 10); else usleep(5000);
-  for (unsigned i = 0; i < n; i++) if (p[i].revents) ub_store_dispatch(&S, p[i].fd, p[i].revents);
-  ub_store_tick(&S);
-  drive();
+/* engage's loop for ms of the store's clock or until *until is set (tick 0: without ub_store_tick). A child is
+ * a real process: the clock stands still while one works (quiet), so ms never measures the machine. */
+static void run_clock(int ms, volatile int *until, int tick) {
+ for (uint64_t end = manual_ms + (uint64_t)ms;;) {
+  quiet(until);
+  if ((until && *until) || manual_ms >= end) return;
+  manual_ms += end - manual_ms < 10 ? end - manual_ms : 10;
+  if (tick) ub_store_tick(&S);
  }
 }
+static void pump(int ms, volatile int *until) { run_clock(ms, until, 1); }
+static void step(int ms, volatile int *until) { run_clock(ms, until, 0); }
 static struct ub_store_state_hdr state(void) { struct ub_store_state_hdr h; ub_store_status(&S, &h); return h; }
 static int wait_state(uint8_t want, int ms) { for (int i = 0; i < ms / 20; i++) { pump(20, 0); if (state().media_state == want) return 1; } return state().media_state == want; }
 
@@ -466,7 +455,7 @@ static void s_overdue_and_lock(void) {
  plan("hold\n"); unlink("/tmp/fake/release");
  tj_init(&j); submit_read(&j, MENU, "menu", 0);
  pump(200, 0);
- skew += 11000; pump(100, 0);
+ manual_ms += 11000; pump(100, 0);
  CHECK(state().slot_state == UB_STORE_S_OVERDUE && !j.done);
  tj_init(&k);
  CHECK(submit_read(&k, MENU, "menu2", 0));                 /* queued, not started: one slot */
@@ -492,7 +481,7 @@ static void s_overdue_and_lock(void) {
   int turns = 0;
   unlink("/tmp/fake/release");
   plan("hold\n"); tj_init(&j); submit_read(&j, MENU, "menu", 0);
-  for (int i = 0; i < 100 && !log_has("plan=hold"); i++) { ub_store_tick(&S); drive(); usleep(10000); }
+  ub_store_tick(&S); quiet(0);
   for (int i = 0; i < 20; i++) {
    ub_store_tick(&S); drive();
    if (!j.done && state().slot_state == UB_STORE_S_RUNNING) turns++;
@@ -519,7 +508,7 @@ static void s3_engage_killed(void) {
   pump(300, 0);
   for (;;) pause();
  }
- for (int i = 0; i < 300 && log_has("plan=hold") == 0; i++) usleep(10000);
+ while (!log_has("plan=hold")) usleep(10000);
  kill(e, SIGKILL); waitpid(e, &st, 0);
  {
   struct tj j;
@@ -529,6 +518,7 @@ static void s3_engage_killed(void) {
   pump(400, 0);
   CHECK(state().slot_state == UB_STORE_S_LOCKED_OUT && !j.done);
   sh("touch /tmp/fake/release");
+  while (lock_held_elsewhere()) usleep(10000);               /* the dead engage's child: nobody here reaps it */
   pump(4000, &j.done);
   CHECK(j.done == 1);
  }
@@ -543,7 +533,7 @@ static void m_media_machine(void) {
  CHECK(state().media_state == UB_STORE_M_READABLE);
  CHECK(log_has("run ") == 1);
  CHECK(!log_has("load"));                                     /* M6: the hold rule: no mode-r read meanwhile */
- skew += 300; pump(100, 0); skew += 600; pump(200, 0);
+ manual_ms += 300; pump(100, 0); manual_ms += 600; pump(200, 0);
  CHECK(wait_state(UB_STORE_M_VERIFIED, 2000));
  pump(1500, 0);
  CHECK(log_has(" v3 v ") >= 3 && log_has("load") >= 1 && !log_has(" v3 r "));   /* the read ran verified */
@@ -560,9 +550,9 @@ static void m_media_machine(void) {
   plan("probefail 5\nok\n"); submit_read(&j, MENU, "menu", 0); pump(2000, &j.done);
   CHECK(j.done == 1 && j.res.cls == UB_STORE_C_FAILED);
   CHECK(state().media_state == UB_STORE_M_READABLE && k.viewed_current);      /* demoted; views stay current */
-  { int runs = log_has("run "); skew += 40000; pump(300, 0); CHECK(log_has("run ") == runs); }   /* nothing wanted: no probe */
+  { int runs = log_has("run "); manual_ms += 40000; pump(300, 0); CHECK(log_has("run ") == runs); }   /* nothing wanted: no probe */
   kv_set(&k, "m", "4"); ub_store_changed(&S, 1, UB_STORE_LATER);              /* a write is wanted: probe re-armed */
-  skew += 1000; pump(300, 0);
+  manual_ms += 1000; pump(300, 0);
   CHECK(wait_state(UB_STORE_M_VERIFIED, 3000));
  }
  /* M1: two disks -> AMBIGUOUS; none -> NONE */
@@ -728,7 +718,7 @@ static void s7_between_swap(void) {
  CHECK(k.last_saved == UB_STORE_NOT_SAVED && stick_is("sub/ub820_menu.cfg", "a=1\n") && log_has("write") == 0);
  /* the next stick's own fresh read gets the change, without A's backoff (T1 resets it) */
  stick("sub/ub820_menu.cfg", "z=0\n");
- skew += 300; pump(2000, 0);
+ manual_ms += 300; pump(2000, 0);
  CHECK(stick_is("sub/ub820_menu.cfg", "z=0\nb=2\n"));
 }
 
@@ -745,7 +735,7 @@ static void r1_never_blocks(void) {
  pump(200, 0);
  CHECK(log_has("plan=hold") == 1 && state().media_state == UB_STORE_M_READABLE);
  reaps0 = reaps;
- for (int i = 0; i < 12; i++) { skew += 1000; pump(20, 0); }    /* 12 s of ticks */
+ for (int i = 0; i < 12; i++) { manual_ms += 1000; pump(20, 0); }    /* 12 s of ticks */
  CHECK(reaps >= reaps0 + 10);                                   /* blob reaping goes on */
  CHECK(state().slot_state == UB_STORE_S_OVERDUE);
  memset(q, 0, sizeof q); q[0] = UB_STORE_D_CONFIG; q[4] = 4; memcpy(q + UB_STORE_GET_HDR, "keyx", 4);   /* GET: domain, key_len 4 */
@@ -767,6 +757,7 @@ static void r2_on_done(struct tj *j) {
  r2_follow_rc = submit_read(&r2_follow, "/mnt/usb/sub/other.cfg", "follow", 0) ? 0 : -1;   /* before the next ub_store_next */
  r2_output_intact = !access(RAM "first", F_OK);
 }
+static void serve(void);
 static void r2_pull_lifetime(void) {
  struct tj j, k;
  struct ub_store_event ev;
@@ -784,13 +775,9 @@ static void r2_pull_lifetime(void) {
   memset(&sp, 0xA5, sizeof sp); memset(sticks, 'x', sizeof sticks); memset(rams, 'y', sizeof rams);
  }
  /* drive by hand: stop right after JOB_DONE */
- for (int i = 0; i < 300 && !j.done; i++) {
-  struct ub_bus_watch w; struct pollfd p;
-  unsigned n = ub_store_watch(&S, &w, 1);
-  if (n) { p.fd = w.fd; p.events = w.events; p.revents = 0; poll(&p, 1, 10); if (p.revents) ub_store_dispatch(&S, p.fd, p.revents); }
-  else usleep(5000);
-  ub_store_tick(&S);
+ for (;; serve()) {
   while (!j.done && ub_store_next(&S, &ev)) handle(&ev);
+  if (j.done) break;
  }
  CHECK(j.done == 1 && !strcmp(j.saw, "a=1\n") && j.res.cls == UB_STORE_C_DURABLE);
  CHECK(r2_follow_rc == 0 && r2_output_intact);                 /* submit from JOB_DONE queued; output still there */
@@ -840,7 +827,7 @@ static void r3_queue(void) {
  pump(200, 0);                                                  /* MM_VENDOR: T6, the job waits in its own slot */
  CHECK(!j[0].done);
  CHECK(!submit_read(&j[9], MENU, "q9", 0));
- for (int i = 0; i < 40; i++) { skew += 400; pump(60, 0); }
+ for (int i = 0; i < 40; i++) { manual_ms += 400; pump(60, 0); }
  for (int i = 0; i <= 8; i++) CHECK(j[i].done == 1 && j[i].res.cls == UB_STORE_C_DURABLE);
  CHECK(ndone_order == 9);
  for (int i = 0; i < ndone_order; i++) CHECK(done_order[i] == j[i].id);   /* in order, the waiting one first */
@@ -920,9 +907,9 @@ static void r5_grammar(void) {
   kv_init(&r5_dom, 1, MENU, 0, 0); dom_add(&r5_dom);        /* something waits: probe retries run */
   pump(150, 0);
   CHECK(log_has("run ") == 1 && state().media_state == UB_STORE_M_READABLE);
-  skew += 300; pump(200, 0);
+  manual_ms += 300; pump(200, 0);
   CHECK(log_has("run ") == 2 && state().media_state == UB_STORE_M_READABLE);   /* never promoted */
-  skew += 600; pump(300, 0);                                   /* a well-formed probe now (no plan line: ok) */
+  manual_ms += 600; pump(300, 0);                                   /* a well-formed probe now (no plan line: ok) */
   CHECK(state().media_state == UB_STORE_M_VERIFIED);
  }
  /* P_VOLUME naming another volume than the pinned one */
@@ -931,7 +918,7 @@ static void r5_grammar(void) {
   plan("probefail 5\nraw 0 1.0.0.0.1 10.0.0.4096.0x1 2.0.2.1.1 9.0.0.0.0\nprobefail 3\nprobefail 3\nprobefail 3\n");
   submit_read(&j, MENU, "pv", 0); pump(1000, &j.done);        /* demoted (T5), the pinned volume kept */
   CHECK(state().media_state == UB_STORE_M_READABLE);
-  skew += 600; pump(300, 0);
+  manual_ms += 600; pump(300, 0);
   CHECK(state().media_state == UB_STORE_M_READABLE);           /* the mismatching probe does not verify */
  }
 }
@@ -946,7 +933,7 @@ static void r7_raw_and_fence(void) {
  pump(500, 0);
  CHECK(state().media_state == UB_STORE_M_READABLE && log_has(" v3 r ") && k.viewed_current && !k.viewed_verified);   /* reads, sysfs-checked */
  kv_set(&k, "b", "2"); ub_store_changed(&S, 1, UB_STORE_NOW);  /* a write is wanted */
- skew += 300; pump(1500, 0);
+ manual_ms += 300; pump(1500, 0);
  CHECK(state().media_state == UB_STORE_M_VERIFIED);
  probe2 = log_line(0, "probe", 0);
  vread = log_line(probe2, " v3 v ", "load");
@@ -965,7 +952,7 @@ static void r7_raw_and_fence(void) {
   memset(&c, 0, sizeof c); c.op.op = UB_STORE_OP_COMMIT_SUBMEM; c.op.kind = UB_BUS_K_MUTATE; c.session = 4; c.seq = 1; c.body = body; c.len = 35;
   ub_store_on_request(&S, &c); CHECK(c.answered == 'F');
   pump(300, 0);
-  skew += 11000; pump(100, 0);
+  manual_ms += 11000; pump(100, 0);
   CHECK(state().slot_state == UB_STORE_S_OVERDUE);
   kv_set(&k, "c", "3"); ub_store_changed(&S, 1, UB_STORE_LATER);
   disk('a', 4);                                                  /* VERIFIED -> READABLE (another attachment) */
@@ -996,7 +983,7 @@ static void s_early_eof(void) {
  tj_init(&j); submit_read(&j, MENU, "menu", 0);
  pump(300, 0);
  CHECK(state().slot_state == UB_STORE_S_RUNNING && !j.done);
- skew += 11000; pump(100, 0);
+ manual_ms += 11000; pump(100, 0);
  CHECK(state().slot_state == UB_STORE_S_OVERDUE && !j.done);
  CHECK(ub_store_deadline(&S) <= fake_now(0) + 25);                          /* reap retries keep waking the loop */
  sh("touch /tmp/fake/release"); pump(2000, &j.done);
@@ -1010,7 +997,7 @@ static void m_review(void) {
  kv_init(&k, 1, MENU, 0, 0); dom_add(&k);
  pump(100, 0);
  CHECK(log_has("run ") == 1);
- skew += 260; pump(150, 0);
+ manual_ms += 260; pump(150, 0);
  CHECK(log_has("probe") == 2 && state().media_state == UB_STORE_M_VERIFIED);   /* the retry came at 0.25 s */
  reset(1); wait_state(UB_STORE_M_VERIFIED, 3000);
  stick("sub/ub820_menu.cfg", "a=1\n");
@@ -1023,7 +1010,7 @@ static void m_review(void) {
  pump(200, 0);
  tj_init(&j); submit_read(&j, MENU, "menu", 0); pump(150, 0);
  CHECK(!j.done && log_has("run ") == 2);
- skew += 300; pump(500, &j.done);
+ manual_ms += 300; pump(500, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_DURABLE && log_has("run ") == 3);   /* T6: retried, in its slot */
 }
 static void d_review(void) {
@@ -1042,7 +1029,7 @@ static void d_review(void) {
 }
 
 /* ---- T6 waiters, RAM aliasing, lock wakeups, BETWEEN, sequences ---------------------------------------------- */
-static void sol_r3_store(void) {
+static void waiters_and_wakeups(void) {
  struct tj j, k;
  /* (a) an explicit read waits for the mount (T6, mode r) and the
   * stick is replaced, A -> B, still readable: the waiter never runs on B; it ends with its attempt's
@@ -1147,7 +1134,7 @@ static void sol_r3_store(void) {
  }
 }
 /* ---- exit 127 with records, the lock file not openable ------------------------------------------------ */
-static void sol_r4_store(void) {
+static void exit_127_and_lock_file(void) {
  struct tj j;
  int runs;
  /* 127 with no record at all is an exec failure: one retry, then FAILED (W_NO_TOOL) */
@@ -1196,7 +1183,7 @@ static void a2_s1_raw_off(void) {
  CHECK(k.viewed_current && state().media_gen == 3);
  undisk('a'); disk('b', 4); pump(800, 0);
  CHECK(state().media_state == UB_STORE_M_READABLE && k.viewed_current && state().media_gen == 4);
- skew += 60000; pump(300, 0);                                     /* time passing schedules no probe either */
+ manual_ms += 60000; pump(300, 0);                                     /* time passing schedules no probe either */
  CHECK(!log_has(" v3 v ") && !log_has("probe"));
  {                                                                /* a change: settled at once, not saved */
   kv_set(&k, "m", "1"); ub_store_changed(&S, 1, UB_STORE_NOW); pump(300, 0);
@@ -1328,7 +1315,6 @@ extern void (*ub_store_test_pre_handover)(void);
 extern void (*ub_store_test_pre_fork)(void);
 uint8_t ub_store_test_reduce(const struct ub_store_result *r, const uint8_t *ops1, unsigned n1, const uint8_t *ops2, unsigned n2, int inc, uint8_t inc_cls);
 
-static void go_manual(void) { manual_ms = real_ms() + skew; manual = 1; }
 static pid_t store_child(void);
 /* A pidfd of the store's child (readable once it exited, still unreaped), -1 without a child. */
 static int child_exit_fd(void) {
@@ -1337,17 +1323,25 @@ static int child_exit_fd(void) {
  if (pid > 0 && fd < 0) { printf("FAIL store_core_test: pidfd_open(%d): %s\n", (int)pid, strerror(errno)); _exit(71); }
  return fd;
 }
-/* engage's loop without ub_store_tick for up to ms of real time or until *until; adv: manual ms per turn.
- * adv 0, a frozen clock: the store's pipe is handed over only once its child exited, the pipe and the exit
- * together. The child closes its records pipe (EOF) before the kernel makes it waitable; a store that reads
- * that EOF first finds the child alive and retries the reap 20 ms later on its own clock
- * (REAPING), and a frozen clock never gets there.
- * A moving clock serves that retry, so the other drivers hand the pipe over as engage does. */
-static void turn(unsigned adv) {             /* one turn of that loop: wait (at most 10 ms), dispatch, drive */
+/* The store's child waits at the fake's barrier (hold(): it names itself there) and nobody has released it. */
+static int child_parked(void) {
+ char b[16] = {0};
+ FILE *f = fopen("/tmp/fake/held", "r");
+ if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+ return atoi(b) && atoi(b) == store_child() && access("/tmp/fake/release", F_OK);
+}
+static int exit_at_wait;                      /* the child waiting at exitgo may leave at this many waits from now (0: off) */
+/* One wait (at most 10 ms) and its dispatch. A working child's pipe is handed over only once the child
+ * exited, the pipe and the exit together. The child closes its records pipe (EOF) before the kernel makes it
+ * waitable; a store that reads that EOF first finds the child alive and retries the reap 20 ms later on its
+ * own clock (REAPING), and a clock that stands still never gets there. A parked child's pipe is handed over as
+ * it is: what it wrote is all there. */
+static void serve(void) {
  struct ub_bus_watch w[2];
  struct pollfd p[2];
+ int parked = child_parked(), exitfd = parked ? -1 : child_exit_fd();
  unsigned n = ub_store_watch(&S, w, 2);
- int exitfd = n && !adv ? child_exit_fd() : -1;
+ if (exit_at_wait && !--exit_at_wait) sh("touch /tmp/fake/exitgo");
  for (unsigned i = 0; i < n; i++) { p[i].fd = w[i].fd; p[i].events = w[i].events; p[i].revents = 0; }
  if (exitfd >= 0) {
   struct pollfd e = {exitfd, POLLIN, 0};
@@ -1355,19 +1349,11 @@ static void turn(unsigned adv) {             /* one turn of that loop: wait (at 
   while ((r = poll(&e, 1, 10)) < 0 && errno == EINTR) {}
   if (r == 1 && (e.revents & POLLIN)) for (unsigned i = 0; i < n; i++) p[i].revents = POLLIN | POLLHUP;
   close(exitfd);
- } else if (n) { while (poll(p, n, 10) < 0 && errno == EINTR) {} }
+ } else if (n) { while (poll(p, n, parked ? 0 : 10) < 0 && errno == EINTR) {} }
  else usleep(5000);
  for (unsigned i = 0; i < n; i++) if (p[i].revents) ub_store_dispatch(&S, p[i].fd, p[i].revents);
- if (manual) manual_ms += adv;
- drive();
 }
-static void step_adv(int ms, volatile int *until, unsigned adv) {
- uint64_t end = real_ms() + (uint64_t)ms;
- drive();
- while (real_ms() < end && !(until && *until)) turn(adv);
-}
-static void step(int ms, volatile int *until) { step_adv(ms, until, 5); }
-static void step_frozen(int ms, volatile int *until) { step_adv(ms, until, 0); }
+static void turn(void) { serve(); drive(); }
 static int exists(const char *p) { return !access(p, F_OK); }
 static void pump_until_file(const char *p, int ms) { for (int i = 0; i < ms / 10 && !exists(p); i++) pump(10, 0); }
 static int foreign_lock(void) { int fd = open(UB_STORE_LOCK, O_RDWR); if (fd >= 0 && flock(fd, LOCK_EX)) { close(fd); fd = -1; } return fd; }
@@ -1391,31 +1377,40 @@ static pid_t store_child(void) {
  if (!p) { printf("FAIL store_core_test: the store's dump names no \"pid\"\n"); fflush(stdout); _exit(71); }
  return (pid_t)atoi(p + 6);
 }
-/* Frozen-clock waits, ended by what they wait for, never by a slice of real time: a child is a real process,
- * so its end is awaited however long a loaded machine takes (the case watchdog ends a store that never
- * comes back). settle(): everything due at the current manual time has run, every child it forked reaped
- * (for a negative check: a probe launched at this time is in the log once settle() returns). A store that
- * no longer reads its child's pipe while the child has exited unreaped waits for its own clock (the reap
- * retry): on a frozen one that never comes, so it ends the test here with a named failure (the case cannot
- * go on: the store still owns that child and the stick lock). */
+/* Waits on a clock that stands still, ended by what they wait for, never by a slice of real time: a child is
+ * a real process, so its end is awaited however long a loaded machine takes (the case watchdog ends a store
+ * that never comes back). quiet(): everything due at the current time has run and no child works: each one is
+ * reaped, parked at its barrier, or gone and reaped when the clock moves. settle(): the same with every child
+ * reaped (for a negative check: a probe launched at this time is in the log once settle() returns). A store
+ * that no longer reads its child's pipe while the child has exited unreaped waits for its own clock (the reap
+ * retry): in settle() and frozen_until() that never comes, so it ends the test here with a named failure (the
+ * case cannot go on: the store still owns that child and the stick lock). */
 static int child_exited(void) {
  int fd = child_exit_fd(), r = 0;
  if (fd >= 0) { struct pollfd e = {fd, POLLIN, 0}; r = poll(&e, 1, 0) == 1; close(fd); }
  return r;
 }
+static int reap_due_later(void) { struct ub_bus_watch w[1]; return store_child() && !ub_store_watch(&S, w, 1) && child_exited(); }
 static int reap_stalled(const char *who, int line) {
- struct ub_bus_watch w[1];
- if (!(store_child() && !ub_store_watch(&S, w, 1) && child_exited())) return 0;
+ if (!reap_due_later()) return 0;
  printf("FAIL store_core_test:%d: case %s: %s: the store holds an exited child it reaps only when its clock moves\n",
         line, ub_case_now ? ub_case_now : "?", who);
  fflush(stdout);
  _exit(72);
 }
+static void quiet(volatile int *until) {
+ drive();
+ while (!(until && *until) && store_child() && !reap_due_later()) {
+  int parked = child_parked();
+  turn();
+  if (parked) return;                                   /* all it wrote is with the store */
+ }
+}
 static void settle(void) {
- do step_frozen(10, 0); while (!reap_stalled("settle", __LINE__) && store_child());
+ do quiet(0); while (!reap_stalled("settle", __LINE__) && store_child());
 }
 static void frozen_until(volatile int *until) {
- do step_frozen(10, until); while (!*until && !reap_stalled("frozen_until", __LINE__));
+ for (drive(); !*until && !reap_stalled("frozen_until", __LINE__);) turn();
 }
 static void s_slow_write(void) {
  /* on the test's own clock: a quick write, a slow one, a slow read, and a slow save of the log itself, whose line would only be the
@@ -1424,7 +1419,6 @@ static void s_slow_write(void) {
   {0, UB_STORE_J_FLUSH, UB_UFS_OP_WRITE, 0}, {1, UB_STORE_J_FLUSH, UB_UFS_OP_WRITE, 1}, {1, UB_STORE_J_READ, UB_UFS_OP_LOAD, 1},
   {1, UB_STORE_J_LOG, UB_UFS_OP_WRITE, 1}};
  reset(1); wait_state(UB_STORE_M_VERIFIED, 3000);
- go_manual();
  slow_writes = 0;
  for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
   struct tj j;
@@ -1437,13 +1431,12 @@ static void s_slow_write(void) {
   sp.ops[0] = (struct ub_store_op){(uint8_t)t[i].op, 0, 0, 0, MENU, RAM "slow"};
   CHECK(!ub_store_submit(&S, &sp, &j.id));
   if (t[i].slow) {
-   while (log_has("plan=hold") == held) step_frozen(10, 0);   /* the child has the stick */
+   quiet(0); CHECK(log_has("plan=hold") == held + 1);         /* the child has the stick */
    manual_ms += 700; release();
   }
   frozen_until(&j.done);
   CHECK(j.done == 1 && slow_writes == t[i].said);
  }
- manual = 0;
 }
 static int submit_job(struct tj *j, unsigned run_count, const struct ub_store_op *ops, unsigned n) {
  struct ub_store_job_spec sp;
@@ -1496,7 +1489,6 @@ static void b3_stale_at_launch(void) {
  tj_init(&j); CHECK(submit_read(&j, MENU, "b3", 0));
  pump(100, 0);
  CHECK(state().slot_state == UB_STORE_S_LOCKED_OUT && !j.done);
- go_manual();
  swap_b();
  close(lk);
  manual_ms += 300;                                     /* past the lock retry; no tick from here */
@@ -1516,13 +1508,11 @@ static void b4_queued_write(void) {
  tj_init(&j); CHECK(submit_write(&j, "b4", MENU) == 0);
  pump(100, 0);
  CHECK(state().slot_state == UB_STORE_S_LOCKED_OUT && !j.done);
- go_manual();
  swap_b();
  close(lk);
  manual_ms += 300;
  step(500, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_NOT_RUN && j.res.reason == UB_STORE_W_CONTINUITY && !log_has(" write "));
- manual = 0;
  CHECK(wait_state(UB_STORE_M_VERIFIED, 3000));          /* B's probe passed */
  pump(300, 0);
  CHECK(!log_has(" write ") && stick_is("sub/ub820_menu.cfg", "a=1\n"));
@@ -1559,9 +1549,9 @@ static void b7_t6_retire_while_active(int by_expiry) {
  tj_init(&x); CHECK(submit_read(&x, MENU, "b7", 0));
  pump(100, 0);
  CHECK(log_has("plan=probefail") == 2 && !x.done);
- skew += 300; pump(150, 0);                             /* the probe retry (0.25 s) runs and holds; the read waits */
+ manual_ms += 300; pump(150, 0);                             /* the probe retry (0.25 s) runs and holds; the read waits */
  CHECK(log_has("plan=hold") == 1 && state().slot_state == UB_STORE_S_RUNNING && !x.done);
- if (by_expiry) skew += 10000; else swap_b();
+ if (by_expiry) manual_ms += 10000; else swap_b();
  pump(150, &x.done);
  CHECK(x.done == 1 && x.res.cls == UB_STORE_C_FAILED && x.res.reason == (by_expiry ? UB_STORE_W_LATE : UB_STORE_W_CONTINUITY) &&
        x.res.runs == 1 && x.res.op_class[0][0] == UB_UFS_CONTINUITY && x.res.media_gen == 1 && !x.res.late);
@@ -1586,7 +1576,6 @@ static void b8_child_bracket(void) {
  CHECK(log_has("plan=holdlatefail") == 1);
  CHECK(submit_read(&y, MENU, "b8y", 0));
  gen = state().media_gen;
- go_manual();
  release();
  frozen_until(&x.done); frozen_until(&y.done);
  CHECK(x.done == 1 && x.res.cls == UB_STORE_C_FAILED && x.res.reason == UB_STORE_W_CONTINUITY && x.res.op_class[0][0] == UB_UFS_CONTINUITY);
@@ -1624,7 +1613,7 @@ static void b10_read_after_end(int present) {
  tj_init(&j); j.peek = RAM "b10"; CHECK(submit_read(&j, MENU, "b10", 0));
  pump_until_file("/tmp/fake/endack", 3000);
  CHECK(exists("/tmp/fake/endack"));
- go_manual(); swap_b(); release();
+ swap_b(); release();
  step(2000, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_FAILED && j.res.reason == UB_STORE_W_CONTINUITY &&
        j.res.op_class[0][0] == UB_UFS_CONTINUITY && j.res.media_gen == 1 && !j.saw[0]);
@@ -1638,7 +1627,7 @@ static void b12_write_after_end(void) {
  plan("holdexit\n"); fresh_barriers();
  tj_init(&j); CHECK(submit_write(&j, "b12", MENU) == 0);
  pump_until_file("/tmp/fake/endack", 3000);
- go_manual(); swap_b(); release();
+ swap_b(); release();
  step(2000, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_DURABLE && j.res.op_class[0][0] == UB_UFS_DONE && j.res.media_gen == 1);
  CHECK(stick_is("sub/ub820_menu.cfg", "a=9\n"));
@@ -1650,7 +1639,7 @@ static void b13_probe_after_end(void) {
  plan("holdexit\n"); fresh_barriers();
  pump_until_file("/tmp/fake/endack", 3000);
  CHECK(exists("/tmp/fake/endack") && state().media_state == UB_STORE_M_READABLE);
- go_manual(); swap_b(); release();
+ swap_b(); release();
  step(1500, 0);
  CHECK(state().media_gen >= 2);
  CHECK(strstr(dump_text(), "\"to\":4,\"mm\":0,\"gen\":1}") == 0);   /* never verified under gen 1 */
@@ -1702,7 +1691,7 @@ static void b14_handover(void) {
  kv_set(&k, "b", "2"); ub_store_changed(&S, 1, UB_STORE_NOW);
  pump_until_file("/tmp/fake/endack", 3000);
  release();
- for (int i = 0; i < 100 && !k.nsets; i++) pump(20, 0);
+ pump(2000, &k.nsets);                                 /* to the first settlement, no further */
  CHECK(!hook_armed && k.nsets >= 1 && k.sets[0].saved == UB_STORE_SAVED && k.sets[0].gen == 1 && k.sets[0].mark != 0);
  CHECK(!gen_in(&k, 1) || k.ncur == 1);                  /* run 1's view only (before the change), none after run 2 */
  ub_store_test_pre_handover = 0; hook_armed = 0;
@@ -1729,7 +1718,7 @@ static uint8_t b15_case(int run1_write, int how, int ops2_write, uint8_t *reason
  CHECK(submit_job(&j, 2, run1_write ? w1 : r1, run1_write ? 2 : 1) == 0);
  if (how == 4) {
   pump_until_file("/tmp/fake/endack", 3000);
-  go_manual(); swap_b(); release();
+  swap_b(); release();
   step(2000, &j.done);
  } else pump(2500, &j.done);
  ub_store_test_pre_handover = 0; hook_armed = 0;
@@ -1781,7 +1770,7 @@ static void b17_compose_swap(void) {
  CHECK(k.viewed_current);
  k.compose_cb = swap_b; k.nsets = 0;
  kv_set(&k, "b", "2"); ub_store_changed(&S, 1, UB_STORE_NOW);
- for (int i = 0; i < 100 && !k.nsets; i++) pump(20, 0);
+ pump(2000, &k.nsets);                                 /* to the first settlement, no further */
  k.compose_cb = 0;
  CHECK(k.compose_calls == 1 && !log_has(" write ") && k.nsets >= 1 && k.sets[0].saved == UB_STORE_NOT_SAVED && k.sets[0].mark != 0 &&
        k.sets[0].reason == UB_STORE_W_CONTINUITY);
@@ -1796,7 +1785,7 @@ static void b18_exec_retry(void) {
  plan("hold127\nok\n"); fresh_barriers();
  tj_init(&j); CHECK(submit_read(&j, MENU, "b18a", 0));
  pump_until_file("/tmp/fake/endack", 3000);
- go_manual(); swap_b(); release();
+ swap_b(); release();
  step(1500, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_FAILED && j.res.reason == UB_STORE_W_CONTINUITY && j.res.runs == 1 &&
        j.res.media_gen == 1 && j.res.op_class[0][0] == UB_UFS_FAILED && log_has(" load ") == 1);
@@ -1829,7 +1818,7 @@ static void b18_exec_retry(void) {
   j.ops2[0] = (struct ub_store_op){UB_UFS_OP_READ, 0, 0, 0, "/mnt/usb/sub/ub820_other.cfg", RAM "b18e"}; j.n2 = 1;
   CHECK(submit_job(&j, 2, r1, 1) == 0);
   pump_until_file("/tmp/fake/endack", 3000);
-  go_manual(); swap_b(); release();
+  swap_b(); release();
   step(1500, &j.done);
  }
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_FAILED && j.res.reason == UB_STORE_W_CONTINUITY && j.res.runs == 2 &&
@@ -1861,7 +1850,6 @@ static void b20_admission(void) {
  plan("probefail 6\n"); pump(300, 0);
  CHECK(state().media_reason == UB_STORE_W_UNVERIFIABLE);
  ram("b20", "a=9\n");
- go_manual();
  tj_init(&j); CHECK(submit_write(&j, "b20", MENU) == 0);
  frozen_until(&j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_NOT_RUN && j.res.reason == UB_STORE_W_UNVERIFIABLE && !log_has(" write "));
@@ -1875,7 +1863,7 @@ static void b20_admission(void) {
  raw_list = 0; reset(1); raw_list = 1;
  stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
  lk = foreign_lock();
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  tj_init(&j); CHECK(submit_read(&j, MENU, "b20a", 0));
  settle();
  CHECK(!j.done && ub_store_deadline(&S) <= t0 + UB_STORE_ADMIT_MS);
@@ -1888,7 +1876,7 @@ static void b20_admission(void) {
  raw_list = 0; reset(1); raw_list = 1;
  stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
  lk = foreign_lock();
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  tj_init(&j); CHECK(submit_read(&j, MENU, "b20b", 0));
  settle();
  manual_ms = t0 + UB_STORE_ADMIT_MS - 10;
@@ -1904,17 +1892,17 @@ static void b20_admission(void) {
  tj_init(&x); CHECK(submit_read(&x, MENU, "b20x", 0));
  pump(200, 0);
  CHECK(state().slot_state == UB_STORE_S_RUNNING);
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  tj_init(&j); CHECK(submit_read(&j, MENU, "b20c", 0));
  manual_ms = t0 + UB_STORE_ADMIT_MS; frozen_until(&j.done);           /* x's child holds: no settle() */
  CHECK(j.done == 1 && j.res.reason == UB_STORE_W_LATE && state().slot_state == UB_STORE_S_RUNNING);
- manual = 0; release(); pump(1000, &x.done);
+ release(); pump(1000, &x.done);
  /* a hot mount just before and just after the deadline (T6 attempts, raw off) */
  for (int after = 0; after < 2; after++) {
   raw_list = 0; reset(1); raw_list = 1;
   stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
   plan("probefail 3\nok\n");
-  go_manual(); t0 = manual_ms;
+  t0 = manual_ms;
   tj_init(&j); CHECK(submit_read(&j, MENU, "b20d", 0));
   settle();
   CHECK(!j.done && log_has("plan=probefail") == 1);
@@ -1930,7 +1918,6 @@ static void b20_admission(void) {
   reset(1);
   plan("probefail 5\nprobefail 5\nprobefail 5\nprobefail 5\nprobefail 5\nprobefail 5\nprobefail 5\nprobefail 5\n");
   kv_init(&k, 1, MENU, 0, 0); dom_add(&k);           /* something waits: probes retry */
-  go_manual();
   /* each probe runs to its reap at its own manual time (settle), however long real time it takes */
   for (int n = 1; n <= 6; n++) { settle(); if (n < 6) manual_ms += 6000; }
   probes = log_has("plan=probefail");
@@ -2039,14 +2026,13 @@ static void b22_fence(void) {
  pump_until_file("/tmp/fake/endack", 3000);
  kv_set(&k, "f", "6"); ub_store_changed(&S, 1, UB_STORE_LATER);    /* deferred: the debounce has not passed */
  before = k.settled_calls;
- go_manual(); swap_b(); release();
+ swap_b(); release();
  step(1500, &j.done);
  CHECK(k.settled_calls == before + 1 && k.last_mark == 0 && k.last_saved == UB_STORE_NOT_SAVED && !log_has(" write "));
  /* (f) an expired T6 hold under another hold: the next wakeup is not in the past */
  raw_list = 0; reset(1); raw_list = 1;
  stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
  plan("probefail 3\n");
- go_manual();
  tj_init(&j); CHECK(submit_read(&j, MENU, "b22d", 0));
  settle();
  CHECK(!j.done && log_has("plan=probefail") == 1);
@@ -2156,31 +2142,30 @@ static void uf1_store_list(void) {
   if (admitted(&o, 1) != ub_ufs_leaf_ok(p + sizeof UF_DIR, strlen(p + sizeof UF_DIR))) { printf("FAIL store_core_test U-R6 byte 0x%02x\n", b); failures++; }
  }
 }
-static void amendment3(void) {
- UB_CASE("amendment3", b1_no_attachment);
- UB_CASE("amendment3", b2_control);
- UB_CASE("amendment3", b3_stale_at_launch);
- UB_CASE("amendment3", b4_queued_write);
- UB_CASE("amendment3", b5_flap);
- UB_CASE_ARG("amendment3", b7_t6_retire_while_active, 0);
- UB_CASE_ARG("amendment3", b7_t6_retire_while_active, 1);
- UB_CASE("amendment3", b8_child_bracket);
- UB_CASE("amendment3", b9_cleanup_bracket);
- UB_CASE_ARG("amendment3", b10_read_after_end, 1);
- UB_CASE_ARG("amendment3", b10_read_after_end, 0);
- UB_CASE("amendment3", b12_write_after_end);
- UB_CASE("amendment3", b13_probe_after_end);
- UB_CASE("amendment3", b14_handover);
- UB_CASE("amendment3", b15_incomplete_run2);
- UB_CASE("amendment3", b16_run2_hold);
- UB_CASE("amendment3", b17_compose_swap);
- UB_CASE("amendment3", b18_exec_retry);
- UB_CASE("amendment3", b19_no_layer);
- UB_CASE("amendment3", b20_admission);
- UB_CASE("amendment3", b21_reducer);
- UB_CASE("amendment3", b22_fence);
- UB_CASE("amendment3", b23_ident);
- manual = 0;
+static void job_generation(void) {
+ UB_CASE("job_generation", b1_no_attachment);
+ UB_CASE("job_generation", b2_control);
+ UB_CASE("job_generation", b3_stale_at_launch);
+ UB_CASE("job_generation", b4_queued_write);
+ UB_CASE("job_generation", b5_flap);
+ UB_CASE_ARG("job_generation", b7_t6_retire_while_active, 0);
+ UB_CASE_ARG("job_generation", b7_t6_retire_while_active, 1);
+ UB_CASE("job_generation", b8_child_bracket);
+ UB_CASE("job_generation", b9_cleanup_bracket);
+ UB_CASE_ARG("job_generation", b10_read_after_end, 1);
+ UB_CASE_ARG("job_generation", b10_read_after_end, 0);
+ UB_CASE("job_generation", b12_write_after_end);
+ UB_CASE("job_generation", b13_probe_after_end);
+ UB_CASE("job_generation", b14_handover);
+ UB_CASE("job_generation", b15_incomplete_run2);
+ UB_CASE("job_generation", b16_run2_hold);
+ UB_CASE("job_generation", b17_compose_swap);
+ UB_CASE("job_generation", b18_exec_retry);
+ UB_CASE("job_generation", b19_no_layer);
+ UB_CASE("job_generation", b20_admission);
+ UB_CASE("job_generation", b21_reducer);
+ UB_CASE("job_generation", b22_fence);
+ UB_CASE("job_generation", b23_ident);
 }
 
 /* ---- the job generation rules: one regression each -- */
@@ -2199,7 +2184,7 @@ static void sr1_flush_then_explicit(void) {
  pump(1500, 0);
  k.nsets = 0;
  kv_set(&k, "b", "2"); ub_store_changed(&S, 1, UB_STORE_NOW);
- for (int i = 0; i < 100 && !k.nsets; i++) pump(20, 0);
+ pump(2000, &k.nsets);                                 /* to the first settlement, no further */
  CHECK(k.nsets >= 1 && k.sets[0].saved == UB_STORE_SAVED);
  tj_init(&j); CHECK(submit_read(&j, MENU, "sr1r", 0)); pump(2000, &j.done);
  CHECK(j.done == 1 && j.res.cls == UB_STORE_C_DURABLE && j.res.op_class[0][0] == UB_UFS_DONE);
@@ -2215,7 +2200,7 @@ static void sr2_cutoff_at_fork(void) {
  raw_list = 0; reset(1); raw_list = 1;
  stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
  lk = foreign_lock();
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  tj_init(&j); CHECK(submit_read(&j, MENU, "sr2", 0));
  settle();
  manual_ms = t0 + UB_STORE_ADMIT_MS - 10;
@@ -2232,7 +2217,6 @@ static void sr3_t6_then_fork_error(void) {
  raw_list = 0; reset(1); raw_list = 1;
  stick("sub/ub820_menu.cfg", "a=1\n"); pump(100, 0);
  plan("probefail 3\n");
- go_manual();
  tj_init(&j); CHECK(submit_read(&j, MENU, "sr3", 0));
  settle();
  CHECK(!j.done && log_has("plan=probefail") == 1);
@@ -2252,7 +2236,7 @@ static void sr4_late_bits(void) {
  plan("holdprobefail 3\n"); fresh_barriers();
  tj_init(&j); CHECK(submit_read(&j, MENU, "sr4", 0));
  for (int i = 0; i < 100 && !log_has("plan=holdprobefail"); i++) pump(10, 0);
- skew += 11000; pump(100, 0);                           /* the child is OVERDUE; the admission deadline passed */
+ manual_ms += 11000; pump(100, 0);                           /* the child is OVERDUE; the admission deadline passed */
  CHECK(state().slot_state == UB_STORE_S_OVERDUE);
  release(); pump(1000, &j.done);
  CHECK(j.done == 1 && j.res.reason == UB_STORE_W_LATE && !j.res.late && j.res.cls == UB_STORE_C_FAILED && j.res.runs == 1);
@@ -2261,7 +2245,7 @@ static void sr4_late_bits(void) {
  plan("hold127\nexit 127\n"); fresh_barriers();
  tj_init(&j); CHECK(submit_read(&j, MENU, "sr4b", 0));
  pump_until_file("/tmp/fake/endack", 3000);
- skew += 11000; pump(100, 0);
+ manual_ms += 11000; pump(100, 0);
  release(); pump(1500, &j.done);
  CHECK(j.done == 1 && j.res.reason == UB_STORE_W_LATE && j.res.late == 1 && j.res.cls == UB_STORE_C_FAILED);
 }
@@ -2301,14 +2285,13 @@ static void sr7_no_starvation(void) {
  CHECK(x.done == 1 && x.res.cls == UB_STORE_C_NOT_RUN && x.res.reason == UB_STORE_W_CONTINUITY);
  close(lk);
 }
-static void sol_a3_impl(void) {
- UB_CASE("sol_a3_impl", sr1_flush_then_explicit);
- UB_CASE("sol_a3_impl", sr2_cutoff_at_fork);
- UB_CASE("sol_a3_impl", sr3_t6_then_fork_error);
- UB_CASE("sol_a3_impl", sr4_late_bits);
- UB_CASE("sol_a3_impl", sr5_run2_fork_error);
- UB_CASE("sol_a3_impl", sr7_no_starvation);
- manual = 0;
+static void job_lifetime(void) {
+ UB_CASE("job_lifetime", sr1_flush_then_explicit);
+ UB_CASE("job_lifetime", sr2_cutoff_at_fork);
+ UB_CASE("job_lifetime", sr3_t6_then_fork_error);
+ UB_CASE("job_lifetime", sr4_late_bits);
+ UB_CASE("job_lifetime", sr5_run2_fork_error);
+ UB_CASE("job_lifetime", sr7_no_starvation);
 }
 
 /* ---- as on the player (fw 1.82, with Helper): the mount arrives after sysfs -------------- */
@@ -2329,7 +2312,7 @@ static void lv1_mount_after_sysfs(void) {
  int probes;
  reset(1);
  plan("probefail 3\nprobefail 3\nprobefail 3\nok\n");  /* runs at +0, +0.25, +0.75 s find no mount; +1.75 s does */
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  settle();                                             /* the first probe, at t0, ran: no mount */
  CHECK(log_has("plan=") == 1);
  ub_store_tick(&S); drive();                           /* the periodic tick is now t0 + 1000, later than the retry */
@@ -2340,7 +2323,7 @@ static void lv1_mount_after_sysfs(void) {
  /* a stick the vendor never mounts: the fast schedule, then no more probes while nothing waits */
  reset(1);
  plan("probefail 3\nprobefail 3\nprobefail 3\nprobefail 3\nprobefail 3\nprobefail 3\nprobefail 3\nprobefail 3\n");
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  walk_idle(t0 + 10000, 0);
  probes = log_has("plan=probefail");
  CHECK(probes == 6 && state().media_state == UB_STORE_M_READABLE);   /* +0 and the fast retries at 0.25, 0.75, 1.75, 3.75, 8.75 s */
@@ -2349,10 +2332,9 @@ static void lv1_mount_after_sysfs(void) {
  /* a probe that ends without a recorded mismatch (UFS_Init failed: exit 3, no record): T3, but no idle burst */
  reset(1);
  plan("exit 3\nexit 3\nexit 3\n");
- go_manual(); t0 = manual_ms;
+ t0 = manual_ms;
  walk_idle(t0 + 10000, 0);
  CHECK(log_has("plan=exit") == 1 && state().media_state == UB_STORE_M_READABLE);
- manual = 0;
 }
 
 /* ---- the frozen driver: a child's EOF before its exit ---------------------------- */
@@ -2365,9 +2347,9 @@ static void fz1_eof_before_exit(void) {
  uint64_t t0;
  reset(1);
  plan("lateprobefail 3\n"); fresh_barriers();
- go_manual(); t0 = manual_ms;
- while (!exists("/tmp/fake/endack")) step_frozen(10, 0);   /* the child's records and EOF are out; it lives on */
- turn(0);                                               /* one more turn: the pipe's hangup is pending now */
+ t0 = manual_ms;
+ while (!exists("/tmp/fake/endack")) turn();   /* the child's records and EOF are out; it lives on */
+ turn();                                                /* one more turn: the pipe's hangup is pending now */
  {
   struct ub_bus_watch w[1];
   CHECK(ub_store_watch(&S, w, 1) == 1 && state().slot_state == UB_STORE_S_RUNNING && store_child() != 0);   /* not told */
@@ -2377,7 +2359,18 @@ static void fz1_eof_before_exit(void) {
  CHECK(manual_ms == t0 && state().slot_state == UB_STORE_S_IDLE && state().media_state == UB_STORE_M_READABLE);
  ub_store_tick(&S); drive();                           /* the periodic tick is now t0 + 1000, later than the retry */
  CHECK(log_has("plan=lateprobefail") == 1 && ub_store_deadline(&S) == t0 + 250);   /* T3 anchored at t0 */
- manual = 0;
+}
+/* A slow machine costs the store no time: the probe takes more waits than pump() has clock steps, and still it
+ * ends at the time it started, its retry due 250 ms after that. */
+static void fz2_slow_child(void) {
+ uint64_t t0;
+ reset(1);
+ plan("lateprobefail 3\nok\n"); fresh_barriers();
+ t0 = manual_ms;
+ exit_at_wait = 40; pump(240, 0);
+ CHECK(!exit_at_wait && manual_ms == t0 + 240 && state().slot_state == UB_STORE_S_IDLE && log_has("plan=") == 1);
+ pump(10, 0);
+ CHECK(log_has("plan=") == 2 && state().media_state == UB_STORE_M_VERIFIED);
 }
 
 /* ---- STAGE ops, one seq space, coverage per ref, W_SUPERSEDED (K1-K19; K14 on the
@@ -2666,13 +2659,13 @@ static void k21_required_read_fails(void) {
  pump(1500, 0);                                                    /* the verified read fails: backoff */
  CHECK(!sm.viewed_current);
  COMMIT(&c, 4, 1, UB_STORE_NOW, "a=1"); CHECK(c.answered == 'F');
- skew += 6000; pump(1500, 0);                                      /* the retry fails too */
+ manual_ms += 6000; pump(1500, 0);                                      /* the retry fails too */
  CHECK(settled_with(c.ref.gen, &res, &det) && res == UB_STORE_NOT_SAVED && det == UB_STORE_W_UNREAD && settle_count(c.ref.gen) == 1);
  CHECK(sm.ov[0].used && sm.covered_calls == 0);                   /* still dirty, never frozen */
- skew += 20000; pump(1500, 0);
+ manual_ms += 20000; pump(1500, 0);
  CHECK(settle_count(c.ref.gen) == 1);                              /* once */
  stick("sub/ub820_subtitles.cfg", "z=1\n");                       /* repaired */
- ub_store_changed(&S, UB_STORE_D_SUBMEM, UB_STORE_NOW); skew += 70000; pump(3000, 0);
+ ub_store_changed(&S, UB_STORE_D_SUBMEM, UB_STORE_NOW); manual_ms += 70000; pump(3000, 0);
  CHECK(stick_is("sub/ub820_subtitles.cfg", "z=1\na=1\n"));
 }
 /* K17: reason 14 named, the last reason */
@@ -2692,26 +2685,26 @@ static void k18_registration(void) {
  kv_init(&c3, UB_STORE_D_SUBMEM, SUBMEM_FILE, 0, 0); c3.d.admit_check = 0; c3.d.admit_apply = 0; c3.d.covered = 0;
  CHECK(ub_store_domain_add(&S, &c3.d) == 0);
 }
-static void amendment4(void) {
- UB_CASE("amendment4", k1_stage_verified);
- UB_CASE("amendment4", k2_stage_gate_closed);
- UB_CASE("amendment4", k3_stage_unverified);
- UB_CASE("amendment4", k4_stage_refused);
- UB_CASE("amendment4", k5_one_seq_space);
- UB_CASE("amendment4", k6_k19_tables);
- UB_CASE("amendment4", k7_stage_not_admitted);
- UB_CASE("amendment4", k8_reserved_op);
- UB_CASE("amendment4", k9_covered);
- UB_CASE("amendment4", k10_superseded);
- UB_CASE("amendment4", k11_two_sessions);
- UB_CASE("amendment4", k12_restage_in_flight);
- UB_CASE("amendment4", k12b_outcomes);
- UB_CASE("amendment4", k13_fence);
- UB_CASE("amendment4", k15_cover_defect);
- UB_CASE("amendment4", k16_covered_defect);
- UB_CASE("amendment4", k17_reason);
- UB_CASE("amendment4", k18_registration);
- UB_CASE("amendment4", k21_required_read_fails);
+static void stage_ops(void) {
+ UB_CASE("stage_ops", k1_stage_verified);
+ UB_CASE("stage_ops", k2_stage_gate_closed);
+ UB_CASE("stage_ops", k3_stage_unverified);
+ UB_CASE("stage_ops", k4_stage_refused);
+ UB_CASE("stage_ops", k5_one_seq_space);
+ UB_CASE("stage_ops", k6_k19_tables);
+ UB_CASE("stage_ops", k7_stage_not_admitted);
+ UB_CASE("stage_ops", k8_reserved_op);
+ UB_CASE("stage_ops", k9_covered);
+ UB_CASE("stage_ops", k10_superseded);
+ UB_CASE("stage_ops", k11_two_sessions);
+ UB_CASE("stage_ops", k12_restage_in_flight);
+ UB_CASE("stage_ops", k12b_outcomes);
+ UB_CASE("stage_ops", k13_fence);
+ UB_CASE("stage_ops", k15_cover_defect);
+ UB_CASE("stage_ops", k16_covered_defect);
+ UB_CASE("stage_ops", k17_reason);
+ UB_CASE("stage_ops", k18_registration);
+ UB_CASE("stage_ops", k21_required_read_fails);
 }
 
 /* XE5: ub_store_volume answers only in VERIFIED, with the identity pinned at T2 and its epoch; never in
@@ -2739,7 +2732,7 @@ static void metadata_jobs(void) {
  struct tj j, sync;
  uint8_t key[] = "sub/a b.ac3";
  struct ub_bus_media_ref media;
- reset(0); go_manual(); settle();
+ reset(0); settle();
  ub_store_media_ref(&S,&media);
  CHECK(state().media_state == UB_STORE_M_VERIFIED && !ub_store_write_enabled(&S));
  stick("sub/a b.ac3","audio"); stick("sub/a b.ac3.sync","map");
@@ -2758,13 +2751,12 @@ static void metadata_jobs(void) {
  CHECK(!ub_store_read_exact(&S,&media,(const uint8_t *)"sub/missing",11,UB_UFS_SYNC,0,&j,&j.id));
  frozen_until(&j.done);
  CHECK(j.verified && !j.borrowed && j.res.op_class[0][0] == UB_UFS_ABSENT);
- manual = 0;
 }
 static void metadata_scope(void) {
  struct tj j;
  uint8_t key[] = "sub/a b.ac3";
  struct ub_bus_media_ref media;
- reset(1); go_manual(); settle(); ub_store_media_ref(&S,&media);
+ reset(1); settle(); ub_store_media_ref(&S,&media);
  tj_init(&j);
  media.store_boot_lo++;
  CHECK(ub_store_read_exact(&S,&media,key,11,UB_UFS_HEAD,5,&j,&j.id) < 0);
@@ -2786,7 +2778,6 @@ static void metadata_scope(void) {
  frozen_until(&j.done);
  ub_store_test_pre_handover = NULL;
  CHECK(!j.borrowed && !j.verified && j.res.op_class[0][0] == UB_UFS_CONTINUITY);
- manual = 0;
 }
 int main(int argc, char **argv) {
  char path[512]; FILE *f; long n;
@@ -2817,8 +2808,8 @@ int main(int argc, char **argv) {
  UB_CASE(0, r5_grammar);
  UB_CASE(0, r7_raw_and_fence);
  UB_CASE(0, r8_hook_trap);
- UB_CASE(0, sol_r3_store);
- UB_CASE(0, sol_r4_store);
+ UB_CASE(0, waiters_and_wakeups);
+ UB_CASE(0, exit_127_and_lock_file);
  UB_CASE(0, a2_s1_raw_off);
  UB_CASE(0, a2_s2_lists);
  UB_CASE(0, a2_s3_lock_inode);
@@ -2828,11 +2819,12 @@ int main(int argc, char **argv) {
  UB_CASE("exfat", xe5_store_volume);
  UB_CASE(0,metadata_jobs);
  UB_CASE(0,metadata_scope);
- amendment3();
- sol_a3_impl();
+ job_generation();
+ job_lifetime();
  UB_CASE("live", lv1_mount_after_sysfs);
  UB_CASE("frozen", fz1_eof_before_exit);
- amendment4();
+ UB_CASE("frozen", fz2_slow_child);
+ stage_ops();
  ub_store_close(&S);
  failures += ub_case_finish();
  printf("store_core_test %s (%d failures): slot, classification, overdue, early EOF, lock, engage death, media machine, hold rule, T4-T6, .old at boot, domains, admission, fence, gate, SSH, swap, R-1 never blocks, R-2 pull lifetime, R-3 queue, R-4 stale evidence, R-5 grammar, R-7 raw and fence, R-8 hook trap, T6 waiters, RAM aliasing, BETWEEN, idle and lock wakeups, DONE-BUSY, GONE, exit 127 with records, lock file not openable, S1-S3, O1 and O2 (raw gate, write => raw, one lock inode, owned destinations), B1-B23 (one generation per job), job lifetime and error handling (fork cutoff, waiter history on a fork error, late bits, second fork failure, no starvation), the player's order (the mount after sysfs: fast probe retries while idle), the frozen driver (an EOF before the child's exit), K1-K19 and K21 (STAGE, one seq space, coverage, supersession, a failed required read), UF1 the list op (U-S1, U-S2, U-R5, U-R6)\n",

@@ -71,7 +71,7 @@ def tracks(d, wanted):
             'a.thd': noise(6, 48000) + ['-c:a', 'truehd', '-strict', '-2', '-f', 'truehd'],
             'a.flac': noise(2, 48000) + ['-c:a', 'flac'], 'a.mp3': noise(2, 48000) + ['-c:a', 'libmp3lame', '-b:a', '192k'],
             'a.ogg': noise(2, 48000) + ['-c:a', 'libvorbis'], 'a.m4a': noise(2, 48000) + ['-c:a', 'aac', '-b:a', '192k']}
-    base = {'multi.mka': ('a.ac3', 'a.dts', 'a.flac'), 'hole.mka': ('a.ac3',), 'gap.mka': ('a.ac3',), 'cut.ac3': ('a.ac3',), 'dam.ac3': ('a.ac3',)}
+    base = {'minutes.mka': ('a.ac3',), 'multi.mka': ('a.ac3', 'a.dts', 'a.flac'), 'hole.mka': ('a.ac3',), 'gap.mka': ('a.ac3',), 'cut.ac3': ('a.ac3',), 'dam.ac3': ('a.ac3',)}
     need = {b for w in wanted for b in base.get(w, (w,))}
     runs = [subprocess.Popen([*made[n], str(d / n)]) for n in need if n in made]
     if any([r.wait() for r in runs]): sys.exit('audio_walk: a track could not be made')
@@ -83,7 +83,7 @@ def tracks(d, wanted):
                     + bytes.fromhex('0100000000001000800000aa00389b71') + b'data' + struct.pack('<I', 60 * len(second)))
             for i in range(60): f.write(second[24 * i:] + second[:24 * i])
     if 'multi.mka' in wanted: subprocess.run(['mkvmerge', '-q', '-o', d / 'multi.mka', *(d / b for b in base['multi.mka'])], check=True)
-    for name, gap in (('hole.mka', 16), ('gap.mka', 3)):   # nothing for so many seconds from 40 s on
+    for name, gap in (('hole.mka', 16), ('gap.mka', 3), ('minutes.mka', 120)):   # nothing for so many seconds from 40 s on
         if name in wanted: subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', d / 'a.ac3', '-c', 'copy', '-bsf:a',
                                            f"setts=ts='if(gte(N,1250),TS+{gap * 90000},TS)'", d / name], check=True)
     if 'cut.ac3' in wanted: (d / 'cut.ac3').write_bytes((d / 'a.ac3').read_bytes()[:-700])
@@ -333,8 +333,10 @@ walk('too_slow', {'BW': 1.5}, 10.3, 'a.ac3@12 w8.wav@60', lambda e: e.last_page(
 # a film that is wound on overtakes every run, and that says nothing about the file
 walk('wound_on', {}, 10.3, 'a.dts@6 a.flac:pcm@.3 rate:16@3 rate:1@20', lambda e: plays(e) and not e.said('keep up'))
 # a jump over or into a place where the file has nothing
-walk('into_a_gap', {}, 30.3, 'hole.mka@8 +7@25', lambda e: plays(e) and e.ours > 20)
-walk('over_a_gap', {}, 20.3, 'hole.mka@8 +40@15', lambda e: plays(e) and quick(e) and e.ours > 18)
+walk('into_a_gap', {}, 30.3, 'hole.mka@8 +7@32', lambda e: plays(e) and e.ours > 20 and 8 < e.longest_silence() < 15 and not e.said('PCM ready'))
+walk('over_a_gap', {}, 20.3, 'gap.mka@8 +40@15', lambda e: plays(e) and quick(e) and e.ours > 18 and e.said('gap.mka:11') and not e.said('PCM ready'))
+walk('leave_a_gap', {}, 43, 'minutes.mka@22 pause@3 play@1 -44@10 a.ac3@10',
+     lambda e: plays(e) and e.ours>13 and not e.said('PCM ready') and not e.said('Cannot read'))
 # what is in memory is heard to its end, then the disc, with the reason
 walk('damage', {}, 30.3, 'dam.ac3@20', lambda e: e.last_page() == 'plays: disc. Cannot read the file.' and e.ours > 6)
 walk('the_end', {}, 85.3, 'a.flac:pcm@30', lambda e: e.last_page() == 'plays: disc. External audio ended' and e.ours > 9)
@@ -343,6 +345,8 @@ walk('picks_decoder_hangs', {'DEC': 300, 'BW': 1.2}, 10.3, 'a.dts@14 +20@.8 a.og
 walk('stick_stands', {}, 10.3, 'a.dts@14 stall:8@20', lambda e: plays(e) and quick(e))
 walk('stick_stands_paused', {}, 10.3, 'a.dts@14 pause@30 stall:17@.1 play@26', lambda e: plays(e) and quick(e))
 walk('stick_gone', {}, 10.3, 'a.dts@14 stall:90@40', lambda e: e.last_page() == 'plays: disc. Cannot read the file.' and 5 < e.longest_silence(5) < 13)
+# a change of stream that waits while its title closes goes with that title; the next one starts with the disc's track, then ours
+walk('title_beside_select', {}, 10.3, 'a.flac:pcm@10 a.ogg:pcm@0 select@.05 title@12', lambda e: plays(e) and e.said('CHANGE dropped') and e.longest_silence(15) < 3)
 
 # a film with a second video layer (Dolby Vision): the sound never touches the picture
 def moves(e): return plays(e) and not e.said('FILM STANDS')
@@ -374,7 +378,7 @@ def main():
         d = Path(d)
         program = o.program or str(d / 'walk')
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            made = pool.submit(lambda: (d.joinpath('files').mkdir(), tracks(d / 'files', sorted({x.split('@')[0].split(':')[0] for _, w in todo for x in w[2]} & set(FILES))))[1])
+            made = pool.submit(lambda: (d.joinpath('files').mkdir(), tracks(d / 'files', sorted({x.split('@')[0].split(':')[0] for _, w in todo for x in w[2]} & (set(FILES) | {'minutes.mka'}))))[1])
             if not o.program:
                 ffmpeg = o.ffmpeg or subprocess.run(['python3', 'third_party/ffmpeg/build.py', 'host'], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
                 build(program, ffmpeg, o.jobs)
@@ -394,7 +398,9 @@ def main():
                     if seen[0] != value: breaches.append(('other bytes for the same place', f'{place[1:]} against {seen[1]}')); break
                 sound += e.ours
                 if name not in WALKS: hard.update(x[6:] for _, x in e.events if x.startswith('LAYER '))
-                if breaches: bad.append((name, w, e, breaches))
+                if breaches:
+                    bad.append((name, w, e, breaches))
+                    if os.environ.get('UB820_TEST_FAILFAST') == '1': break
         for name, w, e, breaches in bad[:12]:
             print(f'audio_walk FAILED: case {name}:', '; '.join(f'{k}: {v}' for k, v in breaches))
             print('   ', ' '.join(f'{k}={v}' for k, v in w[0].items()), 'film', w[1], ' '.join(w[2]))

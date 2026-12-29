@@ -1,0 +1,25 @@
+{
+ "mutants": [
+  {
+   "name": "stop_sweep_unheld",
+   "what": "Let the sweep child end before the pass that started it goes on, as a busy computer can",
+   "job": "ssh_test",
+   "cases": ["test_dropbear_pid"],
+   "edits": [{"file": "tests/features/ssh/ssh_test.c", "old": "if(!p){raise(SIGSTOP);", "new": "if(!p){"}]
+  },
+  {
+   "name": "stop_skips_sweep",
+   "what": "End the server at once, while its sessions are still being ended",
+   "job": "ssh_test",
+   "cases": ["test_dropbear_pid"],
+   "edits": [{"file": "features/ssh/module.c", "old": "if(!child_gone(&sweeper_pid,0)&&ub_now_ms()<deadline_ms)break;", "new": ""}]
+  },
+  {
+   "name": "stop_server_runs",
+   "what": "Leave the server running during the sweep, so it can take a new session",
+   "job": "ssh_test",
+   "cases": ["test_dropbear_pid"],
+   "edits": [{"file": "features/ssh/module.c", "old": " kill(p,SIGSTOP);   /* no new session", "new": " /* no new session"}]
+  }
+ ]
+}

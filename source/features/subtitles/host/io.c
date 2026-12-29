@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include "features/subtitles/model/item_rows.h"
 #include "features/subtitles/host/io.h"
 #include "platform/os/payload_time.h"
 #include "platform/os/precision_wake.h"
@@ -33,7 +34,7 @@ static int io_file_close(uint32_t h){return ub_bd_ufs_close(h);}
 #define UB_FLAT_ENTRIES 4096u
 #define FLAT_TOO_MANY (-1)
 #define FLAT_MORE (-7)                     /* the flat walk has folders left (one slice done) */
-enum { TOO_MANY_FILES=1, TOO_MANY_FOLDERS, TOO_MANY_ENTRIES };   /* more than UB_MAX_ITEMS files, UB_FLAT_DIRS folders, UB_FLAT_ENTRIES entries */
+enum { TOO_MANY_FILES=1, TOO_MANY_FOLDERS, TOO_MANY_ENTRIES };   /* more than UB_FLAT_ITEMS files, UB_FLAT_DIRS folders, UB_FLAT_ENTRIES entries */
 /* The "All" view's words: bdplay alone writes them; the menu shows them as they come */
 #define FLAT_FILES_WORDS "More than 64 subtitle files: showing folders"
 #define FLAT_FOLDERS_WORDS "Too many folders to search them all: showing folders"
@@ -65,6 +66,7 @@ enum { ST_LIST=1, ST_FLAT, ST_FLAT_FALLBACK, ST_FLAT_ROOT, ST_START_HINT, ST_STA
 struct pick_scan { uint8_t transient, close_failed; };
 /* the running listing, the io thread's alone */
 static struct ub_io_ctx {
+ struct ub_item *rows;   /* the cell's list points at them; written only while the cell is WORKING */
  uint32_t ticket;int kind,stage,pass,rc;const char *msg;char arg[UB_PATH_BYTES];
  int fd,have_fd,have_first,waiting;struct ub_ufs_media first;struct pick_scan ps;
  unsigned charged;uint64_t deadline,next_attempt;
@@ -105,27 +107,29 @@ static void io_kick(void){
 #endif
 }
 /* Display order: folders before files, then names without case. */
-static int item_before(const struct ub_item *a,const struct ub_item *b) {
- return (a->kind==UB_KIND_DIR && b->kind!=UB_KIND_DIR) || (a->kind==b->kind && name_compare(a->name,b->name)<0);
+static int path_compare(const char *a,const char *b) {
+ while(*a && *a==*b){a++;b++;}
+ return (int)(unsigned char)*a-(int)(unsigned char)*b;
 }
-/* items[0..pinned) stay where they are (the synthetic ".." row): names such as
- * "!Folder" sort before "..", and the limit must never drop the parent. */
+/* Files only: by name without ASCII case, then by the whole path. */
+static int flat_before(const struct ub_item *a,const struct ub_item *b) {
+ int c=name_compare(a->name,b->name);
+ return c<0 || (c==0 && path_compare(a->path,b->path)<0);
+}
+static int row_before(const struct ub_item *a,const struct ub_item *b) {
+ if((a->kind==UB_KIND_DIR)!=(b->kind==UB_KIND_DIR))return a->kind==UB_KIND_DIR;
+ return flat_before(a,b);
+}
+/* A folder's rows in display order; items[0..pinned) stay (the ".." row: names such as "!Folder" sort before it).
+ * Shell sort: in place, no recursion. */
 static void sort_items(struct ub_catalogue *list,uint32_t pinned) {
- uint32_t i,j;struct ub_item temp;
- for(i=pinned+1;i<list->count;i++)for(j=i;j>pinned;j--) {
-  struct ub_item *a=&list->items[j-1],*b=&list->items[j];
-  if(!item_before(b,a))break;
-  temp=*a;*a=*b;*b=temp;
+ struct ub_item *v=list->items+pinned,t;uint32_t n=list->count-pinned,gap=1,i,j;
+ while(gap<n/3u)gap=3u*gap+1u;
+ for(;gap;gap/=3u)for(i=gap;i<n;i++){
+  if(!row_before(&v[i],&v[i-gap]))continue;
+  t=v[i];for(j=i;j>=gap&&row_before(&t,&v[j-gap]);j-=gap)v[j]=v[j-gap];
+  v[j]=t;
  }
-}
-/* A full, sorted list keeps the entries that come first in display order,
- * whatever the directory's own order: an entry sorting before the last one
- * takes its place. Pinned rows are never displaced. */
-static void keep_first_items(struct ub_catalogue *list,uint32_t pinned,const struct ub_item *item) {
- uint32_t j=UB_MAX_ITEMS-1;
- if(j<pinned||!item_before(item,&list->items[j]))return;
- while(j>pinned && item_before(item,&list->items[j-1])){list->items[j]=list->items[j-1];j--;}
- list->items[j]=*item;
 }
 #ifdef UB_HOST_TEST
 const char *ub_picker_root="";             /* tests: the root of /sys/block */
@@ -177,15 +181,12 @@ static int pick_hidden(const char *dir,const char *name){
  }
  return 0;
 }
-/* Does not read controller/native state. UFS may block on slow media. */
-/* one entry into a folder's listing: past UB_MAX_ITEMS the first ones by the listing's order are kept */
-static void scan_add(struct ub_catalogue *list,const struct ub_item *item,uint32_t pinned,uint32_t *limited,uint32_t *sorted){
- if(list->count==UB_MAX_ITEMS){
-  *limited=1;
-  if(!*sorted){sort_items(list,pinned);*sorted=1;}
-  keep_first_items(list,pinned,item);return;
- }
- list->items[list->count++]=*item;
+#define PICK_NOMEM (-8)   /* terminal even during startup or fallback */
+#define FOLDER_STOP "Stopped after 8192 entries; use subfolders"
+static int list_begin(struct ub_catalogue *list){
+ list->items=ub_item_rows(&io.rows);
+ if(list->items)return UB_OK;
+ copy(list->message,UB_LIST_MEMORY,sizeof list->message);return PICK_NOMEM;
 }
 static int audio_listing(void){return io.kind==PICK_AUDIO||io.kind==PICK_AUDIO_FLAT;}
 static unsigned file_kind(const char *name){
@@ -205,21 +206,21 @@ static int audio_size(const char *path,struct ub_item *item,struct pick_scan *ps
 }
 /* One folder into the catalogue cell (one slice; the lock, the bracket and the publication are list_unit's and the controller's). */
 static int scan_catalogue(const char *path,struct ub_catalogue *list,struct pick_scan *ps) {
- uint32_t handle=0,n=0,limited=0,too_long=0,sorted=0,pinned=0,skips=0;int rc=0,closed;void *result;
+ uint32_t handle=0,n=0,too_long=0,pinned=0,skips=0;int rc=0,closed;void *result;
  unsigned char record[0x120];char full[UB_PATH_BYTES],parent[UB_PATH_BYTES];struct ub_item item;
- zero(list,sizeof(*list));txt_begin();
+ zero(list,sizeof *list);txt_begin();
  if(!valid_path(path)){copy(list->message,"Invalid USB directory",sizeof(list->message));return UB_BAD_PATH;}
- zero(list->items,sizeof(list->items));list->count=0;
  copy(list->dir,path,sizeof(list->dir));
+ if(list_begin(list)!=UB_OK)return PICK_NOMEM;
  if((rc=ub_bd_ufs_opendir(path,&handle))!=0){pick_saw(ps,rc,0);copy(list->message,"Cannot open USB directory",sizeof(list->message));return UB_IO_ERROR;}
  if(!equal(path,"/mnt/usb")) {
   unsigned long k=length(path,UB_PATH_BYTES);
   copy(parent,path,sizeof(parent));while(k>8 && parent[k-1]!='/')k--;
   parent[k>8?k-1:8]=0;
-  list->items[0].kind=UB_KIND_DIR;copy(list->items[0].name,"..",UB_NAME_BYTES);
+  list->items[0]=(struct ub_item){.kind=UB_KIND_DIR,.name=".."};
   copy(list->items[0].path,parent,UB_PATH_BYTES);list->count=pinned=1;
  }
- for(n=0;n<8192;n++) {
+ for(n=0;n<UB_FOLDER_READS;n++) {
   char *name=(char *)record+11;uint32_t kind;
   zero(record,sizeof(record));result=0;
   rc=ub_bd_ufs_readdir(handle,record,&result);
@@ -233,44 +234,35 @@ static int scan_catalogue(const char *path,struct ub_catalogue *list,struct pick
   zero(&item,sizeof item);item.kind=kind;
   if(kind==UB_KIND_AUDIO&&!audio_size(full,&item,ps)){skips=1;continue;}
   copy_label(item.name,name,UB_NAME_BYTES);copy(item.path,full,UB_PATH_BYTES);
-  scan_add(list,&item,pinned,&limited,&sorted);
+  list->items[list->count++]=item;
  }
  closed=ub_bd_ufs_closedir(handle);
  pick_saw(ps,rc,closed);
- if(rc||closed){zero(list->items,sizeof(list->items));list->count=0;copy(list->message,"USB directory read failed",sizeof(list->message));return UB_IO_ERROR;}
+ if(rc||closed){list->count=0;copy(list->message,"USB directory read failed",sizeof(list->message));return UB_IO_ERROR;}
  if(io.txt.n&&(rc=io_file_init())!=0){pick_saw(ps,rc,0);skips=1;}   /* as each probe before its open; none read: said */
  else for(uint32_t t=0;t<io.txt.n;t++){
   int v=txt_recognised(io.txt.it[t].path,ps);
   if(ps&&ps->close_failed)break;   /* the listing ends (chain_slice): no other file is opened */
-  if(v==TXT_MATCH)scan_add(list,&io.txt.it[t],pinned,&limited,&sorted);
+  if(v==TXT_MATCH)list->items[list->count++]=io.txt.it[t];
   else if(v==TXT_IO)skips=1;   /* not known: left out, said */
  }
  if(io.txt.left)skips=1;
- if(n==8192)limited=1;
  sort_items(list,pinned);
- copy(list->message,limited?"Folder limited to its first 64 entries; use subfolders":
+ list->stopped=n==UB_FOLDER_READS;
+ copy(list->message,list->stopped?FOLDER_STOP:
       too_long?"Some entries skipped: path too long":skips?"Some entries skipped":audio_listing()?"":"Choose a subtitle file",sizeof(list->message));
- return limited||too_long||skips?UB_LIMIT:UB_OK;
-}
-/* the flat view's order */
-static int path_compare(const char *a,const char *b) {
- while(*a && *a==*b){a++;b++;}
- return (int)(unsigned char)*a-(int)(unsigned char)*b;
-}
-/* Files only: by name without ASCII case, then by the whole path. */
-static int flat_before(const struct ub_item *a,const struct ub_item *b) {
- int c=name_compare(a->name,b->name);
- return c<0 || (c==0 && path_compare(a->path,b->path)<0);
+ return list->stopped||too_long||skips?UB_LIMIT:UB_OK;
 }
 /* The flat walk (UB_OP_LIST_FLAT): every subtitle file on the stick, found breadth-first in /mnt/usb and folders
  * up to UB_FLAT_DEPTH below it, one folder per slice; the folders still to read wait in io.flat_dirs and the
  * list grows in place. Bounded so that a large stick costs at most about as much as a few full folder
- * listings: more than UB_MAX_ITEMS files, UB_FLAT_DIRS folders or UB_FLAT_ENTRIES entries in all ends it
+ * listings: more than UB_FLAT_ITEMS files, UB_FLAT_DIRS folders or UB_FLAT_ENTRIES entries in all ends it
  * (FLAT_TOO_MANY) and the menu gets the folder listing instead. */
-static void flat_begin(struct ub_catalogue *list){
- zero(list,sizeof(*list));copy(list->dir,"/mnt/usb",sizeof(list->dir));list->kind=UB_LIST_FLAT;
+static int flat_begin(struct ub_catalogue *list){
+ zero(list,sizeof *list);copy(list->dir,"/mnt/usb",sizeof(list->dir));list->kind=UB_LIST_FLAT;
  io.head=0;io.tail=1;io.files=io.entries=io.too_long=io.skipped=io.unsearched=0;io.too_many=0;
  copy(io.flat_dirs[0],"/mnt/usb",UB_PATH_BYTES);io.flat_level[0]=0;
+ return list_begin(list);
 }
 /* one folder of the walk: FLAT_MORE, FLAT_TOO_MANY, or the walk's result (sorted, its message) */
 static int flat_folder(struct ub_catalogue *list,struct pick_scan *ps){
@@ -304,7 +296,7 @@ static int flat_folder(struct ub_catalogue *list,struct pick_scan *ps){
    if(!kind)continue;
    if(!join(full,dir,name)){io.too_long=1;continue;}
    if(txt_name(name)){txt_keep(name,full);continue;}
-   if(io.files==UB_MAX_ITEMS){pick_saw(ps,0,ub_bd_ufs_closedir(handle));io.too_many=TOO_MANY_FILES;return FLAT_TOO_MANY;}
+   if(io.files==UB_FLAT_ITEMS){pick_saw(ps,0,ub_bd_ufs_closedir(handle));io.too_many=TOO_MANY_FILES;return FLAT_TOO_MANY;}
    zero(&item,sizeof item);item.kind=kind;
    if(kind==UB_KIND_AUDIO&&!audio_size(full,&item,ps)){io.skipped=1;continue;}
    copy_label(item.name,name,UB_NAME_BYTES);copy(item.path,full,UB_PATH_BYTES);
@@ -312,14 +304,14 @@ static int flat_folder(struct ub_catalogue *list,struct pick_scan *ps){
   }
   closed=ub_bd_ufs_closedir(handle);
   pick_saw(ps,rc,closed);
-  if(rc||closed){zero(list->items,sizeof(list->items));copy(list->message,"USB directory read failed",sizeof(list->message));return UB_IO_ERROR;}
+  if(rc||closed){copy(list->message,"USB directory read failed",sizeof(list->message));return UB_IO_ERROR;}
   if(io.txt.n&&(rc=io_file_init())!=0){pick_saw(ps,rc,0);io.skipped=1;}   /* as each probe before its open; none read: said */
   else for(uint32_t t=0;t<io.txt.n;t++){
    int v=txt_recognised(io.txt.it[t].path,ps);
    if(ps&&ps->close_failed)break;   /* the listing ends (chain_slice): no other file is opened */
    if(v==TXT_IO){io.skipped=1;continue;}   /* not known: left out, said */
    if(v!=TXT_MATCH)continue;
-   if(io.files==UB_MAX_ITEMS){io.too_many=TOO_MANY_FILES;return FLAT_TOO_MANY;}
+   if(io.files==UB_FLAT_ITEMS){io.too_many=TOO_MANY_FILES;return FLAT_TOO_MANY;}
    list->items[io.files++]=io.txt.it[t];
   }
   if(io.txt.left)io.skipped=1;
@@ -337,16 +329,16 @@ static int flat_folder(struct ub_catalogue *list,struct pick_scan *ps){
 static int pick_attached(struct ub_ufs_media *m) {
  return ub_ident_sysfs(PICK_ROOT,m)==UB_IDENT_READABLE&&ub_bd_ufs_mediainfo("/mnt/usb",io.pick_mediainfo)==0;
 }
-/* The folder fallback's line (bdplay's words alone): why one list could not hold the stick, then
- * the folder's own line when that listing is itself partial (it stays UB_LIMIT); written into the cell's list and
- * published with it (io.msg). */
+/* A listing that stopped says so first: the end of a long line is cut off on the screen. */
 static void fallback_said(struct ub_catalogue *out,int rc){
+ const char *why=io.too_many==TOO_MANY_FILES?(audio_listing()?"More than 64 audio files: showing folders":FLAT_FILES_WORDS):
+                 io.too_many==TOO_MANY_ENTRIES?FLAT_ENTRIES_WORDS:FLAT_FOLDERS_WORDS;
  char own[sizeof out->message];unsigned long k;
  copy(own,out->message,sizeof own);
- copy(out->message,io.too_many==TOO_MANY_FILES?(audio_listing()?"More than 64 audio files: showing folders":FLAT_FILES_WORDS):io.too_many==TOO_MANY_ENTRIES?FLAT_ENTRIES_WORDS:FLAT_FOLDERS_WORDS,sizeof out->message);
+ copy(out->message,out->stopped?own:why,sizeof out->message);
  if(rc==UB_LIMIT){
   k=length(out->message,sizeof out->message);copy(out->message+k,"; ",sizeof out->message-k);
-  k=length(out->message,sizeof out->message);copy(out->message+k,own,sizeof out->message-k);
+  k=length(out->message,sizeof out->message);copy(out->message+k,out->stopped?why:own,sizeof out->message-k);
  }
  io.msg=out->message;out->kind=UB_LIST_FALLBACK;
 }
@@ -360,7 +352,7 @@ static int chain_slice(struct ub_catalogue *out){
  switch(io.stage){
  case ST_LIST:rc=scan_catalogue(io.arg,out,&io.ps);break;
  case ST_FLAT:
-  if(!io.head&&!io.tail)flat_begin(out);
+  if(!io.head&&!io.tail&&(rc=flat_begin(out))!=UB_OK)break;
   rc=flat_folder(out,&io.ps);
   if(rc==FLAT_MORE){more=1;break;}
   if(rc==FLAT_TOO_MANY){io.stage=ST_FLAT_FALLBACK;more=1;}
@@ -385,9 +377,10 @@ static int chain_slice(struct ub_catalogue *out){
  default:rc=scan_catalogue("/mnt/usb",out,&io.ps);break;
  }
  if(io.ps.close_failed){   /* an error publishes an empty list with its own line, whatever the slice had built */
-  zero(out->items,sizeof out->items);out->count=0;out->kind=UB_LIST_FOLDER;io.msg=0;
+  out->count=0;out->kind=UB_LIST_FOLDER;io.msg=0;
   copy(out->message,"USB read failed",sizeof out->message);io.rc=UB_IO_ERROR;return 1;
  }
+ if(rc==PICK_NOMEM){io.rc=UB_IO_ERROR;return 1;}
  if(more)return 0;
  io.rc=rc;
  if(io.ps.transient&&!io.pass){   /* once more from scratch: a fresh list, new holds, the same first identity */
@@ -576,7 +569,7 @@ void ub_io_list_done(void){
 #ifdef UB_HOST_TEST
 /* tests: the whole flat walk at once (its slices back to back, no lock, no bracket) */
 static int scan_flat(struct ub_catalogue *list,struct pick_scan *ps){
- int rc;io.head=io.tail=0;flat_begin(list);
+ int rc;io.head=io.tail=0;if((rc=flat_begin(list))!=UB_OK)return rc;
  do rc=flat_folder(list,ps);while(rc==FLAT_MORE);
  return rc;
 }
@@ -600,7 +593,7 @@ void ub_io_test_reset(void){
  ub_test_io_thread_stop();
  list_close();
  if(ioqs.wake.fd>=0)close(ioqs.wake.fd);
- io=(struct ub_io_ctx){0};ioq=(struct ub_io_q){0};
+ io=(struct ub_io_ctx){.rows=io.rows};ioq=(struct ub_io_q){0};
  ioqs=(struct ub_io_start){PTHREAD_MUTEX_INITIALIZER,{-1,0}};
  io_test_mode=IO_AUTO;ub_io_test_seam=0;io_test_no_eventfd=0;
 }
