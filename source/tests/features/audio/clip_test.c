@@ -34,7 +34,7 @@ struct syn {
  uint32_t n_pi;
  uint32_t in[300], out[300];
  uint8_t cc[300], still[300], angles[300], n_audio[300];
- uint32_t n_sp, commentary;
+ uint32_t n_sp, commentary, picture;
  uint8_t sp_type[8], sp_count[8];
  uint32_t n_marks;
  uint32_t n_ext;
@@ -78,14 +78,25 @@ static uint32_t mk_mpls(const struct syn *s, uint8_t *buf) {
   w8(0); w8(s->still[k]); w16(0);
   if (s->angles[k] > 1) { w8(s->angles[k]); w8(0); for (j = 1; j < s->angles[k]; j++) { wraw("00099", 5); wraw("M2TS", 4); w8(0); } }
   stn_len = wp; w16(0); w16(0);
-  w8(1); w8(s->n_audio[k]); w8(2); w8(1); w8(s->commentary); w8(0); w8(0); for (j = 0; j < 5; j++) w8(0);
+  unsigned commentary = s->commentary && s->n_audio[k];
+  w8(1); w8(s->n_audio[k]); w8(2); w8(1); w8(commentary); w8(s->picture); w8(0); for (j = 0; j < 5; j++) w8(0);
   w_entry(0x1011, 0x1b, "", 0);
   for (j = 0; j < s->n_audio[k]; j++) w_entry(0x1100 + j, 0x81, "eng", 1);
   w_entry(0x1200, 0x90, "eng", 0); w_entry(0x1201, 0x90, "fra", 0);
   w_entry(0x1400, 0x91, "eng", 0);
-  if (s->commentary) { /* secondary 1 allowed alongside primaries 1 and 2 */
-   w_entry(0x1a00,0xa1,"fra",1);
+  if (commentary) { /* secondary 1 allowed alongside primaries 1 and 2 */
+   if (s->picture) {
+    w8(9); w8(3); w8(0); w16(0x1a00); w32(0); w8(0);
+    w8(5); w8(0xa2); w8(0x31); wraw("eng",3);
+   } else w_entry(0x1a00,0xa1,"fra",1);
    w8(2); w8(0); w8(1); w8(2);
+  }
+  if (s->picture) {
+   w8(9); w8(3); w8(0); w16(0x1b00); w32(0); w8(0);
+   w8(5); w8(0x1b); w8(0x21); w8(0); w16(0);
+   w8(commentary); w8(0);
+   if (commentary) { w8(1); w8(0); }
+   w16(0);
   }
   wpatch16(stn_len, (uint32_t)(wp - stn_len - 2));
   wpatch16(pi_len, (uint32_t)(wp - pi_len - 2));
@@ -213,14 +224,14 @@ static void check_reserves(const uint8_t *b, uint32_t n, const struct ub_clip_mp
  CHECK(mq.n_pi == orig->n_pi && mq.n_sp == orig->n_sp + 2u && mq.n_spi == orig->n_spi + 2u * orig->n_pi);
  for (k = 0; k < mq.n_pi; k++) {
   const struct ub_clip_pi *p = &mq.pi[k];
-  CHECK(p->in == orig->pi[k].in && p->out == orig->pi[k].out && p->cc == orig->pi[k].cc && p->n_audio == orig->pi[k].n_audio + 2u);
+  CHECK(p->in == orig->pi[k].in && p->out == orig->pi[k].out && p->cc == orig->pi[k].cc && p->n_audio == orig->n_max + 2u);
   ub_gr_read(&g, b, n);
-  ub_gr_seek(&g, p->ins - 32u);
-  for (r = 0; r < 2; r++) {
+  ub_gr_seek(&g, p->ins - 16u * (p->n_audio - orig->pi[k].n_audio));
+  for (r = orig->pi[k].n_audio; r < p->n_audio; r++) {
    struct ub_clip_stn_audio a;
    memset(&a, 0, sizeof a);
    ub_clip_gr_stn_audio(&g, &a);
-   CHECK(!g.bad && a.type == 2 && a.sp == orig->n_sp + r && a.sub_clip == 0 && a.pid == 0x1100);
+   CHECK(!g.bad && a.type == 2 && a.sp == orig->n_sp + (r == p->n_audio - 1u) && a.sub_clip == 0 && a.pid == 0x1100);
    CHECKF(a.coding == 0x83 && a.presentation == 3 && a.fs == 1 && !memcmp(a.lang, "und", 3), "reserve %u: coding %#x presentation %u fs %u", r, a.coding, a.presentation, a.fs);
   }
  }
@@ -255,15 +266,15 @@ static void check_reserves(const uint8_t *b, uint32_t n, const struct ub_clip_mp
 /* the composed file minus the inserted bytes, with the original lengths, counts and addresses, is the original */
 static int strip_equal(const uint8_t *orig, uint32_t n, const struct ub_clip_mpls *m, const uint8_t *comp, uint32_t cn) {
  static uint8_t back[1u << 20];
- uint32_t o = 0, c = 0, k, at;
+ uint32_t o = 0, c = 0, k, added = 0;
  /* copy comp to back skipping the inserted ranges, which sit at known places */
- at = 0;
  for (k = 0; k < m->n_pi; k++) {
-  uint32_t ins_c = m->pi[k].ins + 32u * k;                 /* in comp */
-  memcpy(back + o, comp + c, ins_c - c); o += ins_c - c; c = ins_c + 32u;
+  uint32_t ins_c = m->pi[k].ins + added, extra = 16u * (m->n_max + 2u - m->pi[k].n_audio);
+  added += extra;                 /* in comp */
+  memcpy(back + o, comp + c, ins_c - c); o += ins_c - c; c = ins_c + extra;
  }
  {
-  uint32_t sp_c = m->sp_end + 32u * m->n_pi;
+  uint32_t sp_c = m->sp_end + added;
   memcpy(back + o, comp + c, sp_c - c); o += sp_c - c; c = sp_c + 2u * (10u + 30u * m->n_pi);
  }
  memcpy(back + o, comp + c, cn - c); o += cn - c;
@@ -277,7 +288,6 @@ static int strip_equal(const uint8_t *orig, uint32_t n, const struct ub_clip_mpl
   memcpy(back + m->pi[k].stn, orig + m->pi[k].stn, 2);
   back[m->pi[k].stn + 5] = orig[m->pi[k].stn + 5];
  }
- (void)at;
  return !memcmp(back, orig, n);
 }
 
@@ -360,8 +370,7 @@ static void h1_nd_max30(void) {
  }
 }
 
-/* No audio in any PlayItem takes precedence over other refusal reasons. If only some PlayItems have
- * disc audio, the counts disagree and the parser reports UB_CLIP_R_PI_AUDIO. */
+/* No audio in any PlayItem takes precedence over other refusal reasons. */
 static void h1_nd0_refused(void) {
  struct syn s;
  uint32_t n, cn, P;
@@ -372,7 +381,7 @@ static void h1_nd0_refused(void) {
  syn_basic(&s, 3, 0); s.sp_type[0] = 2; CHECK(elig(&s) == UB_CLIP_R_NO_AUDIO);         /* also a refused SubPath */
  syn_basic(&s, 3, 0); s.n_ext = 1; s.ext_id[0][0] = 2; s.ext_id[0][1] = 1; CHECK(elig(&s) == UB_CLIP_R_NO_AUDIO);
  syn_basic(&s, 3, 0); s.still[1] = 1; CHECK(elig(&s) == UB_CLIP_R_NO_AUDIO);
- syn_basic(&s, 3, 0); s.n_audio[2] = 1; CHECK(elig(&s) == UB_CLIP_R_PI_AUDIO);
+ syn_basic(&s, 3, 0); s.n_audio[2] = 1; CHECK(elig(&s) == UB_CLIP_OK);
  syn_basic(&s, 3, 0); s.n_audio[0] = 1; CHECK(elig(&s) == UB_CLIP_R_PI_AUDIO);
  syn_basic(&s, 1, 1); CHECK(elig(&s) == UB_CLIP_OK);
  /* the composer refuses it on its own as well */
@@ -381,7 +390,74 @@ static void h1_nd0_refused(void) {
  CHECK(ub_clip_mpls_parse(big_a, n, &mp) == 0 && ub_clip_mpls_compose(big_a, &mp, 90000, big_b, sizeof big_b, &cn) != 0);
 }
 
-/* equal 31 is a capacity refusal, unequal counts are R_PI_AUDIO */
+static void filled_size(void) {
+ struct syn s;
+ syn_basic(&s, 2, 30); s.cc[1] = 1; s.n_audio[0] = 0;
+ CHECK(!elig(&s) && mp.n_fill == 30 && mp.n_max == 30);
+ uint32_t size = mp.size, cn, extra = 20 + 92*2 + 16*30;
+ CHECK(ub_clip_mpls_composed_size(&mp) == size + extra);
+ CHECK(ub_clip_mpls_compose(big_a,&mp,90000,big_b,size+extra-1,&cn) == UB_CLIP_R_SIZE);
+ mp.size = UB_CLIP_MPLS_MAX - extra;
+ CHECK(!ub_clip_mpls_eligible(&mp));
+ mp.size++;
+ CHECK(ub_clip_mpls_eligible(&mp) == UB_CLIP_R_SIZE);
+ mp.size = size;
+ mp.pi[0].len = 65535 - 512;
+ CHECK(!ub_clip_mpls_eligible(&mp));
+ mp.pi[0].len++;
+ CHECK(ub_clip_mpls_eligible(&mp) == UB_CLIP_R_SIZE);
+ mp.pi[0].len--;
+ mp.pi[0].stn_len = 65535 - 511;
+ CHECK(ub_clip_mpls_eligible(&mp) == UB_CLIP_R_SIZE);
+}
+
+static void stable_slots(void) {
+ struct syn s;
+ for (unsigned i=0; i<3; i++) {
+  unsigned n, cn;
+  syn_basic(&s, i == 2 ? 255 : 2, i ? 30 : 2);
+  s.n_sp = 0;
+  s.n_audio[i == 1] = i ? 0 : 1;
+  s.cc[1] = 1;
+  n = mk_mpls(&s,big_a);
+  CHECK(!compose(big_a,n,&mp,90000,big_b,&cn));
+  check_reserves(big_b,cn,&mp,90000);
+  CHECK(strip_equal(big_a,n,&mp,big_b,cn));
+ }
+}
+
+static void pip_marker(void) {
+ struct syn s;
+ syn_basic(&s,3,2);
+ s.n_ext = 1; s.ext_id[0][0] = 1; s.ext_id[0][1] = 1;
+ s.sp_type[0] = 7; s.picture = 1;
+ CHECK(!elig(&s));
+ s.commentary = 1;
+ CHECK(!elig(&s));
+ for (unsigned i=1; i<=2; i++) {
+  s.ext_id[0][0] = 2; s.ext_id[0][1] = i;
+  CHECK(elig(&s) == UB_CLIP_R_EXT);
+ }
+ s.ext_id[0][0] = s.ext_id[0][1] = 1;
+ for (unsigned i=0; i<6; i++) {
+  s.sp_type[0] = (uint8_t[]){2,4,5,6,8,9}[i];
+  CHECK(elig(&s) == UB_CLIP_R_SUBPATH);
+ }
+}
+
+static void joins(void) {
+ struct syn s;
+ for (unsigned cc=5; cc<=6; cc++) {
+  syn_basic(&s,3,2); s.cc[1] = cc;
+  CHECK(!elig(&s));
+  s.n_audio[1] = 1;
+  CHECK(elig(&s) == UB_CLIP_R_PI_AUDIO);
+  s.cc[1] = 1;
+  CHECK(!elig(&s));
+ }
+}
+
+/* A count change within a seamless range takes precedence over capacity. */
 static void h1_nd_31_equal(void) {
  struct syn s;
  syn_basic(&s, 4, 31);
@@ -411,7 +487,7 @@ static void mpls_eligibility(void) {
   CHECKF(elig(&s) == ((t == 3 || t == 7 || t == 10) ? UB_CLIP_OK : UB_CLIP_R_SUBPATH), "SubPath type %u", t);
  }
  syn_basic(&s, 2, 2); s.n_ext = 1; s.ext_id[0][0] = 2; s.ext_id[0][1] = 1; CHECK(elig(&s) == UB_CLIP_R_EXT);
- syn_basic(&s, 2, 2); s.n_ext = 2; s.ext_id[1][0] = 1; s.ext_id[1][1] = 1; s.ext_id[0][0] = 3; s.ext_id[0][1] = 5; CHECK(elig(&s) == UB_CLIP_R_EXT);
+ syn_basic(&s, 2, 2); s.n_ext = 2; s.ext_id[1][0] = 1; s.ext_id[1][1] = 1; s.ext_id[0][0] = 3; s.ext_id[0][1] = 5; CHECK(elig(&s) == UB_CLIP_OK);
  syn_basic(&s, 2, 2); s.still[1] = 1; CHECK(elig(&s) == UB_CLIP_R_PI_STILL);
  syn_basic(&s, 255, 1); CHECK(elig(&s) == UB_CLIP_R_PI_COUNT);   /* 1 + 510 > 510 */
  syn_basic(&s, 255, 1); s.n_sp = 0; CHECK(elig(&s) == UB_CLIP_OK);
@@ -1483,7 +1559,7 @@ static int do_compose(const char *in, const char *out, uint32_t first) {
  if (r) { printf("refused %d\n", r); return 0; }
  if (dump_file(out, big_b, cn)) return 2;
  CHECK(ub_clip_mpls_geoms(&mp, g) == 0);
- printf("ok %u %u %u %u\n", mp.n_pi, mp.pi[0].n_audio, mp.n_sp, first);
+ printf("ok %u %u %u %u\n", mp.n_pi, mp.n_max, mp.n_sp, first);
  for (k = 0; k < mp.n_pi; k++) printf("clip %u %u %u %u %u\n", k, g[k].in, g[k].out, g[k].units, g[k].segs);
  return failures ? 1 : 0;
 }
@@ -1492,9 +1568,20 @@ static int do_dump(const char *dir) {
  struct syn s;
  char path[512];
  uint32_t i, n, cn, k;
- for (i = 0; i < 6; i++) {
+ for (i = 0; i < 9; i++) {
   uint32_t P = i == 0 ? 1 : i == 1 ? 3 : i == 2 ? 255 : i == 3 ? 12 : i == 4 ? 2 : 5;
   syn_basic(&s, P, i == 4 ? 30 : 1 + i);
+  if (i >= 7) {
+   s.picture = 1; s.commentary = i == 8;
+   s.sp_type[0] = 7; s.sp_count[0] = P;
+   memcpy(s.n_audio,(uint8_t[]){3,3,2,2,3},5);
+   s.cc[4] = 1;
+  }
+  if (i == 6) {
+   s.n_sp = 0;
+   memcpy(s.n_audio,(uint8_t[]){6,2,0,6,0},5);
+   memset(s.cc,1,5);
+  }
   if (i == 5) s.commentary = 1;
   if (i == 3) for (k = 0; k < P; k += 3) s.angles[k] = 3;
   if (i == 5) { s.n_sp = 2; s.sp_type[1] = 7; s.sp_count[1] = 1; s.n_ext = 1; s.ext_id[0][0] = 3; s.ext_id[0][1] = 5; s.pad_after_pl = 3; }
@@ -1517,7 +1604,7 @@ static int do_dump(const char *dir) {
     printf("clpi syn%u %u %u %u %u %u\n", i, k, g[k].in, g[k].out, g[k].units, g[k].segs);
    }
   }
-  printf("syn%u %u %u %u %u\n", i, mp.n_pi, mp.pi[0].n_audio, mp.n_sp, 90000u + 600u * i);
+  printf("syn%u %u %u %u %u\n", i, mp.n_pi, mp.n_max, mp.n_sp, 90000u + 600u * i);
  }
  return 0;
 }
@@ -1531,6 +1618,10 @@ int main(int argc, char **argv) {
  UB_CASE("mpls", mpls_roundtrip);
  UB_CASE("mpls", mpls_marks_preserved);
  UB_CASE("mpls", mpls_reserves_truehd20);
+ UB_CASE("mpls", filled_size);
+ UB_CASE("mpls", stable_slots);
+ UB_CASE("mpls", joins);
+ UB_CASE("mpls", pip_marker);
  UB_CASE("mpls", h1_nd_max30);
  UB_CASE("mpls", h1_nd0_refused);
  UB_CASE("mpls", h1_nd_31_equal);

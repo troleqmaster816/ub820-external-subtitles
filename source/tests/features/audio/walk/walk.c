@@ -154,7 +154,7 @@ static uint32_t lst2(uint32_t n) {
 
 /* the film's PlayItems (WALK_PI "600_0.7n_7200": seconds, n: not seamless), each on its own time axis, as stock's loader walks them:
  * its thread reads one element at a time, opens two ahead and keeps two behind (0x145828), goes on to the next at the end of one */
-static int PN;
+static int PN, silent_item;
 static double PF[300], PD[300];
 static struct ub_clip_geom PG[UB_CLIP_PI_MAX];
 static int item_at(double f) {
@@ -332,7 +332,13 @@ static int sel(uint32_t s, const struct ub_aud_fence *f, uint32_t *r) {
  *r = 0;
  return 0;
 }
-static const struct ub_aud_stock K = {.lock = lk,
+static int walk_return_to(uint32_t epoch, uint32_t saved) {
+ uint64_t s = __atomic_load_n(&aud.host.projection,__ATOMIC_ACQUIRE);
+ uint32_t pl = 1, k = item_at(movie());
+ uint8_t primary = 0; /* Every voiced part has the full disc table, so no PSR fallback. */
+ return ub_ah_return_to(&aud.host,s,epoch,saved,&pl,&k,&primary);
+}
+static const struct ub_aud_stock K = {.return_to = walk_return_to, .lock = lk,
                                       .unlock = ul,
                                       .loader_mutex = lm,
                                       .reader_mutex = rm,
@@ -634,7 +640,7 @@ static void *listener(void *x) {
   double f = movie();
   int k;
   if (paused || rate != 1) continue;
-  if (cur_idx < DISC && !changing) k = 0, snprintf(b, sizeof b, "disc");
+  if (cur_idx < DISC && !changing && item_at(movie()) != silent_item) k = 0, snprintf(b, sizeof b, "disc");
   else {
    int real = 0;
    if (ours && st.chunks) {
@@ -698,6 +704,7 @@ static int walk(int c, char **v) {
  memcpy(mp.version, "0300", 4);
  {
   char *q = getenv("WALK_PI");
+  silent_item = (int)E("WALK_SILENT",-1);
   double f = 0;
   if (!q) q = "7200";
   while (*q) {
@@ -709,13 +716,15 @@ static int walk(int c, char **v) {
    p->in = PN ? 45000u * (600 + 37 * PN) + (PN % 3) * 7u : 13500;
    p->out = p->in + (uint32_t)(d * 45000);
    p->cc = PN ? cc : 1;
-   p->n_audio = DISC;
+   p->n_audio = PN == silent_item ? 0 : DISC;
+   mp.n_fill += DISC - p->n_audio;
    PF[PN] = f;
    PD[PN] = (p->out - p->in) / 45000.;
    f += PD[PN];
    PN++;
   }
   mp.n_pi = PN;
+  mp.n_max = DISC;
  }
  if (ub_clip_mpls_geoms(&mp, mg) || !memcpy(PG, mg, sizeof PG) || ub_aud_load_commit(&aud, &mp, mg, ub_aud_names_find(&aud, 2), 7, 1) == UB_AUD_NONE) {
   SAY("no load");

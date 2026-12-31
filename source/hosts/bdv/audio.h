@@ -192,6 +192,8 @@ struct ub_aud_stock {
  enum ub_bdv_avl (*avl_relaxed)(void);
  int (*avl_running)(void);
  void (*set_wedged)(int on);             /* the gate's WEDGED latch: no Helper MM request while set */
+ /* Current authored destination, 0 if none here, -1 if the scope cannot be verified. */
+ int (*return_to)(uint32_t epoch, uint32_t saved);
  /* The gated select: ub_bdv_mm_enter(SELECT), then API_ProcessUserEvent 0x640b4 (MM id, 0x10, keytype 1: the AUDIO key's
   * press, {stream, 0}) for the 1-based stream, then the leave. 0 and *rc the call's return, -1 when the gate refused
   * (nothing selected), 1 when the fence failed with MMEX held, just before the request (ub_aud_fence_holds: nothing
@@ -303,7 +305,7 @@ struct ub_aud_seg { uint32_t in, out; uint64_t f, base; };
 
 struct ub_aud_load {
  uint8_t state;                          /* UB_AUD_LOAD_* */
- uint8_t n_d;                            /* the disc's primary audio count: reserves are getter indices n_d, n_d + 1 */
+ uint8_t n_d;                            /* maximum primary count: reserves are getter indices n_d, n_d + 1 */
  uint16_t n_pi;                          /* P */
  uint32_t first;                         /* clip name of (reserve 0, PlayItem 0): first + r * P + k */
  uint32_t seq, mm_id, disc;

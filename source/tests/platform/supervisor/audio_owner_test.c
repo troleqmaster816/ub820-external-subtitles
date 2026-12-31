@@ -5,6 +5,8 @@ static int plan_library(struct ub_plan_builder *,const char *,const char *);
 #define ub_premain_module plan_library
 #include "features/audio/module.c"
 #undef ub_premain_module
+int ub_config_started(void) { return 1; }
+int ub_module_enabled(const char *id) { return !strcmp(id,ub_module_external_audio.id) && ub_module_external_audio.enabled; }
 #define UB_CASE_TEST "audio_owner_test"
 #include "tests/ub_test_case.h"
 static int failures;

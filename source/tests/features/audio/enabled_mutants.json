@@ -1,0 +1,124 @@
+{
+ "mutants": [
+  {
+   "name": "default_before_config",
+   "what": "External Audio counts as on before the settings file has been applied",
+   "job": "config_test",
+   "cases": [
+    "audio_startup"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/config.c",
+     "old": "return started&&m&&m->enabled;",
+     "new": "return m&&m->enabled;"
+    }
+   ]
+  },
+  {
+   "name": "clock_forgets_audio_off",
+   "what": "The clock's payload is not told that External Audio is off",
+   "job": "config_test",
+   "cases": [
+    "audio_switch"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/module.c",
+     "old": " if(!ub_module_enabled(\"external_audio\")&&ub_plan_param(b,\"ub_audio_off\",1))return 0;",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "clock_disables_by_default",
+   "what": "The clock's payload is told that External Audio is off although it is on",
+   "job": "config_test",
+   "cases": [
+    "audio_switch"
+   ],
+   "edits": [
+    {
+     "file": "features/subtitles/module.c",
+     "old": "!ub_module_enabled(\"external_audio\")&&ub_plan_param",
+     "new": "ub_plan_param"
+    }
+   ]
+  },
+  {
+   "name": "report_while_off",
+   "what": "A report from the player brings back a remembered track although External Audio is off",
+   "job": "audio_memory_test",
+   "cases": [
+    "module_off"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": " if (!ub_module_enabled(\"external_audio\")) return 0;",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "name": "playlist_while_off",
+   "what": "A playlist gets Helper's two tracks although External Audio is off",
+   "job": "audio_test",
+   "cases": [
+    "audio_disabled"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "int ub_bdv_audio_selected(void) {\n if (ub_audio_off) return 0;",
+     "new": "int ub_bdv_audio_selected(void) {"
+    }
+   ]
+  },
+  {
+   "name": "observer_while_off",
+   "what": "The audio controller starts although External Audio is off",
+   "job": "audio_test",
+   "cases": [
+    "audio_disabled"
+   ],
+   "edits": [
+    {
+     "file": "hosts/bdv/audio_loop.c",
+     "old": "int ub_bdv_audio_start(void) {\n if (ub_audio_off) return 0;",
+     "new": "int ub_bdv_audio_start(void) {"
+    }
+   ]
+  },
+  {
+   "name": "first_report_refused",
+   "what": "A report that arrives before the settings have been read is refused for good",
+   "job": "audio_walk",
+   "cases": [
+    "late_settings"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/engage_bus.c",
+     "old": "   if (op->op == UB_AUD_REPORT && !ub_config_started()) ub_bus_busy(ev->call,250);\n   else if (audio_request",
+     "new": "   if (audio_request"
+    }
+   ]
+  },
+  {
+   "name": "template_audio_ignored",
+   "what": "The [external_audio] section of the settings file has no effect",
+   "job": "config_test",
+   "cases": [
+    "shipped_config"
+   ],
+   "edits": [
+    {
+     "file": "platform/supervisor/config.c",
+     "old": "if(set)m->enabled=(int)v;",
+     "new": "if(set&&strcmp(id,\"external_audio\"))m->enabled=(int)v;"
+    }
+   ]
+  }
+ ]
+}

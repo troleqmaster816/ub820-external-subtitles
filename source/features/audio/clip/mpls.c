@@ -130,13 +130,18 @@ int ub_clip_mpls_parse(const uint8_t *b, uint32_t n, struct ub_clip_mpls *m) {
  ub_gr_zero(&g, 2);
  ub_gr_u16(&g, &m->n_pi);
  ub_gr_u16(&g, &m->n_sp);
+ m->counts_known = !g.bad;
  if (g.bad || !m->n_pi) return UB_CLIP_R_MALFORMED;
  if (m->n_pi > UB_CLIP_PI_MAX) { m->too_many_pi = 1; return UB_CLIP_OK; }
  for (k=0;k<m->n_pi;k++) {
   playitem(&g,&m->pi[k]);
+  if (g.bad) return UB_CLIP_R_MALFORMED;
+  m->parsed++;
+  if (m->pi[k].n_audio > m->n_max) m->n_max = m->pi[k].n_audio;
   if (!k) m->rate=m->pi[k].rate;
   else if (m->rate!=m->pi[k].rate) m->rate=0;
  }
+ for (k = 0; k < m->n_pi; k++) m->n_fill += m->n_max - m->pi[k].n_audio;
  for (k = 0; k < m->n_sp && !g.bad; k++) {
   struct ub_clip_sp h;
   uint8_t j;
@@ -176,7 +181,7 @@ int ub_clip_mpls_parse(const uint8_t *b, uint32_t n, struct ub_clip_mpls *m) {
     ub_gr_u16(&g, &id1); ub_gr_u16(&g, &id2); ub_gr_u32(&g, &at); ub_gr_u32(&g, &n2);
     /* relative to ExtensionData's first byte, inside it */
     if (at < 4 || at > len + 4u || n2 > len + 4u - at) g.bad = 1;
-    if ((id1 == 1 && id2 == 1) || (id1 == 2 && (id2 == 1 || id2 == 2))) m->ext_refused = 1;
+    if (id1 == 2 && (id2 == 1 || id2 == 2)) m->ext_refused = 1;
    }
    /* the data blocks start after the entry directory and inside ExtensionData */
    if (ne && (dbs < 12u + 12u * ne || dbs > len + 4u)) g.bad = 1;
@@ -191,17 +196,16 @@ int ub_clip_mpls_eligible(const struct ub_clip_mpls *m) {
  /* out-of-mux SubPaths that would share Loader 1 or that Helper does not examine (TextST 4, audio 2/5,
   * async PiP 6) and the stereoscopic ones (8, 9); bit 0 marks a type beyond 15 */
  const uint16_t refused = 1u << 0 | 1u << 2 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 8 | 1u << 9;
- uint32_t k, n_d;
+ uint32_t k;
  if (m->too_many_pi) return UB_CLIP_R_PI_COUNT;
  /* Reject playlists without disc audio before adding reserves that could become the only streams. */
- for (k = 0; k < m->n_pi && !m->pi[k].n_audio; k++) {}
- if (k == m->n_pi) return UB_CLIP_R_NO_AUDIO;
+ if (!m->n_max) return UB_CLIP_R_NO_AUDIO;
  if (m->sp_types & refused) return UB_CLIP_R_SUBPATH;
  if (m->ext_refused) return UB_CLIP_R_EXT;
- n_d = m->pi[0].n_audio;
+ /* Stock 1.82/1.85 0xb9234 can register the last part's table for a whole seamless range. */
  for (k = 1; k < m->n_pi; k++)
-  if (m->pi[k].n_audio != n_d) return UB_CLIP_R_PI_AUDIO;
- if (n_d + UB_CLIP_RESERVES > UB_CLIP_AUDIO_MAX) return UB_CLIP_R_AUDIO_FULL;
+  if (m->pi[k].cc != 1 && m->pi[k].n_audio != m->pi[k-1].n_audio) return UB_CLIP_R_PI_AUDIO;
+ if (m->n_max + UB_CLIP_RESERVES > UB_CLIP_AUDIO_MAX) return UB_CLIP_R_AUDIO_FULL;
  /* stock's SubPlayItem pool; SubPath ids stay below 0xff */
  if (m->n_spi + UB_CLIP_RESERVES * m->n_pi > UB_CLIP_SPI_POOL || m->n_sp + UB_CLIP_RESERVES > 0xffu)
   return UB_CLIP_R_PI_COUNT;
@@ -211,7 +215,8 @@ int ub_clip_mpls_eligible(const struct ub_clip_mpls *m) {
   if (p->in >= p->out) return UB_CLIP_R_PI_GEOM;
   /* the SubPlayItem takes the PlayItem's connection; stock accepts 1, 5 and 6 there (0x0e3d48) */
   if (k && p->cc != 1 && p->cc != 5 && p->cc != 6) return UB_CLIP_R_MALFORMED;
-  if ((uint32_t)p->len + UB_CLIP_RESERVES * RESERVE_STN > 0xffffu || (uint32_t)p->stn_len + UB_CLIP_RESERVES * RESERVE_STN > 0xffffu)
+  uint32_t extra = (m->n_max + UB_CLIP_RESERVES - p->n_audio) * RESERVE_STN;
+  if (p->len + extra > 0xffffu || p->stn_len + extra > 0xffffu)
    return UB_CLIP_R_SIZE;
  }
  if (ub_clip_mpls_composed_size(m) > UB_CLIP_MPLS_MAX) return UB_CLIP_R_SIZE;
@@ -219,7 +224,7 @@ int ub_clip_mpls_eligible(const struct ub_clip_mpls *m) {
 }
 
 uint32_t ub_clip_mpls_composed_size(const struct ub_clip_mpls *m) {
- return m->size + UB_CLIP_RESERVES * (RESERVE_STN * m->n_pi + RESERVE_SP_HEAD + RESERVE_SPI * m->n_pi);
+ return m->size + RESERVE_STN * m->n_fill + UB_CLIP_RESERVES * (RESERVE_STN * m->n_pi + RESERVE_SP_HEAD + RESERVE_SPI * m->n_pi);
 }
 
 uint32_t ub_clip_name(uint32_t first, uint32_t n_pi, uint32_t r, uint32_t k) { return first + r * n_pi + k; }
@@ -253,7 +258,7 @@ int ub_clip_mpls_compose(const uint8_t *src, const struct ub_clip_mpls *m, uint3
  for (k = 0; k < m->n_pi; k++) {
   const struct ub_clip_pi *p = &m->pi[k];
   struct ub_gr_len pl, stn;
-  uint8_t n_a = (uint8_t)(p->n_audio + UB_CLIP_RESERVES);
+  uint8_t n_a = (uint8_t)(m->n_max + UB_CLIP_RESERVES);
   if (p->off != at) { w.bad = 1; break; }
   ub_gr_open(&w, 2, &pl);
   copy(&w, src, p->off + 2u, p->stn);
@@ -261,11 +266,12 @@ int ub_clip_mpls_compose(const uint8_t *src, const struct ub_clip_mpls *m, uint3
   copy(&w, src, p->stn + 2u, p->stn + STN_AUDIO_COUNT);
   ub_gr_u8(&w, &n_a);
   copy(&w, src, p->stn + STN_AUDIO_COUNT + 1u, p->ins);
-  for (r = 0; r < UB_CLIP_RESERVES; r++) {
+  /* Unselectable padding shares the first path. Only the last row names the second. */
+  for (r = p->n_audio; r < n_a; r++) {
    struct ub_clip_stn_audio a;
    memset(&a, 0, sizeof a);
-   a.type = 2;                                       /* out-of-mux, SubPath m + r, its clip entry 0 */
-   a.sp = (uint8_t)(m->n_sp + r);
+   a.type = 2;
+   a.sp = (uint8_t)(m->n_sp + (r == n_a - 1u));
    a.pid = UB_CLIP_PID;
    a.coding = UB_CLIP_DECL_CODING;
    a.presentation = UB_CLIP_DECL_PRESENTATION;

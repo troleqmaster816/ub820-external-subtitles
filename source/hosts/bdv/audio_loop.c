@@ -317,7 +317,10 @@ static void *audio_loop(void *arg) {
  return NULL;
 }
 
+/* Immutable plan binding for this instance, zero unless explicitly off. */
+uint32_t ub_audio_off;
 int ub_bdv_audio_selected(void) {
+ if (ub_audio_off) return 0;
  /* The PCE binding of a build every audio hook and binding is verified for: 1.82 0x89e594, 1.85 0x89e684 (same
   * code, data +0xf0). A variant added later for another build selects nothing until it is verified too. */
  uintptr_t b = (uintptr_t)ub_precision_pce_state;
@@ -327,6 +330,7 @@ int ub_bdv_audio_selected(void) {
 /* Once from the resident precision thread's startup, outside hook stacks.
  * Publish the immutable mode before the first ready flag. */
 int ub_bdv_audio_start(void) {
+ if (ub_audio_off) return 0;
  struct ub_bdv_audio *a = ub_bdv_audio();
  pthread_t thread;
  uint8_t expected = AH_NEW;

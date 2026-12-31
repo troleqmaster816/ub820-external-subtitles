@@ -4,6 +4,7 @@
 #ifndef UB_BDV_AUDIO_HOST_H
 #define UB_BDV_AUDIO_HOST_H
 #include "hosts/bdv/audio_apts.h"
+#include "features/audio/clip/mpls.h"
 
 struct ub_bdv_audio;
 struct ub_aud_plan;
@@ -52,6 +53,7 @@ struct ub_aud_host {
  /* Atomic projection of one composition. Only the API-locked decision writes the output bits.
   * call is the controller's single permission while it holds MMEX. mark belongs to the viewer's load. */
  uint64_t projection, call;
+ uint8_t tracks[2][1+UB_CLIP_PI_MAX]; /* epoch parity selects the bank. Length zero means uniform. */
  uint32_t mark, quick;
  uint8_t film;
  uint8_t program;    /* synchronous 0x93c6c -> 0xbab58 only, under PCE's API lock */
@@ -82,6 +84,30 @@ struct ub_aud_host {
  * five-digit playlist in 15..31, load epoch in the high word. */
 static inline uint64_t ub_ah_projection(uint32_t epoch, uint32_t pl, uint32_t count, uint32_t subs) {
  return (uint64_t)epoch<<32 | pl<<15 | subs<<7 | count<<2;
+}
+static inline uint32_t ub_ah_discs(uint64_t s) { return (s >> 2) & 31; }
+static inline uint32_t ub_ah_playlist(uint64_t s) { return (uint32_t)s >> 15; }
+static inline uint32_t ub_ah_parts(const struct ub_aud_host *h, uint64_t s) {
+ return __atomic_load_n(h->tracks[(s>>32)&1],__ATOMIC_ACQUIRE);
+}
+static inline uint32_t ub_ah_authored(const struct ub_aud_host *h, uint64_t s, uint32_t k) {
+ uint32_t len = ub_ah_parts(h,s);
+ if (!len) return ub_ah_discs(s);
+ return k < len ? __atomic_load_n(h->tracks[(s>>32)&1]+1+k,__ATOMIC_ACQUIRE) : 0;
+}
+/* The controller reads outside stock's playlist pin. Revalidate the snapshot
+ * after reading the part and PSR1, even when the answer would be silence. */
+static inline int ub_ah_return_to(const struct ub_aud_host *h, uint64_t s, uint32_t epoch, uint32_t saved,
+                                  volatile const uint32_t *pl, volatile const uint32_t *item, volatile const uint8_t *psr1) {
+ if (!ub_ah_discs(s) || epoch != s>>32) return -1;
+ if (ub_ah_parts(h,s)) {
+  uint32_t k = *item;
+  if (*pl != ub_ah_playlist(s) || k >= ub_ah_parts(h,s)) return -1;
+  uint32_t n = ub_ah_authored(h,s,k), current = *psr1;
+  if (*pl != ub_ah_playlist(s) || *item != k) return -1;
+  if (!saved || saved > n) saved = current <= n ? current : 0;
+ }
+ return epoch == __atomic_load_n(&h->projection,__ATOMIC_ACQUIRE)>>32 ? (int)saved : -1;
 }
 static inline uint32_t ub_ah_back(const struct ub_aud_host *h) {
  const struct ub_ac *c = &h->core;

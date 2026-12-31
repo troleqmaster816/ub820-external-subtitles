@@ -51,7 +51,11 @@ static struct ub_module *find_module(const char *id){
  for(struct ub_module *const *m=ub_modules;*m;m++)if(!strcmp((*m)->id,id))return *m;
  return 0;
 }
-int ub_module_enabled(const char *id){struct ub_module *m=find_module(id);return m&&m->enabled;}
+/* The bus already serves while the startup read is pending. A module's
+ * compiled default cannot authorize work before the file has been applied. */
+static int started;
+int ub_config_started(void){return started;}
+int ub_module_enabled(const char *id){struct ub_module *m=find_module(id);return started&&m&&m->enabled;}
 const struct ub_option *ub_option_find(const char *module,const char *key){
  struct ub_module *m=find_module(module);
  for(const struct ub_option *o=m?m->options:0;o&&o->key;o++)if(!strcmp(o->key,key))return o;
@@ -358,7 +362,7 @@ static const struct ub_store_domain config_domain={UB_STORE_D_CONFIG,UB_STORE_K_
 static char modules_text[UB_CONFIG_FILE_MAX+1],disc_text[UB_CONFIG_FILE_MAX+1],menu_text[UB_CONFIG_FILE_MAX+1];
 static size_t modules_n,disc_n,menu_n;
 static int modules_rc=-1,disc_rc=-1,menu_rc=-1;   /* 0 read, 1 absent, -1 not read */
-static int start_done,viewed,started;
+static int start_done,viewed;
 /* The generations the start-up read and the menu view were handed over on. What they gave
  * applies only while that generation is still the current one when the modules start: a stale view
  * makes the menu unknown again, and a read of another attachment is unknown, never absent. */

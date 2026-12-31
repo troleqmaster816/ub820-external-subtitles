@@ -153,6 +153,7 @@ int ub_mount_for(const char *path,char *line,size_t line_size);
 /* At start, before any module starts: the start-up read through engage's loop, until it settled
  * or its budget passed; then the files are applied. What was not read stays unknown. */
 void ub_config_load(void);
+int ub_config_started(void);   /* startup choices applied, including defaults for missing files */
 /* The menu configuration was read completely or confirmed absent at startup. */
 int ub_menu_known_at_start(void);
 /* The declared option of a module, or 0. */

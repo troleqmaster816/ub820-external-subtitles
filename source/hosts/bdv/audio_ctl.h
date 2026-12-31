@@ -92,6 +92,7 @@ int ub_ac_offer(struct ub_ac *c, enum ub_ac_action action, uint32_t back, uint32
 struct ub_ac_effect ub_ac_poll(struct ub_ac *c);
 void ub_ac_finish(struct ub_ac *c, enum ub_ac_outcome verdict);
 int ub_ac_bridge(struct ub_ac *c, uint32_t back);
+void ub_ac_retarget(struct ub_ac *c, uint32_t track);
 int ub_ac_land(struct ub_ac *c);
 int ub_ac_take(struct ub_ac *c, struct ub_ac_receipt *out);
 void ub_ac_failure(struct ub_ac *c, uint32_t epoch, uint32_t id, enum ub_ac_cause cause);

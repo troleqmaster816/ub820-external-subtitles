@@ -1433,6 +1433,11 @@ def mutate_main(opts):
  started=time.time()
  print(f"mutation run: {spec.get('title',spec_path.name)}: {len(muts)} mutants, {par} at once, scratch {work} and {wsl}",flush=True)
  try:
+  # config_test reads the public template beside source/. Stage only that file for the scratch trees.
+  if any('config_test' in members(m['job']) and (not m.get('cases') or 'shipped_config' in m['cases']) for m in muts):
+   template=Path('USB-CONTENTS/sub/modules.cfg')
+   (work/template).parent.mkdir(parents=True)
+   shutil.copyfile(ROOT.parent/template,work/template)
   clean=work/'clean';copy(clean)
   base={}
   def wsl_tree(i,dst,m):

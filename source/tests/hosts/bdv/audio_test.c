@@ -352,7 +352,7 @@ static const struct ub_aud_stock fake = { .lock = f_lock, .unlock = f_unlock, .l
                                           .avbuf_id = f_avbuf, .copy = f_copy, .type8 = f_type8, .now_ms = f_now, .wait = f_wait,
                                           .tid = f_tid, .loader_state = f_loader_state, .title_clock = f_title_clock,
                                           .pce_state = f_pce, .mixes = f_mixes, .off_speed = f_off_speed, .avl_state = f_avl_state, .avl_relaxed = f_avl_relaxed,
-                                          .avl_running = f_avl_running, .set_wedged = f_set_wedged, .select = f_select };
+                                          .avl_running = f_avl_running, .set_wedged = f_set_wedged, .return_to = return_to, .select = f_select };
 
 /* ---------------------------------------------------------------- a bound file: CBR AUs of 32 ms */
 
@@ -592,6 +592,7 @@ static uint32_t load(uint32_t P, uint32_t n_d) {
  memset(&mp, 0, sizeof mp);
  memcpy(mp.version, "0300", 4);
  mp.n_pi = (uint16_t)P;
+ mp.n_max = (uint8_t)n_d;
  for (k = 0; k < P; k++) { mp.pi[k].in = 45000u * 600u + 450000u * k; mp.pi[k].out = mp.pi[k].in + 45000u * 30u; mp.pi[k].n_audio = (uint8_t)n_d; }
  first = ub_aud_names_find(&aud, 2u * P);
  CHECK(!ub_clip_mpls_geoms(&mp, mg));
@@ -2439,7 +2440,7 @@ static void patch16(uint8_t *at, uint32_t v) { at[0] = (uint8_t)(v >> 8); at[1] 
 static void patch32(uint8_t *at, uint32_t v) { at[0] = (uint8_t)(v >> 24); at[1] = (uint8_t)(v >> 16); at[2] = (uint8_t)(v >> 8); at[3] = (uint8_t)v; }
 static void audio_entry(uint32_t pid) { w8(9); w8(1); w16(pid); w32(0); w16(0); w8(5); w8(0x81); w8(0x61); wraw("eng", 3); }
 /* a playlist of P PlayItems, n_d AC-3 streams each, no SubPath, no mark */
-static uint32_t mk_mpls(uint32_t P, uint32_t n_d) {
+static uint32_t mk_parts(uint32_t P, uint32_t n_d, uint32_t first) {
  uint8_t *pl_len;
  uint32_t k, j, pl, mark;
  wp = mpls_file;
@@ -2453,9 +2454,10 @@ static uint32_t mk_mpls(uint32_t P, uint32_t n_d) {
   for (j = 0; j < 8; j++) w8(0);
   w8(0); w8(0); w16(0);
   stn_len = wp; w16(0); w16(0);
-  w8(1); w8(n_d); w8(0); w8(0); w8(0); w8(0); w8(0); for (j = 0; j < 5; j++) w8(0);
+  uint32_t count = k ? n_d : first;
+  w8(1); w8(count); w8(0); w8(0); w8(0); w8(0); w8(0); for (j = 0; j < 5; j++) w8(0);
   w8(9); w8(1); w16(0x1011); w32(0); w16(0); w8(5); w8(0x1b); w8(0x61); w8(0); w16(0);
-  for (j = 0; j < n_d; j++) audio_entry(0x1100 + j);
+  for (j = 0; j < count; j++) audio_entry(0x1100 + j);
   patch16(stn_len, (uint32_t)(wp - stn_len - 2));
   patch16(pi_len, (uint32_t)(wp - pi_len - 2));
  }
@@ -2466,9 +2468,63 @@ static uint32_t mk_mpls(uint32_t P, uint32_t n_d) {
  return (uint32_t)(wp - mpls_file);
 }
 
+static uint32_t mk_mpls(uint32_t P, uint32_t n_d) { return mk_parts(P,n_d,n_d); }
+
 static uint8_t ifo_reader[0x10420];
 static uint8_t readback[1u << 20];
 static uint32_t read_fd(int fd) { uint32_t n = 0; ssize_t k; while ((k = read(fd, readback + n, sizeof readback - n)) > 0) n += (uint32_t)k; return n; }
+
+static void parts_log(void) {
+ char path[0x400] = "/mnt/odd/BDMV/PLAYLIST/00800.mpls";
+ reset();
+ ub_original_aud_ifo_open = o_ifo_open;
+ ub_aud_bind_vfs_open = v_open; ub_aud_bind_vfs_read = v_read; ub_aud_bind_vfs_close = v_close;
+ mpls_len = mk_parts(2,2,0);
+ orig_open_rc = 0;
+ ub_aud_set_inject(&aud,1);
+ unsigned first = log_at;
+ CHECK(!ub_hook_aud_ifo_open(ifo_reader,path,1) && aud.n_loads == 1);
+ close(*(int *)(ifo_reader + IFO_FD));
+ unsigned found = 0, counts_seen = 0;
+ for (; first < log_at; first++) {
+  found += !!strstr(log_ring[first&7],"2 parts, up to 2 disc audio streams");
+  counts_seen += !!strstr(log_ring[first&7],"pl=00800 P=2 M=0 k=0 n/cc=0/1,2/1 result=composed");
+ }
+ CHECK(found == 1 && counts_seen == 1 && aud.load[0].n_d == 2);
+}
+
+static void counts(void) {
+ struct ub_clip_mpls m;
+ uint32_t n = mk_parts(255,2,0);
+ CHECK(!ub_clip_mpls_parse(mpls_file,n,&m) && m.parsed==255);
+ unsigned before = log_at;
+ part_log(42,&m,"composed");
+ CHECK(log_at-before==16 && strstr(last_log,"pl=00042 P=255 M=0 k=240 n/cc="));
+ CHECK(strstr(last_log,"n/cc=2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1,2/1 result=composed"));
+ n = mk_parts(3,2,0);
+ CHECK(!ub_clip_mpls_parse(mpls_file,n,&m));
+ patch16(mpls_file+m.pi[1].off,65535);
+ CHECK(ub_clip_mpls_parse(mpls_file,n,&m) == UB_CLIP_R_MALFORMED);
+ part_log(2,&m,"malformed");
+ CHECK(strstr(last_log,"P=3 M=0 k=0 n/cc=0/1,...? result=malformed"));
+ CHECK(ub_clip_mpls_parse(mpls_file,4,&m) == UB_CLIP_R_MALFORMED);
+ part_log(2,&m,"malformed");
+ CHECK(strstr(last_log,"P=? M=? n/cc=? result=malformed"));
+ char path[0x400] = "/mnt/odd/BDMV/PLAYLIST/00800.mpls";
+ reset();
+ ub_original_aud_ifo_open = o_ifo_open;
+ ub_aud_bind_vfs_open = v_open; ub_aud_bind_vfs_read = v_read; ub_aud_bind_vfs_close = v_close;
+ ub_aud_set_inject(&aud,1);
+ mpls_len = mk_mpls(2,0);
+ orig_open_rc = 0;
+ CHECK(!ub_hook_aud_ifo_open(ifo_reader,path,1) && !aud.n_loads);
+ CHECK(strstr(log_ring[(log_at-2)&7],"pl=00800 P=2 M=0 k=0 n/cc=0/1,0/1 result=no disc audio"));
+ mpls_len = mk_mpls(2,2);
+ orig_open_rc = 0x55;
+ CHECK(ub_hook_aud_ifo_open(ifo_reader,path,1) == 0x55 && !aud.n_loads);
+ CHECK(strstr(last_log,"pl=00800 P=2 M=0 k=0 n/cc=2/1,2/1 result=stock open"));
+ orig_open_rc = 0;
+}
 
 static void h1_compose_and_clpi(void) {
  char path[0x400] = "/mnt/odd/BDMV/PLAYLIST/00800.mpls";
@@ -5685,6 +5741,22 @@ static void selection_by_binding(void) {
  }
  ub_precision_pce_state = hold;
 }
+/* Before the precision worker and then from that worker, on each supported build. */
+static void audio_disabled(void) {
+ volatile uint32_t *hold=ub_precision_pce_state;
+ char path[]="/mnt/odd/BDMV/PLAYLIST/00415.mpls";
+ ub_original_aud_ifo_open=o_ifo_open;
+ ub_audio_off=1;
+ for (int i=0;i<2;i++) {
+  ub_precision_pce_state=(volatile uint32_t *)(uintptr_t)(i ? 0x89e684u : 0x89e594u);
+  CHECK(!ub_bdv_audio_selected());
+  CHECK(!ub_hook_aud_ifo_open(ifo_reader,path,1) && *(int *)(ifo_reader+IFO_FD)==777);
+  CHECK(!boot_calls && !hold_steps && !last_log[0]);
+  CHECK(!ub_bdv_audio_start() && aud.host.running==AH_NEW && aud.ctl_fd==-1 && !aud.ready && !aud.io);
+ }
+ ub_audio_off=0;
+ ub_precision_pce_state=hold;
+}
 #include "tests/hosts/bdv/audio_host_test.h"
 
 /* What is left of the stick goes into the newest track's index first, then into the older one's. */
@@ -5970,6 +6042,7 @@ static void again_form(void) {
 int main(int argc, char **argv) {
  int threads_only = argc > 1 && !strcmp(argv[1], "--threads");
  host_trace = argc > 1 ? argv[1] : NULL;
+ if (!threads_only) UB_CASE(0, audio_disabled);
  UB_CASE(0, host_lifecycle);
  UB_CASE(0, sink_original);
  UB_CASE(0, sink_pcm);
@@ -5992,6 +6065,8 @@ int main(int argc, char **argv) {
  UB_CASE(0, again_candidate);
  UB_CASE(0, again_not_pcm); UB_CASE(0,again_form);
  UB_CASE(0, again_jump);
+ UB_CASE(0, silent_replace);
+ UB_CASE(0, silent_loss);
  UB_CASE(0, scan_newer);
  UB_CASE(0, scan_disc_jump);
  UB_CASE(0, scan_child_index);
@@ -6022,6 +6097,12 @@ int main(int argc, char **argv) {
   UB_CASE(0, host_jump_report);
   UB_CASE(0, host_latest);
   UB_CASE(0, host_fence);
+  UB_CASE(0, banks);
+  UB_CASE(0, resolver);
+  UB_CASE(0, crossed_cut);
+  UB_CASE(0, off_at_cut);
+  UB_CASE(0, long_tail);
+  UB_CASE(0, silent_tail_end);
   UB_CASE(0, host_dispatch);
   UB_CASE(0, busy_off_gate);
   UB_CASE(0, host_inner_guards);
@@ -6066,6 +6147,7 @@ int main(int argc, char **argv) {
   UB_CASE(0, tail_end);
   UB_CASE(0, start_chain);
   UB_CASE(0, dts_filter);
+  UB_CASE(0, commentary_route);
   UB_CASE(0, ac3_paused_off);
   UB_CASE(0, ac3_read_error);
   UB_CASE(0, wav_paused_off);
@@ -6238,6 +6320,8 @@ int main(int argc, char **argv) {
   UB_CASE(0, wtr_seek);
   UB_CASE(0, wtr_inert);
   UB_CASE(0, wtr_commit);
+  UB_CASE(0, parts_log);
+  UB_CASE(0, counts);
   UB_CASE(0, h1_compose_and_clpi);
   UB_CASE(0, no_hold_without_selection);
   UB_CASE(0, first_open_waits_for_inject);

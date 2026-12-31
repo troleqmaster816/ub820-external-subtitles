@@ -319,6 +319,10 @@ def walk(name, env, film, items, check, seed=5): WALKS[name] = (({**USUAL, **env
 
 
 # the track that plays goes on until the next one is ready, each has its own decoder and its own memory, and both come back
+walk('silent_successor', {'PI': '55_45n_60n', 'SILENT': 1}, 45, 'w8.wav@22 a.dts@22',
+     lambda e: plays(e) and e.said('External audio ended') and
+     [x for _,x in e.events if x.startswith('SELECT stream')] == ['SELECT stream 4','SELECT stream 5'])
+walk('late_settings', {'LATE_SETTINGS': 1}, 10.3, 'a.flac:pcm@10', lambda e: plays(e) and e.ours > 0)
 walk('pick_in_play', {}, 10.3, 'a.dts@10 a.flac:pcm@10 a.ogg:pcm@10', lambda e: plays(e) and quick(e) and e.disc < 3 and e.decoders == e.rings == 2)
 walk('two_cancelled', {}, 10.3, 'a.flac:pcm@10 a.ogg:pcm@.3 cancel@4 a.mp3:pcm@.3 cancel@4 a.m4a:pcm@14', lambda e: plays(e) and quick(e) and e.disc < 4)
 walk('list_read_long', {}, 10.3, 'a.flac:pcm@10 multi.mka@30 choose:3:pcm@10', lambda e: plays(e) and quick(e) and e.disc < 4)

@@ -58,6 +58,7 @@ int main(int argc,char **argv){
   const char *a=argv[i];
   if(!strncmp(a,"libev=",6))ub_plan_add_module(&b,"libev.so",ident(a+6),0,UB_PLAN_ROLE_LIBEV);
   else if(!strncmp(a,"libufs=",7))ub_plan_add_module(&b,"libufs.so",ident(a+7),0,UB_PLAN_ROLE_LIBUFS);
+  else if(!strcmp(a,"audio_off"))ub_plan_param(&b,"ub_audio_off",1);
   else if(!strncmp(a,"unit=",5)){
    const struct ub_payload *p=!strcmp(a+5,"precision")?&ub_payload_external_subtitles_precision_source:!strcmp(a+5,"engine")?&ub_payload_external_subtitles_engine:&ub_payload_ui_settings;
    const struct ub_payload_variant *v=&p->variants[variant<p->variant_count?variant:0];

@@ -25,7 +25,8 @@ Cases (UB820_TEST_CASE, comma-separated; empty: all; UB820_TEST_FAILFAST=1 stops
   synthetic   the dump's playlists: stock accepts the original with injection off and Helper's composition with
               injection on (the IFO open hook serves exactly clip_test's bytes, first name as asked); stock reads every PlayItem,
               disc STN entry, disc SubPath and SubPlayItem and mark of the composition as in the original; per
-              PlayItem, primary audio n_d + 1 and n_d + 2 are out-of-mux entries to SubPath m and m + 1, PID 0x1100,
+              PlayItem, primary audio n_d + 1 and n_d + 2 (n_d = the largest count of any PlayItem, shorter ones are
+              filled up with entries to SubPath m) are out-of-mux entries to SubPath m and m + 1, PID 0x1100,
               TrueHD (0x83) 2.0 (3) 48 kHz (1) "und"; SubPath m + r is type 5 with P SubPlayItems, the k-th on clip
               first + r*P + k, M2TS, connection 1 for k = 0 else the PlayItem's, IN/OUT/sync_start the PlayItem's,
               sync k; every dumped clip's information, of both reserves, served by the IFO open hook (the dump's bytes) and loaded
@@ -65,7 +66,7 @@ Cases (UB820_TEST_CASE, comma-separated; empty: all; UB820_TEST_FAILFAST=1 stops
               audio_hooks.c built for ARM (with tests/hosts/bdv/audio_stock_arm.c, which only sets their state), its addresses
               come from precision_source_hooks.json, for each firmware its own
 Exit 0 and a "passed" line; 1 with FAIL lines (a missing value is a failure, never a pass)."""
-import hashlib, io, json, os, struct, subprocess, sys
+import functools, hashlib, io, json, os, struct, subprocess, sys
 from pathlib import Path
 
 STACK, HEAP, TRAP, RET = 0x7f000000, 0x60000000, 0x5e000000, 0x5f000000
@@ -80,36 +81,42 @@ def fail(msg):
         print('FAIL clip_stock_parse: case %s: %s' % (CASE[0], msg))
 
 
+@functools.lru_cache(maxsize=2)
+def firmware_image(path):
+    """Decode each immutable ELF once. Every emulation still starts with fresh memory and CPU state."""
+    from elftools.elf.elffile import ELFFile
+    elf = ELFFile(io.BytesIO(Path(path).read_bytes()))
+    segments = tuple((s['p_vaddr'], s['p_memsz'], s.data()) for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD')
+    syms = elf.get_section_by_name('.dynsym')
+    imports = tuple((r['r_offset'], syms.get_symbol(r['r_info_sym']).name)
+                    for r in elf.get_section_by_name('.rel.plt').iter_relocations())
+    return segments, imports
+
+
 class Stock:
     """apl_bdv's PT_LOAD segments at their link addresses; PLT imports trapped to Python."""
 
     def __init__(self, path):
-        from elftools.elf.elffile import ELFFile
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_PROT_ALL, UC_HOOK_CODE
         from unicorn import arm_const as A
         self.A = A
-        data = Path(path).read_bytes()
-        elf = ELFFile(io.BytesIO(data))
+        segments, imports = firmware_image(path)
         uc = self.uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-        for s in elf.iter_segments():
-            if s['p_type'] != 'PT_LOAD':
-                continue
-            lo = s['p_vaddr'] & ~0xfff
-            hi = (s['p_vaddr'] + s['p_memsz'] + 0xfff) & ~0xfff
+        for addr, size, data in segments:
+            lo, hi = addr & ~0xfff, (addr + size + 0xfff) & ~0xfff
             uc.mem_map(lo, hi - lo, UC_PROT_ALL)
-            uc.mem_write(s['p_vaddr'], data[s['p_offset']:s['p_offset'] + s['p_filesz']])
+            uc.mem_write(addr, data)
         for base, size in ((STACK - 0x100000, 0x110000), (HEAP, HEAP_SIZE), (TRAP, 0x10000), (RET, 0x1000)):
             uc.mem_map(base, size, UC_PROT_ALL)
         uc.mem_write(RET, b'\xfe\xe7' * 8)
         uc.reg_write(A.UC_ARM_REG_C1_C0_2, uc.reg_read(A.UC_ARM_REG_C1_C0_2) | (0xf << 20))
         uc.reg_write(A.UC_ARM_REG_FPEXC, 0x40000000)
         self.imports = {}
-        dynsym = elf.get_section_by_name('.dynsym')
-        for i, r in enumerate(elf.get_section_by_name('.rel.plt').iter_relocations()):
+        for i, (offset, name) in enumerate(imports):
             t = TRAP + 4 * i
-            self.imports[t] = dynsym.get_symbol(r['r_info_sym']).name
-            uc.mem_write(r['r_offset'], struct.pack('<I', t))
-            uc.mem_write(t, b'\x1e\xff\x2f\xe1')            # bx lr (ARM): back to the caller after the trap
+            self.imports[t] = name
+            uc.mem_write(offset, struct.pack('<I', t))
+            uc.mem_write(t, b'\x1e\xff\x2f\xe1')
         self.unknown = set()
         uc.hook_add(UC_HOOK_CODE, self._trap, begin=TRAP, end=TRAP + 0xffff)
         self.mark = HEAP
@@ -413,6 +420,7 @@ def read_playlist(st, table, b):
 def check_composition(tag, orig, comp, first):
     """orig/comp: read_playlist views of the original and our composition (stock's reading of both)."""
     P, m = orig['n_pi'], orig['n_sp']
+    largest = max(c[1] for _, c in orig["stn"])
     if comp['n_pi'] != P or comp['n_sp'] != m + 2:
         return fail('%s: PlayList counts %s/%s, want %s/%s' % (tag, comp['n_pi'], comp['n_sp'], P, m + 2))
     for k in range(P):
@@ -420,21 +428,21 @@ def check_composition(tag, orig, comp, first):
             fail('%s: PlayItem %d reads differently' % (tag, k))
         (rc0, c0), (rc1, c1) = orig['stn'][k], comp['stn'][k]
         n_d = c0[1]
-        if rc0 or rc1 or c1[0] != c0[0] or c1[1] != n_d + 2 or c1[2:] != c0[2:]:
+        if rc0 or rc1 or c1[0] != c0[0] or c1[1] != largest + 2 or c1[2:] != c0[2:]:
             fail('%s: PlayItem %d STN counts %s -> %s' % (tag, k, c0.hex(), c1.hex()))
             continue
         ours = [e for e in comp['entries'][k] if e[0] == 1 and e[1] >= n_d]
         theirs = [e for e in comp['entries'][k] if not (e[0] == 1 and e[1] >= n_d)]
         if theirs != orig['entries'][k]:
             fail('%s: PlayItem %d: a disc STN entry reads differently' % (tag, k))
-        if len(ours) != 2:
+        if len(ours) != largest + 2 - n_d:
             fail('%s: PlayItem %d: %d reserve entries' % (tag, k, len(ours)))
             continue
         for r, (t, i, rc, raw) in enumerate(ours):
             typ, pid, sub_clip = raw[0], struct.unpack('<H', raw[2:4])[0], raw[4]
             sp, coding, pres, fs = struct.unpack('<IIII', raw[8:24])
             lang = raw[24:27]
-            if rc or (typ, pid, sub_clip, sp, coding, pres, fs, lang) != (2, 0x1100, 0, m + r, 0x83, 3, 1, b'und'):
+            if rc or (typ, pid, sub_clip, sp, coding, pres, fs, lang) != (2, 0x1100, 0, m + (i == largest + 1), 0x83, 3, 1, b'und'):
                 fail('%s: PlayItem %d reserve %d reads as rc %#x type %d pid %#x SubPath %d coding %#x presentation %d fs %d %r'
                      % (tag, k, r, rc, typ, pid, sp, coding, pres, fs, lang))
     for j in range(m):
@@ -961,6 +969,18 @@ CORE, LAYER_STOPS, TELLS, LOADER1_STOPS, WRITER1_STOPS = 0x106b84, 0x109a78, 0x1
 SUBTITLES, MENU, CHANGES = 0x1092f4, 0x109280, 0x10bdf8
 
 
+@functools.lru_cache(maxsize=3)
+def hook_image(image):
+    from elftools.elf.elffile import ELFFile
+    elf = ELFFile(io.BytesIO(image if isinstance(image, bytes) else Path(image).read_bytes()))
+    segments = tuple((s['p_vaddr'], s['p_memsz'], s.data()) for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD')
+    symbols = list(elf.get_section_by_name('.dynsym').iter_symbols())
+    exports = {s.name: s['st_value'] for s in symbols if s.name and s['st_shndx'] != 'SHN_UNDEF'}
+    relocs = tuple((r['r_offset'], r['r_info_type'], symbols[r['r_info_sym']].name)
+                   for sec in ('.rel.dyn', '.rel.plt') for r in elf.get_section_by_name(sec).iter_relocations())
+    return segments, exports, relocs
+
+
 class Sound(Stock):
     """Stock's change (0x115ebc) and START (0x10d3ec) of the main audio in one firmware, with the compiled hooks (hooks) or without."""
 
@@ -968,7 +988,6 @@ class Sound(Stock):
     sites = ('ub_hook_aud_unmixed', 'ub_hook_aud_kinds', 'ub_hook_aud_getter')
 
     def __init__(self, ver, path, so, manifest, hooks=True, ready=1):
-        from elftools.elf.elffile import ELFFile
         from unicorn import UC_PROT_ALL, UC_HOOK_CODE
         super().__init__(path)
         self.g, self.said, self.last, self.passing = 0xf0 if ver == '1.85' else 0, [], -1, None
@@ -976,22 +995,32 @@ class Sound(Stock):
         uc = self.uc
         uc.mem_map(ORIGINAL, 0x1000, UC_PROT_ALL); uc.mem_map(HOOKS, 0x40000, UC_PROT_ALL)
         for a in range(ORIGINAL, ORIGINAL + 0x40, 4): uc.mem_write(a, b'\x00\xbf\x00\xbf')       # nop: the code hook goes on from here
-        elf = ELFFile(io.BytesIO(Path(so).read_bytes()))
-        for s in elf.iter_segments():
-            if s['p_type'] == 'PT_LOAD': uc.mem_write(HOOKS + s['p_vaddr'], s.data())
-        sym = {s.name: s for s in elf.get_section_by_name('.dynsym').iter_symbols()}
-        names = [s.name for s in elf.get_section_by_name('.dynsym').iter_symbols()]
-        self.at = lambda n: HOOKS + sym[n]['st_value']
+        # For the release comparison load the embedded payload itself first.
+        # Only the test's state setters come from the separate fixture.
+        sym = {}
+        self.at = sym.__getitem__
         n_trap = len(self.imports)
-        for sec in ('.rel.dyn', '.rel.plt'):
-            for r in elf.get_section_by_name(sec).iter_relocations():
-                where, name = HOOKS + r['r_offset'], names[r['r_info_sym']]
-                if r['r_info_type'] == 23: self.w32(where, HOOKS + self.u32(where)); continue        # RELATIVE
-                if name and sym[name]['st_shndx'] != 'SHN_UNDEF': to = self.at(name)
+        for base, image in ((HOOKS, so),) if isinstance(so, (str, Path)) else so:
+            if base != HOOKS:
+                uc.mem_map(base, 0x40000, UC_PROT_ALL)
+            segments, exports, relocs = hook_image(image)
+            for addr, size, data in segments:
+                assert addr + size <= 0x40000
+                uc.mem_write(base + addr, data)
+            sym.update((name, base+addr) for name, addr in exports.items() if base == HOOKS or name.startswith('stock_'))
+            for offset, kind, name in relocs:
+                where = base + offset
+                if kind == 23:
+                    self.w32(where, base + self.u32(where))
+                    continue
+                if name in sym:
+                    to = self.at(name)
                 else:
-                    to = TRAP + 4 * n_trap; n_trap += 1
-                    self.imports[to] = name; uc.mem_write(to, b'\x1e\xff\x2f\xe1')
-                self.w32(where, to + (self.u32(where) if r['r_info_type'] == 2 else 0))
+                    to = TRAP + 4 * n_trap
+                    n_trap += 1
+                    self.imports[to] = name
+                    uc.mem_write(to, b'\x1e\xff\x2f\xe1')
+                self.w32(where, to + (self.u32(where) if kind == 2 else 0))
         variant = next((v for v in manifest['variants'] if v['firmware'] == ver), None)
         address = lambda kind, name, own: int(variant[kind][name] if variant else own, 0)
         for b in manifest['bindings']:
@@ -1204,7 +1233,7 @@ class Disc(Sound):
     """Run the same selection on authored and composed lists. Stock parses
     both. Supply clip status and capabilities, trap AVL and Java at enqueue."""
     trace_calls = False
-    sites = tuple('ub_hook_aud_' + x for x in 'list count sub attr pce_change pb set mm play'.split())
+    sites = tuple('ub_hook_aud_' + x for x in 'list count rows sub attr pce_change pb set mm play'.split())
 
     def _step(self, uc, pc, size, user):
         if pc in self.originals:
@@ -1398,6 +1427,307 @@ class Disc(Sound):
         assert not self.call(0xc51a4, self.pl, 1, pi, 0, b)
         return self.rb(b, 8)[1]
 
+class Film(Disc):
+    """The native selection, SI, save and playback records for one film."""
+    def _trap(self, uc, addr, size, user):
+        if self.imports.get(addr) in ('printf', 'putchar', 'pthread_self'):
+            uc.reg_write(self.A.UC_ARM_REG_R0, 0)
+            return
+        super()._trap(uc, addr, size, user)
+
+    def avl_change(self, handle, p, *_):
+        self.avl.append(struct.unpack('<7h', self.rb(p, 14)))
+        return self.retry
+
+    def queued(self, *_):
+        if self.ints[2] not in (2, 11):
+            self.java.append(('other', self.ints[2], *self.ints[3:5]))
+        return super().queued(*_)
+
+    def snapshot(self):
+        p = self.scratch + 0x800
+        self.call(0xb7540, 0, p)
+        result = (self.read(1), self.read(2), self.second(1), self.second(2), self.r(0x8b788c),
+                  self.r(0x8b789c), self.r(0x8b7898), self.rb(p, 14).hex(), self.events(), self.avl[:], self.mm[:])
+        self.avl.clear()
+        self.mm.clear()
+        return result
+
+    def bulk(self, op):
+        for i in range(11):
+            self.w(0xadfcc8 + i, 0, 1)
+        q, c = self.scratch + 0x300, self.scratch + 0x340
+        self.uc.mem_write(q, struct.pack('<HHBBHIIhhh', 0, 0, 0, op, 0, 0, 0, self.pl, -1, -1))
+        self.uc.mem_write(c, struct.pack('<IIII', 0x100, 0, 0, 0))
+        rc = self.call({0x31: 0x25e89c, 0x32: 0x25e050, 0x37: 0x25da2c}[op], q, c)
+        key = struct.unpack('<h', self.rb(q + 2, 2))[0]
+        if rc or key < 0:
+            return hex(rc), key
+        p, n = self.r(0xadfce0 + 4*key), self.r(0xadfc9c + 4*key)
+        if not HEAP <= p < HEAP + HEAP_SIZE or n > 1000:
+            raise RuntimeError('invalid SI result')
+        if op == 0x31:
+            return rc, n, tuple(self.rb(p + 92*i + 61, 1)[0] for i in range(n))
+        stride = 8 if op == 0x32 else 20
+        return rc, n, tuple(self.rb(p + stride*i, 4).hex() for i in range(n))
+
+    def save(self):
+        a, b = self.alloc(0x5400), self.alloc(0x5400)
+        return self.call(0x8f3d8, 3, a), self.call(0x9a83c, 3, b), self.u32(a+12)&255, self.u32(b+12)&255
+
+    def resume(self, n):
+        self.w(0x89e594, 5)
+        image = [0] * (0x52d8 // 4)
+        image[1], image[6], image[14], image[15], image[16], image[31] = n, self.pl, 255, 0xffffffff, 0x656e67, 0x80000
+        rc = self.call(0x8f4c4, 3, 0, 0, 0, *image)
+        self.w(0x89e594, 6)
+        return rc, self.psr1()
+
+    def observations(self):
+        result = [('start', self.snapshot(), self.bulk(0x31), self.bulk(0x32), self.bulk(0x37))]
+        rc, parts, tracks = result[0][2]
+        assert not rc and parts and len(set(tracks)) == 1
+        n, last = tracks[0], parts-1
+        def step(name, fn, *args):
+            result.append((name, fn(*args), self.snapshot()))
+        step('disc', self.change, 3, n)
+        step('pick', self.select, n+1)
+        step('prog', self.change, 2, 1)
+        step('edit', self.select, n+2)
+        step('seamless', self.call, 0xa5358)
+        step('jump', self.start, 1, last)
+        step('save', self.save)
+        self.w(0x89e594, 7)
+        step('paused-return', self.select, 1)
+        self.w(0x89e594, 6)
+        step('play', self.start, 1, 0)
+        step('pick2', self.select, n+1)
+        step('viewer', self.change, 3, n)
+        step('pick3', self.select, n+2)
+        step('end-return', self.select, n)
+        self.w(0xaf5948, 1)
+        self.w(0x89e594, 5)
+        step('stopped', self.change, 1, 2)
+        step('restore', self.resume, n)
+        self.w(0xaf5948, 2)
+        step('restart', self.start, 1)
+        return result
+
+    def setup(self, k, first=0):
+        # Enter the real count call with the setup caller's LR, then register
+        # the rows with stock 1.82/1.85 0xb9476. Read them back at 0x100a18.
+        p, sp, A = self.scratch + 0x800, STACK - 0x2000, self.A
+        self.call(0x100814)
+        for path in (first, first+1):
+            for item in range(5):
+                self.uc.mem_write(p, struct.pack('<II', path, item) + bytes(60))
+                assert not self.call(0x100194, 5, 0, p)
+        self.call(0x100700)
+        self.w32(sp, p)
+        for reg, value in zip((A.UC_ARM_REG_SP, A.UC_ARM_REG_LR, A.UC_ARM_REG_R0, A.UC_ARM_REG_R1,
+                               A.UC_ARM_REG_R2, A.UC_ARM_REG_R3), (sp, 0xb9453, 1, 1, k, 0)):
+            self.uc.reg_write(reg, value)
+        self.uc.emu_start(0xc0751, 0xb9452, count=200000)
+        assert self.uc.reg_read(A.UC_ARM_REG_PC) == 0xb9452 and not self.uc.reg_read(A.UC_ARM_REG_R0)
+        self.w32(sp+0x14, 1)
+        self.w32(sp+0x18, p)
+        self.w32(sp+0x1c, k)
+        self.uc.reg_write(A.UC_ARM_REG_R10, sp+0x80)
+        self.uc.reg_write(A.UC_ARM_REG_R11, sp+0x200)
+        self.uc.emu_start(0xb9477, 0xb948c, count=900000)
+        assert self.uc.reg_read(A.UC_ARM_REG_PC) == 0xb948c
+        return [i for i in range(32) if not self.call(0x100a18, 1, i, p+32, p+36, p+40, p+44)]
+
+
+def served(env, first_only=False):
+    """255 disc playlists with equal audio counts must compose and answer exactly as recorded.
+    Per playlist: SHA256.mpls, .composed (the composition, first name 90000) and .1.82/.1.85
+    (repr of the 17 observations with the hooks that made the recording)."""
+    from concurrent.futures import ProcessPoolExecutor
+    if 'UB820_AUDIO_SERVED' not in os.environ:
+        return 'missing release fixtures (incomplete)'
+    files = sorted(Path(os.environ['UB820_AUDIO_SERVED']).glob('*.mpls'))
+    if len(files) != 255 or not __debug__:
+        raise RuntimeError('need 255 release fixtures and enabled assertions')
+    payload = next(line for line in Path('generated/payloads.c').read_text().splitlines()
+                   if ' external_subtitles_precision_source_elf[]={' in line)
+    blob = bytes.fromhex(payload.split('{')[1].split('}')[0].replace('0x','').replace(',',''))
+    # The short mutation target runs the freshly compiled hooks. The complete
+    # comparison uses the linked payload emitted by the production build.
+    if first_only:
+        compare_release(env, files[:1])
+        return 'first release fixture'
+    # Independent players and IFO folders. Every shard runs both firmware
+    # images and every assertion, including the complete ARM composition.
+    linked = dict(fws=env['fws'], manifest=env['manifest'], hooks=((HOOKS, blob), (HOOKS + 0x40000, env['hooks'])))
+    jobs = int(os.environ.get('UB820_SERVED_JOBS', '1'))
+    with ProcessPoolExecutor(jobs) as pool:
+        shards = [pool.submit(release_batch, linked, files[i::jobs], sys.argv[2]) for i in range(jobs)]
+        assert sum(job.result() for job in shards) == 255
+    return '255 release compositions and 17 answers each on 1.82 and 1.85'
+
+
+def release_batch(linked, files, host_so):
+    import tempfile
+    with tempfile.TemporaryDirectory() as disc:
+        compare_release(dict(linked, host=Host(host_so, disc)), files)
+    return len(files)
+
+
+def compare_release(linked, files):
+    import gc
+    before = len(fails)
+    for path in files:
+        original = path.read_bytes()
+        assert hashlib.sha256(original).hexdigest() == path.stem
+        expected = path.with_suffix('.composed').read_bytes()
+        for ver in linked['fws']:
+            film = Film(linked, ver, True)
+            film.reset_heap()
+            raw, parsed = film.alloc(len(original)), film.alloc(0x2000)
+            out, size = film.alloc(614400), film.alloc(4)
+            film.uc.mem_write(raw, original)
+            assert not film.call(film.at('ub_clip_mpls_parse'), raw, len(original), parsed)
+            assert not film.call(film.at('ub_clip_mpls_compose'), raw, parsed, 90000, out, 614400, size)
+            assert film.u32(size) == len(expected) and film.rb(out, len(expected)) == expected, path.stem
+            film.load(1, (None, original, expected, 90000))
+            answers = film.observations()
+            assert not film.unknown and len(answers) == 17, (ver, path.stem, film.unknown)
+            assert repr(answers) == path.with_suffix('.'+ver).read_text(), (ver, path.stem)
+            del film
+        assert len(fails) == before, fails[before:]
+        gc.collect()
+
+
+def picture(env):
+    if not __debug__:
+        raise RuntimeError('picture requires enabled assertions')
+    for ver in env['fws']:
+        for index in (7,8):
+            for file_first in (True, False):
+                h, o = (Film(env, ver, flag) for flag in (True, False))
+                for w in h,o:
+                    w.load(1,env['syn'][index])
+                def second(w, who, on):
+                    w.w(0xaf5948,who if who < 3 else 2)
+                    rc = w.call(0x8b7e8,who,on,1,2,0xffffffff,2)
+                    w.drain()
+                    if index == 8:
+                        rc = (rc, w.ask_second(who,on,1))
+                    w.w(0xaf5948,2)
+                    return rc, w.second(1), w.r(0x8b789c), w.r(0x8b7898)
+                for w in h,o:
+                    assert not w.change(3,2)
+                if file_first:
+                    assert not h.select(4)
+                assert second(h,3,1) == second(o,3,1)
+                if not file_first:
+                    assert not h.select(4)
+                seen = set()
+                for k in (0,1,2,4):
+                    for w in h,o:
+                        w.start(1,k)
+                    assert h.setup(k,1) == list(range(5))
+                    for who in (1,2,3):
+                        for on in (0,1):
+                            state = second(h,who,on)
+                            assert state == second(o,who,on), (ver,k,who,on)
+                            seen.add(state[2:])
+                            assert h.r(0x8b788c) == 4
+                assert any(pic == 1 for pic, audio in seen), seen
+                assert any(audio == 1 for pic, audio in seen) == (index == 8), (index,seen)
+                assert not h.select(5) and not h.select(1) and h.r(0x8b788c) == 1
+                assert not h.unknown and not o.unknown
+    return 'in-stream picture with and without commentary, both orders'
+
+
+def stopped_audio(env):
+    """From the last authored number the MM walk must skip every extra row, even after STOP."""
+    if not __debug__:
+        raise RuntimeError('stopped_audio requires enabled assertions')
+    for ver in env['fws']:
+        for k, last in ((0,6), (1,2)):
+            for hooks in (False, True):
+                w = Film(env,ver,hooks)
+                w.load(1,env['syn'][6])
+                w.start(1,k)
+                assert not w.change(3,last) and w.psr1() == last
+                w.w(0x89e594,5)
+                for x in range(last+1, 9 if hooks else last+1):
+                    assert w.change(3,x) == 0xb0010006 and w.psr1() == last, (ver,k,x,w.psr1())
+                assert not w.change(3,1) and w.psr1() == 1
+                for who in (1,2):
+                    w.w(0xaf5948,who)
+                    assert not w.change(who,7) and w.psr1() == 7
+                assert not w.unknown
+    return 'stopped viewer skips padding and reserves, programs set next language'
+
+
+def film_parts(env):
+    if not __debug__:
+        raise RuntimeError('film_parts requires enabled assertions')
+    for ver in env['fws']:
+        h, o = (Film(env, ver, flag) for flag in (True, False))
+        for w in h, o:
+            w.load(1, env['syn'][6])
+        assert h.bulk(0x31) == o.bulk(0x31) == (0, 5, (6, 2, 0, 6, 0))
+        for k, n in enumerate((6, 2, 0, 6, 0)):
+            for w in h, o:
+                w.start(1, k)
+            assert h.java_list(1,k) == o.java_list(1,k)
+            for kind, a, b in ((1,k,0), (2,k,0), (3,k*140000,0)):
+                def count(w):
+                    rc = w.call(0xc51a4,1,kind,a,b,w.scratch)
+                    return rc, w.rb(w.scratch+1,1) if not rc else None
+                assert count(o) == count(h), (ver,k,kind)
+            for row in (0, n, 6):
+                def lookup(w):
+                    return w.call(0xc51bc,1,1,k,0,1,row,w.scratch)
+                assert lookup(h) == lookup(o), (ver,k,row)
+            for who in (1,2):
+                for x in (n+1, 0x80000007):
+                    assert h.change(who,x) == o.change(who,x), (ver,k,who,x)
+            if n:
+                assert h.change(3,n+1) == 0xb0010006
+        # Mark 6 names item 1, and film time 4s is also in item 1.
+        for kind, a, b in ((2,6,0), (3,180000,0)):
+            for w in h,o:
+                assert not w.call(0xc51a4,1,kind,a,b,w.scratch)
+                assert w.rb(w.scratch+1,1)[0] == 2, (ver,kind,w.rb(w.scratch+1,1))
+        h.start(1,1)
+        # 0x98fe4 reads two counts. Check the first at its actual return
+        # and the later copy into the MM record independently.
+        totals = []
+        def counted(uc, pc, size, user):
+            ptr = h.u32(uc.reg_read(h.A.UC_ARM_REG_SP))
+            totals.append(h.rb(ptr+1,1)[0])
+        h.at_(0x99020, counted)
+        assert not h.call(0x98fe4,3,1,1,h.scratch)
+        assert totals == [8] and h.rb(h.scratch+10,1)[0] == 8, (ver,totals)
+        h.start(1,2)
+        # Querying another part cannot determine the table to register.
+        assert h.player_count(0) == 6 and not h.setup(2) and h.r(0x8b788c) == 0
+        for caller in (2,3):
+            assert not h.call(0x98fe4,caller,1,2,h.scratch)
+            assert not h.rb(h.scratch+10,1)[0] and h.rb(h.scratch+6,3) == bytes(3)
+        for current in (0,255):
+            h.w(0x8b788c,current)
+            assert h.change(3,1) == 0xb0010002
+        h.start(1,0)
+        assert not h.select(7)
+        h.start(1,2)
+        assert h.setup(2) == list(range(8)) and h.r(0x8b788c) == 7
+        assert not h.change(3,1) and not h.select(8)
+        assert h.r(0x8b788c) == 8
+        for w in h,o:
+            w.w(0xaf5948,1)
+            w.w(0x89e594,5)
+        assert h.change(1,5) == o.change(1,5) == 0
+        assert h.psr1() == o.psr1() == 5
+        assert not h.unknown and not o.unknown
+    return '6/2/0/6/0 authored choices, setup, USB and STOP'
+
+
 def disc_tracks(env):
     if not __debug__:
         raise RuntimeError('disc_tracks requires enabled assertions')
@@ -1523,7 +1853,7 @@ def case_refusals(env):
 
 
 CASES = (('synthetic', case_synthetic), ('corpus', case_corpus), ('controls', case_controls),
-         ('disc_tracks', disc_tracks), ('loader_reads', case_loader_reads), ('change_loop', case_change_loop), ('refusals', case_refusals), *((row, sound_case(row)) for row in SOUND_ROWS))
+         ('picture', picture), ('stopped_audio', stopped_audio), ('film_parts', film_parts), ('served_first', lambda e: served(e, True)), ('served', served), ('disc_tracks', disc_tracks), ('loader_reads', case_loader_reads), ('change_loop', case_change_loop), ('refusals', case_refusals), *((row, sound_case(row)) for row in SOUND_ROWS))
 
 
 def main():
@@ -1546,7 +1876,7 @@ def main():
             syn.append((f[0], int(f[4])))
         elif f[0] == 'clpi':
             clpis.append((f[1], int(f[2]), *map(int, f[3:7])))
-    if len(syn) != 6 or len(clpis) < 6:
+    if len(syn) != 9 or len(clpis) < 6:
         print('FAIL clip_stock_parse: the dump named %d playlists and %d clips' % (len(syn), len(clpis)))
         return 1
     disc = work / 'disc'

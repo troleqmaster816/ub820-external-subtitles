@@ -24,6 +24,9 @@ static int failures;
 
 /* ---- the owner's bus boundary ------------------------------------------------------------------- */
 struct ub_module *const ub_modules[] = {0};
+static int audio_on=1;
+int ub_config_started(void) { return 1; }
+int ub_module_enabled(const char *id) { CHECK(!strcmp(id,"external_audio")); return audio_on; }
 static struct ub_bus_peer peer;
 static struct ub_bus_op op;
 static uint16_t length;
@@ -152,6 +155,23 @@ static int auto_row(void) {
  return n > 5+UB_AM_ROW ? (b[5+125] & UB_AM_AUTO ? 1 : 0) : -1;
 }
 
+static void module_off(void) {
+ uint8_t m[2048], saved[2048]={0};
+ size_t n=memory(m,UB_AM_AUTO,3,0);
+ audio_on=0;
+ open_world(m,n,0);
+ verified();
+ CHECK(!new_load(5));
+ ub_engage_idle(0);
+ CHECK(!t->h.pid && !t->h.load && !t->remembered && !a->submit && !a->ticket && !a->mem.count);
+ CHECK(get("sub/ub820_audio.cfg",saved,sizeof saved)==n && !memcmp(m,saved,n));
+ audio_on=1;
+ open_world(saved,n,0);
+ verified();
+ CHECK(new_load(5));
+ settle_pick();
+ CHECK(recalled());
+}
 static void view_first(void) {
  uint8_t m[2048];
  open_world(m,memory(m,UB_AM_AUTO,3,0),0);
@@ -1012,6 +1032,7 @@ int main(int argc, char **argv) {
  fclose(f);
  ub_store_root = W;
  unlink(UB_LOG_FILE); ub_log_open();
+ UB_CASE(0,module_off);
  UB_CASE(0,view_first);
  UB_CASE(0,report_first);
  UB_CASE(0,changed_identity);
