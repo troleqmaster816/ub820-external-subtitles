@@ -431,6 +431,135 @@ static struct ub_ac_effect host_departure(void) {
  CHECK(e.op == AC_SELECT && !ub_ah_dispatch(&aud,&e));
  return e;
 }
+static void banks(void) {
+ reset();
+ for (unsigned i=0; i<3; i++) {
+  mpls_len = mk_mpls(2,2);
+  CHECK(!ub_clip_mpls_parse(mpls_file,mpls_len,&mp));
+  mp.pi[0].n_audio = i;
+  mp.n_fill = 2-i;
+  CHECK(!ub_clip_mpls_geoms(&mp,mg));
+  uint64_t before = projection();
+  CHECK(ub_aud_load_commit(&aud,&mp,mg,ub_aud_names_find(&aud,4),7,1) == i);
+  CHECK(parts(projection()) == (i == 2 ? 0u : 2u));
+  CHECK(authored(projection(),0) == i && authored(projection(),1) == 2);
+  if (i) CHECK(authored(before,0) == i-1);
+ }
+ aud.cur_epoch = UINT32_MAX-1u;
+ CHECK(ub_aud_loads_full(&aud));
+ CHECK(ub_aud_load_commit(&aud,&mp,mg,ub_aud_names_find(&aud,4),7,1) == UB_AUD_NONE);
+}
+
+static uint32_t part_pl, part_index;
+static uint8_t part_psr;
+static struct ub_aud_stock part_ops;
+static void part_counts(unsigned a, unsigned b) {
+ part_pl = 1; part_index = 0; part_psr = 1;
+ ub_aud_bind_pl = &part_pl;
+ ub_aud_bind_item = &part_index;
+ ub_aud_bind_psr1 = &part_psr;
+ part_ops = *aud.stock;
+ aud.stock = &part_ops;
+ memcpy(aud.host.tracks[aud.cur_epoch&1],(uint8_t[]){2,a,b},3);
+}
+
+static void resolver(void) {
+ struct ub_ac_effect e = host_departure();
+ struct ub_aud_host *h = &aud.host;
+ h->selection = 1;
+ part_counts(1,0);
+ CHECK(return_to(aud.cur_epoch-1,2) < 0);
+ uint64_t prior = projection();
+ h->projection = ub_ah_projection(aud.cur_epoch+1,1,2,0);
+ CHECK(ub_ah_return_to(h,prior,aud.cur_epoch,2,&part_pl,&part_index,&part_psr) < 0);
+ h->projection = prior;
+ part_pl = 2;
+ CHECK(!ub_ah_dispatch(&aud,&e) && !h->mute && !sels);
+ part_pl = 1; part_index = 2;
+ CHECK(!ub_ah_dispatch(&aud,&e) && !h->mute && !sels);
+ part_index = 0;
+ CHECK(return_to(aud.cur_epoch,2) == 1);
+ for (unsigned i=0; i<4; i++) {
+  part_psr = (uint8_t[]){0,255,2,4}[i];
+  CHECK(!return_to(aud.cur_epoch,2));
+  CHECK(!ub_ah_dispatch(&aud,&e) && h->mute && plan_a.muted && !sels);
+  h->mute = plan_a.muted = 0;
+ }
+ part_index = 1;
+ CHECK(!ub_ah_dispatch(&aud,&e) && h->mute && plan_a.muted && !sels);
+ aud.stock = &fake;
+}
+
+static void crossed_cut(void) {
+ struct ub_aud_host *h = host_playing();
+ part_counts(1,0);
+ uint32_t pb = 3;
+ uint64_t epoch = (uint64_t)aud.cur_epoch<<32;
+ ub_aud_bind_pb_audio = &pb;
+ h->call = epoch | 3<<8 | 2;
+ CHECK(ub_hook_aud_pce_change(3,2) == 0xb0010004 && (h->call&AUD_DEFERRED));
+ part_index = 1;
+ pb = 1;
+ h->call = epoch | 1<<8 | 3;
+ CHECK(ub_hook_aud_pce_change(3,3) == 0xb0010004 && (h->call&AUD_DEFERRED));
+ h->call = 0;
+ ub_aud_bind_pb_audio = NULL;
+ aud.stock = &fake;
+}
+
+static void off_at_cut(void) {
+ struct ub_ac_effect e = host_departure();
+ struct ub_aud_host *h = &aud.host;
+ struct ub_ac *c = &h->core;
+ h->selection = 1;
+ part_counts(2,1);
+ part_ops.select = st_select;
+ ub_original_aud_user_event = deferred_pue;
+ select_at = 4600001;
+ CHECK(e.stream == 2 && !ub_ah_dispatch(&aud,&e) && pue_calls == 1 && aud.att.refused);
+ uint32_t old = h->native_attempt;
+ part_index = 1;
+ CHECK(!ub_ah_dispatch(&aud,&e) && !h->dispatch_attempt && c->a.stream == 1 && c->serial != e.serial);
+ CHECK(!ub_ah_dispatch(&aud,&e) && pue_calls == 1);
+ e = ub_ac_poll(c);
+ ub_original_aud_user_event = f_pue;
+ pue_rc = 0;
+ CHECK(e.stream == 1 && ub_ah_dispatch(&aud,&e) && pue_calls == 2 && pue_data[0] == 1);
+ CHECK(h->native_attempt != old && h->grant.destination == 1 && aud.att.idx == 0 && c->a.claim);
+ CHECK(!ub_ah_dispatch(&aud,&e) && pue_calls == 2 && !ub_ac_poll(c).op);
+ aud.stock = &fake;
+ ub_original_aud_user_event = NULL;
+ pue_rc = 0x91000001u;
+}
+
+static void long_tail(void) {
+ struct ub_ac_effect e = host_departure();
+ struct ub_aud_host *h = &aud.host;
+ h->selection = 1;
+ part_counts(0,2);
+ CHECK(!ub_ah_dispatch(&aud,&e) && h->mute);
+ for (unsigned i=1; i<=410; i++)
+  host_sample(4600000+i*50000,2016+i*16,93+i,207000+i*2250,1,0);
+ CHECK(h->mute && h->core.a.action == AC_OFF && !h->reason && !sels);
+ ub_aud_load_none(&aud);
+ host_sample(25200000,9000,505,1134000,1,0);
+ CHECK(!h->core.a.id && !h->core.live && !h->reason && !h->mute && !sels);
+ aud.stock = &fake;
+}
+
+static void silent_tail_end(void) {
+ struct ub_ac_effect e = host_departure();
+ struct ub_aud_host *h = &aud.host;
+ h->selection = 1;
+ part_counts(0,2);
+ h->core.fed = 1;
+ h->core.a.action = AC_END;
+ CHECK(!ub_ah_dispatch(&aud,&e) && !sels && h->reason == UB_AI_ENDED);
+ struct ub_ai_status s = ub_ah_status(h);
+ CHECK(s.pending == UB_AI_OFF && s.actual == UB_AI_UNKNOWN && s.reason == UB_AI_ENDED);
+ aud.stock = &fake;
+}
+
 static void host_fence(void) {
  struct ub_ac_effect e = host_departure();
  struct ub_aud_host *h = &aud.host;
@@ -1356,6 +1485,32 @@ static void mute_flow(int v, struct ub_aud_host *h, struct ub_ai_topic *t, uint3
  struct ub_ai_topic p2 = *t;
  uint64_t ret;
  mute_at_ = 400000; mute_tick = 8; mute_title = 18000; mute_pts = 128;
+ if (v==56 || v==57) {
+  part_counts(0,2);
+  if (v==56) aud.bind[0].plan->end = 1;
+  else { p2.h.media++; audio_event(&aud,&p2,6); }
+  for (int i=0; i<6; i++) mute_play(h,1);
+  struct ub_ai_status s = ub_ah_status(h);
+  CHECK(pue_calls==1 && s.pending==UB_AI_OFF && s.actual==UB_AI_UNKNOWN);
+  if (v==57) {
+   CHECK(s.reason==UB_AI_LOST);
+   part_index=1;
+   for (int i=0; i<6 && pue_calls==1; i++) mute_play(h,1);
+   CHECK(pue_calls==2 && pue_data[0]==2);
+   return;
+  }
+  CHECK(s.reason==UB_AI_ENDED);
+  p2.h.rev=2; p2.action=UB_AI_PICK; p2.path=(const uint8_t *)"Next.dts";
+  audio_event(&aud,&p2,6);
+  for (int i=0; i<8; i++) mute_play(h,1);
+  CHECK(!h->core.a.bridge && pue_calls==1 && h->ticket);
+  for (int i=0; i<30 && pue_calls==1; i++) {
+   while (ub_aud_io_pass(&aud)) {}
+   mute_play(h,1);
+  }
+  CHECK(pue_calls==2 && pue_data[0]==4 && h->core.a.claim);
+  return;
+ }
  if (v==30) {   /* revision 1's file simply ends: reason ENDED, then the disc, nothing pending */
   pthread_mutex_lock(&aud.mtx); aud.bind[0].plan->end = 1; pthread_mutex_unlock(&aud.mtx);   /* reached at once */
   for (int i=0; i<8 && ub_ah_status(h).actual != UB_AI_DISC; i++) {
@@ -2159,6 +2314,28 @@ static void bdj_flow(int v) {
  audio_event(&aud,&none,6);
  start(0); ub_ah_announce(1);                     /* 849.9: stock starts disc stream 1 */
  bj_pass(2,1);                                    /* 850.255: it plays briefly: the title clock runs */
+ if (v == 11 || v == 12) {
+  part_counts(v == 11 ? 7 : 0,v == 11 ? 0 : 7);
+  audio_event(&aud,&t,6);
+  if (v == 11) {
+   ub_original_aud_user_event = deferred_pue;
+   for (int i=0; i<12 && !pue_calls; i++) bj_pass(1,1);
+   CHECK(pue_calls == 1 && aud.att.refused && !h->core.a.claim);
+   part_index = 1;
+   ub_original_aud_user_event = bj_pue;
+  }
+  bj_pass(60,1);
+  CHECK(!h->reason && !select_lines && ub_ah_status(h).pending == UB_AI_PICK);
+  if (v == 12) CHECK(!h->core.a.id && !aud.bind[0].plan && !pue_calls);
+  else CHECK(pue_calls == 1 && !aud.att.refused);
+  part_index ^= 1;
+  bj_pass(20,1);
+  CHECK(select_lines == 1 && ub_ah_status(h).actual == UB_AI_EXTERNAL);
+  aud.stock=&fake;
+  ub_original_aud_user_event=NULL;
+  pue_rc=0x91000001u;
+  return;
+ }
  if (v == 9 || v == 10) {
   audio_event(&aud,&t,6);
   for (int i=0; i<10 && !aud.bind[0].plan; i++) bj_pass(1,1);
@@ -2230,6 +2407,8 @@ static void bdj_flow(int v) {
  ub_original_aud_user_event = NULL;
  pue_rc = 0x91000001u;
 }
+static void pick_waits(void) { bdj_flow(11); }
+static void wait_intro(void) { bdj_flow(12); }
 static void disc_before_dispatch(void) { bdj_flow(9); }
 static void disc_before_claim(void) { bdj_flow(10); }
 static void resume_bdj_run4_replay(void) { bdj_flow(1); }
@@ -2245,6 +2424,8 @@ static void audio_departure(void) { audio_return(8,0); }
 static void program_departure(void) { audio_return(9,0); }
 static void helper_return(void) { off_mark = 1; audio_return(0,0); off_mark = 0; }
 static void mute_change(void) { audio_return(11,0); }
+static void silent_replace(void) { audio_return(56,2); }
+static void silent_loss(void) { audio_return(57,2); }
 static void scan_newer(void) { audio_return(42,2); }
 static void scan_child_index(void) { audio_return(50,2); }
 static void scan_disc_jump(void) { audio_return(48,2); }

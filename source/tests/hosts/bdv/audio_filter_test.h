@@ -36,6 +36,19 @@ static int filter_write(uint32_t id,uint32_t addr,uint32_t mask,uint32_t value) 
  return regs.writes==regs.fail ? -5 : 0;
 }
 static const uint32_t sites[]={0x29163ad3,0x29146335,0x2914ab8b,0x29166a43,0x29166bd3,0x2918abc9};
+static void commentary_route(void) {
+ ub_original_audio_write=filter_write;
+ for (unsigned i=0; i<4; i++) {
+  uint32_t codec=(unsigned[]){18,20,7,0}[i];
+  uint32_t field=(unsigned[]){7,7,6,5}[i]<<29;
+  regs=(typeof(regs)){.route=2,.secondary=4,.pid=0x11000000|field,.type=codec|BIT18};
+  CHECK(audio_enable(sites[0],1,FILTER,16,16)==7);
+  CHECK(regs.enables==1 && regs.type==codec && (regs.pid&SUBSTREAM)==(i<2 ? 0 : field));
+  regs.route=3; regs.type|=BIT18;
+  CHECK(audio_enable(sites[0],1,FILTER,16,16)==-1 && regs.enables==1);
+ }
+}
+
 static void dts_filter(void) {
  ub_original_audio_write=filter_write;
  for (unsigned i=0; i<6; i++) {

@@ -13,7 +13,8 @@ void ub_bdv_audio_close_enter(void);
 void ub_bdv_audio_close_leave(uint32_t mm_id, uint32_t rc);
 
 /* One startup at the composition root. The controller handles each MM
- * lifecycle until terminal stop, including while selection is disabled. */
+ * lifecycle until terminal stop. Explicitly disabled audio starts no
+ * controller, even a passive one. */
 struct ub_bdv_audio;
 struct ub_bdv_audio *ub_bdv_audio(void);
 int ub_bdv_audio_start(void);

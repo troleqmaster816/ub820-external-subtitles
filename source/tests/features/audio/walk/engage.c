@@ -26,7 +26,8 @@ int ub_premain_pair(int p, unsigned long long b, const char *x, const char *y) {
  (void)y;
  return 1;
 } /* the filter in apl_bdv is installed */
-struct ub_module *const ub_modules[] = {0};
+static struct ub_module audio = {.id="external_audio",.enabled=1};
+struct ub_module *const ub_modules[] = {&audio,0};
 static double sec(void) {
  struct timespec t;
  clock_gettime(CLOCK_MONOTONIC, &t);
@@ -69,6 +70,7 @@ static struct {
 static uint32_t ids;
 static const struct ub_store_domain *dom;
 static uint32_t viewed;
+static int settings_pending;
 static int due_store;
 int ub_store_open(struct ub_store *s, const struct ub_store_cfg *c) {
  (void)s;
@@ -78,7 +80,8 @@ int ub_store_open(struct ub_store *s, const struct ub_store_cfg *c) {
 void ub_store_close(struct ub_store *s) { (void)s; }
 int ub_store_domain_add(struct ub_store *s, const struct ub_store_domain *d) {
  (void)s;
- dom = d;
+ if (d->id == UB_STORE_D_CONFIG) settings_pending = 1;
+ else dom = d;
  return 0;
 }
 void ub_store_status(const struct ub_store *s, struct ub_store_state_hdr *st) {
@@ -144,6 +147,16 @@ int ub_store_continue(struct ub_store *s, uint32_t j, int d, const struct ub_sto
 int ub_store_next(struct ub_store *s, struct ub_store_event *ev) {
  (void)s;
  memset(ev, 0, sizeof *ev);
+ /* The first BDV report arrives while the settings view is pending on the virtual clock. */
+ if (settings_pending && sec() - T0 >= 1.0) {
+  settings_pending = 0;
+  ev->kind = UB_STORE_EV_DOMAIN_VIEWED;
+  ev->domain = UB_STORE_D_CONFIG;
+  ev->source = UB_STORE_SRC_ABSENT;
+  ev->verified = 1;
+  ev->u.view.media_gen = gen;
+  return 1;
+ }
  if (!gone && dom && viewed != gen) {
   viewed = gen;
   ev->kind = UB_STORE_EV_DOMAIN_VIEWED;
@@ -235,7 +248,10 @@ int eng_main(void) {
  ub_bus_set_log(buslog, 0);
  if (ub_bus_dirs_create()) return 4;
  static struct ub_store_cfg cfg;
+ int late = getenv("WALK_LATE_SETTINGS") != NULL;
+ if (!late) ub_config_load();
  if (ub_engage_test_open(&cfg)) return 5;
+ if (late) ub_config_load();
  for (;;) {
   if (back) {
    back = 0;

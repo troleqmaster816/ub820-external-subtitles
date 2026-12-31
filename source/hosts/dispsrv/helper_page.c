@@ -192,13 +192,23 @@ static void render_drop(void){
  }
  gtk_widget_show(m.list);
 }
+/* Only the BDV report names a live process without a composed playlist.
+ * A disconnected peer's cleared topic retains the boot and medium alone. */
+static int audio_unavailable(void){
+ const struct ub_ai_scope *h=&m.audio.state.h;
+ const struct ub_store_state_hdr *s=&hl.model.store;
+ return !m.overlay&&(m.media_kind==10||m.media_kind==11)&&sub_link_up()&&
+        m.audio.known&&h->pid&&h->birth&&!h->load&&(hl.model.fresh&HM_FRESH_STORE)&&
+        h->boot&&h->boot==(s->boot_lo|((uint64_t)s->boot_hi<<32))&&h->media==s->media_gen;
+}
 void render_helper(void){
  unsigned int i,total=total_rows(),ids[HELPER_ROWS];char text[512],value[96],said[256];const char *note,*v;
  scroll_rows(total);
  sftp_widgets(0);
  set_label(m.title,"UB820 Helper");
  {unsigned b=helper_model_banner(&hl.model);
-  set_label(m.info,!hl.model.link_up?hm_text(HM_T_NOT_RESPONDING):b?hm_text(b):"Choices are kept on the USB stick");}
+  set_label(m.info,!hl.model.link_up?hm_text(HM_T_NOT_RESPONDING):b?hm_text(b):
+            audio_unavailable()?"External Audio is unavailable right now.":"Choices are kept on the USB stick");}
  helper_rows(ids);
  for(i=0;i<VIEW_ROWS;i++){
   unsigned int n=m.first+i;

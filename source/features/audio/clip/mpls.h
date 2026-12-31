@@ -2,8 +2,8 @@
  * The stock parser in 1.82 and 1.85 accepts the resulting playlist in emulation
  * (tests/features/audio/clip_stock_test.py).
  *
- * Composition: every PlayItem's STN gets the same two primary-audio entries after the disc's
- * (stream numbers n_d + 1, n_d + 2, so the disc's numbers do not move), each pointing at one appended
+ * Every PlayItem's STN is padded to the largest disc count n_d with unselectable
+ * entries for the first reserve. The two reserves at n_d + 1 and n_d + 2 each name an appended
  * SubPath of type 5 (ids m, m + 1, m = the disc's SubPath count) with one SubPlayItem per PlayItem on
  * that PlayItem's own time axis. Everything else is the disc's bytes: AppInfo, PlayItems, the disc's
  * entries and SubPaths, PlayListMarks and ExtensionData (whose addresses are relative to itself);
@@ -35,8 +35,8 @@ enum ub_clip_refusal {
  UB_CLIP_OK = 0,
  UB_CLIP_R_MALFORMED,    /* not a playlist this grammar reads completely and consistently */
  UB_CLIP_R_SUBPATH,      /* a disc SubPath of type 2, 4, 5, 6, 8 or 9 */
- UB_CLIP_R_EXT,          /* 3D/SS or PiP extension data */
- UB_CLIP_R_PI_AUDIO,     /* PlayItems list different numbers of primary audio streams */
+ UB_CLIP_R_EXT,          /* 3D/SS extension data */
+ UB_CLIP_R_PI_AUDIO,     /* primary count changes within a seamless range */
  UB_CLIP_R_AUDIO_FULL,   /* n_d > 30: no room for the two reserves */
  UB_CLIP_R_PI_COUNT,     /* more than 255 PlayItems, or the SubPlayItem pool would overflow */
  UB_CLIP_R_PI_STILL,     /* a PlayItem with still_mode != 0 */
@@ -71,8 +71,11 @@ struct ub_clip_mpls {
  uint16_t n_pi, n_sp;
  uint32_t n_spi;        /* the disc's SubPlayItems, all SubPaths */
  uint16_t sp_types;     /* bit t: a disc SubPath of type t (t < 16) */
- uint8_t ext_refused;   /* an extension entry that makes the playlist 3D/SS or PiP */
+ uint8_t ext_refused;   /* an extension entry that makes the playlist 3D/SS */
+ uint8_t n_max;         /* highest primary count, before the two fixed reserves */
+ uint16_t n_fill;       /* missing rows across all parts, at most 255 * 254 */
  uint8_t rate; /* common primary STN code, zero for unknown or mixed */
+ uint8_t counts_known, parsed; /* readable header and complete prefix, also on refusal */
  uint8_t too_many_pi;   /* n_pi > UB_CLIP_PI_MAX: pi[] holds none of them */
  struct ub_clip_pi pi[UB_CLIP_PI_MAX];
 };

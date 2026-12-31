@@ -557,6 +557,9 @@ static int audio_request(struct audio_owner *a, struct ub_bus_call *call) {
  const struct ub_bus_peer *peer = ub_bus_call_peer(call);
  unsigned op = ub_bus_call_op(call)->op;
  struct ub_ai_topic m, *t = &a->topic;
+ /* A resident BDV can reconnect during startup. Without its REPORT the
+  * topic stays empty and the memory overlay has no load to recall. */
+ if (!ub_module_enabled("external_audio")) return 0;
  if (!ub_ai_body(&m,op,NULL,body,n) || !t->h.boot || m.h.boot != t->h.boot) return 0;
  if (op == UB_AUD_REPORT) {
   if (peer->role != UB_BUS_ROLE_BDV || peer->pid != m.h.pid || peer->birth != m.h.birth) return 0;
@@ -1007,7 +1010,9 @@ static void bus_event(const struct ub_bus_server_event *ev) {
   if (owner[k]) owner[k]->bus->request(owner[k], ev->call);
   else if (op->op == UB_AUD_PROTECTED) prot_request(ev->call);
   else if (UB_BUS_FAMILY(op->op) == UB_BUS_FAMILY_AUDIO) {
-   if (audio_request(&endpoint.audio,ev->call)) ub_bus_done(ev->call,0,NULL,0);
+   /* BDV treats E_CHANGED as final for this report. Keep it queued during startup. */
+   if (op->op == UB_AUD_REPORT && !ub_config_started()) ub_bus_busy(ev->call,250);
+   else if (audio_request(&endpoint.audio,ev->call)) ub_bus_done(ev->call,0,NULL,0);
    else ub_bus_refuse(ev->call,UB_BUS_E_CHANGED);
   }
   else if (UB_BUS_FAMILY(op->op) == UB_BUS_FAMILY_STORE) {   /* GET, the COMMIT and the STAGEs: the store's */

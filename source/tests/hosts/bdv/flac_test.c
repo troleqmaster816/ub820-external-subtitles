@@ -2425,6 +2425,8 @@ int main(int argc,char **argv) {
  UB_CASE(0,choose_needs_choose_action);
  UB_CASE(0,recall_route_by_kind);
  UB_CASE(0,resume_bdj_paused_clock);
+ UB_CASE(0,pick_waits);
+ UB_CASE(0,wait_intro);
  UB_CASE(0,disc_before_dispatch);
  UB_CASE(0,disc_before_claim);
  UB_CASE(0,resume_bdj_run4_replay);

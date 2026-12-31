@@ -42,6 +42,7 @@
 #include "platform/os/payload_time.h"
 #include <errno.h>
 #include <poll.h>
+#include <stdio.h>
 #include <sys/eventfd.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,9 @@ volatile const uint16_t *ub_aud_bind_sub_path;    /* 0xb3b66c (1.85 0xb3b75c): t
 volatile uint32_t *ub_aud_bind_loader1_use, *ub_aud_bind_writer1_use;   /* 0xb3a780, 0xb3a554 (1.85 0xb3a870, 0xb3a644): 2 not in use */
 volatile const uint32_t *ub_aud_bind_pb_audio;
 volatile const uint8_t *ub_aud_bind_psr1;
+volatile const uint32_t *ub_aud_bind_item, *ub_aud_bind_pl;
+uint32_t (*ub_aud_bind_place)(uint32_t, const uint32_t *, uint32_t *, uint32_t *);
+void *ub_aud_bind_setup_ra, *ub_aud_bind_query_ra, *ub_aud_bind_total_ra;
 void *ub_aud_bind_si_ra, *ub_aud_bind_item_ra, *ub_aud_bind_choice_ra;
 uint32_t (*ub_aud_bind_status)(void), (*ub_aud_bind_stop)(void);
 uint32_t (*ub_aud_bind_common)(uint32_t, uint32_t *);
@@ -358,13 +362,14 @@ static void st_wait(int fd, uint32_t ms) {
 /* not a tail call: linux44_check reads the number at each call site of syscall() */
 static uint32_t st_tid(void) { long t = syscall(SYS_gettid); return t > 0 ? (uint32_t)t : 0u; }
 
+static int return_to(uint32_t epoch, uint32_t saved);
 static const struct ub_aud_stock stock = { .lock = st_lock, .unlock = st_unlock, .loader_mutex = st_loader_mutex,
                                            .reader_mutex = st_reader_mutex, .avbuf_id = st_avbuf_id, .copy = st_copy,
                                            .type8 = st_type8, .now_ms = st_now, .wait = st_wait, .tid = st_tid,
                                            .loader_state = st_loader_state, .title_clock = ub_bdv_title_clock,
                                            .pce_state = st_pce_state, .mixes = st_mixes, .off_speed = st_off_speed, .avl_state = ub_bdv_avl_state,
                                            .avl_relaxed = ub_bdv_avl_relaxed, .avl_running = ub_bdv_avl_running,
-                                           .set_wedged = st_set_wedged, .select = st_select };
+                                           .set_wedged = st_set_wedged, .return_to = return_to, .select = st_select };
 
 struct ub_bdv_audio *ub_bdv_audio(void) { return &aud; }
 void ub_ah_announce(uint32_t stream) {
@@ -476,12 +481,33 @@ static int serve_clpi(void *reader, void *path, uint32_t mode, uint32_t clip, ui
 }
 
 /* the playlist's own reasons (enum ub_clip_refusal, in order), then the IFO open hook's */
-static const char *const reasons[] = { "ok", "malformed", "subpath type", "3D/PiP", "parts differ in audio", "audio full",
+static const char *const reasons[] = { "ok", "malformed", "subpath type", "3D/SS", "audio count changes at seamless join", "audio full",
                                        "too many parts", "still part", "part geometry", "size", "no disc audio", "names",
-                                       "read", "loads", "disc" };
+                                       "read", "loads", "disc", "allocation", "memfd" };
 /* H1_DISC: an MM open whose disc the io worker has not listed yet (its clip names unknown) */
-enum { H1_NAMES = UB_CLIP_R_END, H1_READ, H1_LOADS, H1_DISC, H1_REASONS = (int)(sizeof reasons / sizeof *reasons) };
-_Static_assert(H1_DISC + 1 == H1_REASONS, "one log word per refusal reason");
+enum { H1_NAMES = UB_CLIP_R_END, H1_READ, H1_LOADS, H1_DISC, H1_ALLOC, H1_MEMFD, H1_REASONS = (int)(sizeof reasons / sizeof *reasons) };
+_Static_assert(H1_MEMFD + 1 == H1_REASONS, "one log word per refusal reason");
+
+/* Each pair is the authored count and incoming connection. Keep even a
+ * partial parse distinguishable from silence. At most 16 lines per list. */
+static void part_log(long pl, const struct ub_clip_mpls *m, const char *result) {
+ if (!m || !m->counts_known) {
+  ub_log_line("bdv","audio: pl=%05ld P=? M=? n/cc=? result=%s",pl,result);
+  return;
+ }
+ for (unsigned first=0; ; first+=16) {
+  char pairs[16*7+1] = {0};
+  unsigned k = first, at = 0;
+  for (; k < m->parsed && k < first+16; k++) {
+   int n = snprintf(pairs+at,sizeof pairs-at,"%s%u/%u",k==first?"":",",m->pi[k].n_audio,m->pi[k].cc);
+   if (n < 0 || (unsigned)n >= sizeof pairs-at) return;
+   at += (unsigned)n;
+  }
+  ub_log_line("bdv","audio: pl=%05ld P=%u M=%u k=%u n/cc=%s%s result=%s",pl,m->n_pi,m->n_sp,first,
+              pairs,k==m->parsed && k<m->n_pi ? (k?",...?":"?") : "",result);
+  if (k == m->parsed) break;
+ }
+}
 
 /* The disc's playlist through a separate stock VFS open: 0 and its bytes, or -1. */
 static int read_playlist(const char *path, uint32_t mode, uint8_t *b, uint32_t *n) {
@@ -508,7 +534,10 @@ static int compose_mpls(void *reader, void *path, uint32_t mode, long number, ui
  uint8_t *src = malloc(UB_CLIP_MPLS_MAX), *dst = 0;
  uint32_t n = 0, out = 0, first = UB_AUD_NONE, l = UB_AUD_NONE, i;
  int why = H1_READ, rc = 0, fd = -1, composed = 0, err = 0;
- if (!m || !g || !src || read_playlist(path, mode, src, &n)) goto refuse;
+ const struct ub_clip_mpls *parsed = NULL;
+ if (!m || !g || !src) { why = H1_ALLOC; goto refuse; }
+ if (read_playlist(path, mode, src, &n)) goto refuse;
+ parsed = m;
  why = ub_clip_mpls_parse(src, n, m);
  if (!why) why = ub_clip_mpls_eligible(m);
  if (!why && ub_clip_mpls_geoms(m, g)) why = UB_CLIP_R_PI_GEOM;
@@ -516,14 +545,16 @@ static int compose_mpls(void *reader, void *path, uint32_t mode, long number, ui
  if (why) goto refuse;
  first = ub_aud_names_find(&aud, 2u * m->n_pi);
  if (first == UB_AUD_NONE) { why = ub_aud_disc_known(&aud) ? H1_NAMES : H1_DISC; goto refuse; }
- why = UB_CLIP_R_SIZE;
  dst = malloc(ub_clip_mpls_composed_size(m));
- if (!dst || ub_clip_mpls_compose(src, m, first, dst, ub_clip_mpls_composed_size(m), &out) || (fd = memfd_of(dst, out)) < 0)
-  goto refuse;
+ if (!dst) { why = H1_ALLOC; goto refuse; }
+ why = ub_clip_mpls_compose(src, m, first, dst, ub_clip_mpls_composed_size(m), &out);
+ if (why) goto refuse;
+ fd = memfd_of(dst, out);
+ if (fd < 0) { why = H1_MEMFD; goto refuse; }
  errno = entry;
  rc = ub_original_aud_ifo_open(reader, path, mode);
  err = errno;
- if (rc) goto done;
+ if (rc) { part_log(number,m,"stock open"); goto done; }
  /* the names are reserved only now, after the whole admission: a refusal here leaves stock's playlist */
  l = ub_aud_load_commit(&aud, m, g, first, mm_id, (uint32_t)number);
  if (l == UB_AUD_NONE) { why = ub_aud_loads_full(&aud) ? H1_LOADS : ub_aud_disc_known(&aud) ? H1_NAMES : H1_DISC; goto refuse_opened; }
@@ -546,8 +577,9 @@ static int compose_mpls(void *reader, void *path, uint32_t mode, long number, ui
  fd = -1;
  composed = 1;
  *served = out;
- ub_log_line("bdv", "audio: playlist %05ld composed: load %u, %u parts, %u disc audio streams, names %u..%u, waited %u ms",
-             number, (unsigned)l, (unsigned)m->n_pi, (unsigned)m->pi[0].n_audio, (unsigned)first,
+ part_log(number,m,"composed");
+ ub_log_line("bdv", "audio: playlist %05ld composed: load %u, %u parts, up to %u disc audio streams, names %u..%u, waited %u ms",
+             number, (unsigned)l, (unsigned)m->n_pi, (unsigned)m->n_max, (unsigned)first,
              (unsigned)(first + 2u * m->n_pi - 1u), (unsigned)waited);
  for (i = 0; i < m->n_pi; i++)
   ub_log_line("bdv", "audio: part %u in %u out %u cc %u", (unsigned)i, (unsigned)m->pi[i].in, (unsigned)m->pi[i].out,
@@ -558,7 +590,9 @@ refuse:
  rc = ub_original_aud_ifo_open(reader, path, mode);
  err = errno;
 refuse_opened:
- ub_log_line("bdv", "audio: playlist %05ld not served (%s)", number, reasons[why >= 0 && why < H1_REASONS ? why : 1]);
+ if (why < 0 || why >= H1_REASONS) why = UB_CLIP_R_MALFORMED;
+ part_log(number,parsed,reasons[why]);
+ ub_log_line("bdv", "audio: playlist %05ld not served (%s)", number, reasons[why]);
 done:
  if (!composed) ub_aud_load_none(&aud);
  if (fd >= 0) close(fd);
@@ -827,29 +861,71 @@ void (*ub_original_aud_mm)(const uint32_t *);
 void (*ub_original_aud_play)(uint32_t,const uint32_t *);
 
 static uint64_t projection(void) { return __atomic_load_n(&aud.host.projection,__ATOMIC_ACQUIRE); }
-static uint32_t playlist(uint64_t s) { return (uint32_t)s >> 15; }
-static uint32_t discs(uint64_t s) { return (s >> 2) & 31; }
+static uint32_t playlist(uint64_t s) { return ub_ah_playlist(s); }
+static uint32_t discs(uint64_t s) { return ub_ah_discs(s); }
 static uint32_t output(uint64_t s) { return (s & 3) ? discs(s)+(s & 3) : 0; }
 static int reserve(uint64_t s, uint32_t x) { return discs(s) && x-discs(s)-1u < 2; }
-static void cap_audio(uint64_t s, uint32_t pl, uint8_t *n) {
- if (discs(s) && pl == playlist(s) && *n > discs(s)) *n = (uint8_t)discs(s);
+/* Stock 1.82/1.85 pins the sole playlist during playback and SI (0xd4950,
+ * 0xd34dc). The controller reads outside that scope and checks its epoch. */
+static uint32_t parts(uint64_t s) { return ub_ah_parts(&aud.host,s); }
+static uint32_t authored(uint64_t s, uint32_t k) { return ub_ah_authored(&aud.host,s,k); }
+static int return_to(uint32_t epoch, uint32_t saved) {
+ return ub_ah_return_to(&aud.host,projection(),epoch,saved,ub_aud_bind_pl,ub_aud_bind_item,ub_aud_bind_psr1);
+}
+static void cap_audio(uint64_t s, uint32_t pl, uint32_t pi, uint8_t *n) {
+ if (!discs(s) || pl != playlist(s)) return;
+ uint32_t limit = authored(s,pi);
+ if (*n > limit) *n = (uint8_t)limit;
 }
 #define AUD_CALLER ((uintptr_t)__builtin_return_address(0) & ~(uintptr_t)1)
 uint32_t ub_hook_aud_list(uint32_t c,uint32_t l,uint32_t pl,uint32_t pi,uint8_t *b) {
  uintptr_t ra = AUD_CALLER;
  uint32_t rc = ub_original_aud_list(c,l,pl,pi,b);
- if (ra == (uintptr_t)ub_aud_bind_si_ra || ra == (uintptr_t)ub_aud_bind_item_ra) cap_audio(projection(),pl,b+1);
+ if (ra == (uintptr_t)ub_aud_bind_si_ra || ra == (uintptr_t)ub_aud_bind_item_ra) cap_audio(projection(),pl,pi,b+1);
  return rc;
+}
+/* Use stock's location resolver for marks and time (1.82/1.85 0xbfe88). */
+static void logical(uint64_t s,uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b) {
+ if (kind != 1) {
+  uint32_t at[4] = {kind-1,0,pi,off}, start;
+  if (ub_aud_bind_place(pl,at,&pi,&start)) { b[1] = 0; return; }
+ }
+ cap_audio(s,pl,pi,b+1);
 }
 uint32_t ub_hook_aud_count(uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b) {
  uintptr_t ra = AUD_CALLER;
  uint32_t rc = ub_original_aud_count(pl,kind,pi,off,b);
- if (!rc && ra == (uintptr_t)ub_aud_bind_choice_ra) cap_audio(projection(),pl,b+1);
+ uint64_t s = projection();
+ if (!rc && discs(s) && pl == playlist(s)) {
+  if (parts(s)) {
+   if (ra != (uintptr_t)ub_aud_bind_total_ra) logical(s,pl,kind,pi,off,b);
+  } else if (ra == (uintptr_t)ub_aud_bind_choice_ra) cap_audio(s,pl,pi,b+1);
+ }
+ return rc;
+}
+/* Stock 1.82/1.85: 0xc51fa validates a row even if it ignores the status.
+ * Only 0xb9452 builds the playback table. Zero there clears PB (0xb9476). */
+uint32_t (*ub_original_aud_rows)(uint32_t,uint32_t,uint32_t,uint32_t,uint8_t *);
+uint32_t ub_hook_aud_rows(uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b) {
+ uintptr_t ra = AUD_CALLER;
+ uint32_t rc = ub_original_aud_rows(pl,kind,pi,off,b);
+ uint64_t s = projection();
+ if (discs(s) && pl == playlist(s) && parts(s)) {
+  if (ra == (uintptr_t)ub_aud_bind_query_ra) logical(s,pl,kind,pi,off,b);
+  if (!rc && ra == (uintptr_t)ub_aud_bind_setup_ra && !output(s) && !authored(s,pi)) b[1] = 0;
+ }
  return rc;
 }
 uint32_t ub_hook_aud_attr(uint32_t id,uint32_t pl,uint32_t pi,uint8_t *b) {
  uint32_t rc = ub_original_aud_attr(id,pl,pi,b);
- if (!rc && id == 2) cap_audio(projection(),pl,b+10);
+ uint64_t s = projection();
+ if (!rc && discs(s) && parts(s)) {
+  /* Stock 1.82/1.85 0x98fe4 uses the active PL (0xbee18), not the argument. */
+  if (*ub_aud_bind_pl == playlist(s) && (id == 2 || (id == 3 && !output(s) && !authored(s,pi)))) {
+   cap_audio(s,playlist(s),pi,b+10);
+   if (!b[10]) b[6] = b[7] = b[8] = 0;
+  }
+ } else if (!rc && id == 2) cap_audio(s,pl,pi,b+10);
  return rc;
 }
 uint32_t ub_hook_aud_sub(int16_t *q,void *ctx) {
@@ -893,6 +969,7 @@ static uint32_t physical(uint64_t s,uint32_t *change,uint32_t slot,int viewer) {
 uint32_t ub_hook_aud_pb(uint32_t *p) {
  uint64_t s = projection();
  if (!discs(s)) return ub_original_aud_pb(p);
+ if (parts(s) && p[0] < 2 && p[1] > authored(s,*ub_aud_bind_item)) return 0xb0010002u;
  if (aud.host.program) {
   if (p[1] > discs(s)) return 0xb0010002u;
   if (output(s)) {
@@ -906,15 +983,24 @@ uint32_t ub_hook_aud_pb(uint32_t *p) {
 
 /* 0x8b18c holds the API lock across 0x93c6c. PCE ids 1 and 2 are the
  * disc's interpreters, 3 is MM. A stopped SetStream is for the next
- * title (0xa5b9c -> 0xa5aec), so only PB checks a live program target. */
+ * title (0xa5b9c -> 0xa5aec), so only PB checks a live program target.
+ * The MM walk must still skip every non-disc row before stock stores it. */
 uint32_t ub_hook_aud_pce_change(uint32_t id,uint32_t x) {
  uint64_t s = projection(), call = id==3 ? __atomic_load_n(&aud.host.call,__ATOMIC_ACQUIRE) : 0;
  if (call && ((call>>32)!=(s>>32) || (uint8_t)call!=x)) return 0xb0010004u;
  if (!discs(s)) return ub_original_aud_pce_change(id,x);
- int program = id==1 || id==2;
+ int program = id==1 || id==2, crossed = 0;
+ if (id==3 && parts(s)) {
+  uint32_t k = *ub_aud_bind_item, n = authored(s,k);
+  crossed = call && (*ub_aud_bind_pl != playlist(s) || k >= parts(s) || (x <= discs(s) && x > n) ||
+                     (!n && !reserve(s,(uint8_t)(call>>8))));
+  /* With no authored row the walk cannot get back to a current 0 or 255. */
+  if (!call && !n) return output(s) ? 0 : 0xb0010002u;
+  if (!call && x > n && x <= discs(s)) return 0xb0010006u;
+ }
  if (id==3 && !call && reserve(s,x)) return x==output(s) ? 0 : 0xb0010006u;
- if (call && (*ub_aud_bind_pb_audio != (uint8_t)(call>>8) || (reserve(s,x) && st_pce_state()!=6))) {
-  if (reserve(s,x) && (uint8_t)(call>>8)<=discs(s))
+ if (call && (crossed || *ub_aud_bind_pb_audio != (uint8_t)(call>>8) || (reserve(s,x) && st_pce_state()!=6))) {
+  if (crossed || (reserve(s,x) && (uint8_t)(call>>8)<=discs(s)))
    __atomic_compare_exchange_n(&aud.host.call,&call,call|AUD_DEFERRED,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
   return 0xb0010004u;
  }

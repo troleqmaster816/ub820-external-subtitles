@@ -188,7 +188,7 @@ static void fresh_marks(struct ub_bdv_audio *a) {
  a->host.facts.announced = a->host.facts.stream = 0;
  __atomic_store_n(&a->host.facts.refused, 0, __ATOMIC_RELEASE);   /* a playlist without audio makes no start call */
  a->host.facts.copied = a->host.facts.fed = 0;
- __atomic_store_n(&a->cur_epoch, a->cur_epoch + 1u, __ATOMIC_RELEASE);   /* the fence reads it without aud_mtx */
+ if (a->cur_epoch != UINT32_MAX) __atomic_store_n(&a->cur_epoch, a->cur_epoch + 1u, __ATOMIC_RELEASE);   /* the fence reads it without aud_mtx */
  a->starting_slot = a->last_start_index = UB_AUD_NONE;
  clear_evidence(a);
  /* no answered format, held reserve or current pick carries over; a latched WEDGED ends with the playlist */
@@ -223,18 +223,22 @@ uint32_t ub_aud_load_commit(struct ub_bdv_audio *a, const struct ub_clip_mpls *m
  if (!m->n_pi || m->n_pi > UB_CLIP_PI_MAX || first < UB_CLIP_NAME_FIRST || first + n - 1u > UB_CLIP_NAME_LAST) return UB_AUD_NONE;
  LOCK(a);
  slot = free_load_locked(a);
- if (!a->ready || !a->disc_known || slot == UB_AUD_NONE) goto out;
+ if (!a->ready || !a->disc_known || a->cur_epoch >= UINT32_MAX-1u || slot == UB_AUD_NONE) goto out;
  for (i = 0; i < n; i++)
   if (bit(a->used, first - UB_CLIP_NAME_FIRST + i) || bit(a->present, first - UB_CLIP_NAME_FIRST + i)) goto out;
  l = slot;
  for (i = 0; i < m->n_pi; i++) a->segs[l * UB_CLIP_PI_MAX + i] = (struct ub_aud_seg){ g[i].in, g[i].out, g[i].f, g[i].base };
  for (i = 0; i < n; i++) set_bit(a->used, first - UB_CLIP_NAME_FIRST + i);
  if (l == a->n_loads) a->n_loads++;
- a->load[l] = (struct ub_aud_load){ UB_AUD_LOAD_LIVE, m->pi[0].n_audio, m->n_pi, first, ++a->load_seq, mm_id, a->disc,
+ a->load[l] = (struct ub_aud_load){ UB_AUD_LOAD_LIVE, m->n_max, m->n_pi, first, ++a->load_seq, mm_id, a->disc,
                                     { m->version[0], m->version[1], m->version[2], m->version[3] }, a->segs + l * UB_CLIP_PI_MAX };
  a->cur = l;
  fresh_marks(a);
- __atomic_store_n(&a->host.projection, ub_ah_projection(a->cur_epoch,playlist,m->pi[0].n_audio,m->n_sp), __ATOMIC_RELEASE);
+ /* Leave the preceding projection's bank intact for readers finishing that load. */
+ uint8_t *bank = a->host.tracks[a->cur_epoch & 1];
+ for (i = 0; m->n_fill && i < m->n_pi; i++) __atomic_store_n(bank+1+i,m->pi[i].n_audio,__ATOMIC_RELEASE);
+ __atomic_store_n(bank,m->n_fill ? m->n_pi : 0,__ATOMIC_RELEASE);
+ __atomic_store_n(&a->host.projection, ub_ah_projection(a->cur_epoch,playlist,m->n_max,m->n_sp), __ATOMIC_RELEASE);
 out:
  UNLOCK(a);
  if (l != UB_AUD_NONE) ub_aud_wake(a->ctl_fd);
@@ -244,7 +248,7 @@ out:
 int ub_aud_loads_full(struct ub_bdv_audio *a) {
  int full;
  LOCK(a);
- full = free_load_locked(a) == UB_AUD_NONE;
+ full = a->cur_epoch >= UINT32_MAX-1u || free_load_locked(a) == UB_AUD_NONE;
  UNLOCK(a);
  return full;
 }

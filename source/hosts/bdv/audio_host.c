@@ -100,7 +100,9 @@ static int over(struct ub_bdv_audio *a) {
 static unsigned waits(struct ub_bdv_audio *a, unsigned pct) {
  struct ub_aud_host *h = &a->host;
  h->search = pct != 0;
- if (h->core.view.play && h->core.view.clock_valid && over(a))
+ /* A detour to the disc must be possible before it can own the waiting pick. */
+ if (h->core.view.play && h->core.view.clock_valid && over(a) &&
+     a->stock->return_to(h->core.load.epoch,ub_ah_back(h)) > 0)
   ub_ac_bridge(&h->core,ub_ah_back(h));
  return h->mute ? 0 : pct;
 }
@@ -177,6 +179,7 @@ static unsigned prepare(struct ub_bdv_audio *a) {
  uint32_t back = ub_ah_back(h);
  if (!h->action || !back || c->a.id || c->terminal.outcome ||
      (h->action == AC_PICK && c->link != AC_CONNECTED)) return scan;
+ if (h->action == AC_PICK && !c->life.binding && a->stock->return_to(c->load.epoch,back) <= 0) return scan;
  if (!ub_ac_offer(c,h->action,back,h->last_rev)) return scan;
  c->revision = h->last_rev;
  h->action = 0;
@@ -208,6 +211,7 @@ struct ub_ai_status ub_ah_status(struct ub_aud_host *h) {
  else if (r < 2 && c->life.binding && c->bound[r].binding == c->life.binding)
   state.active = c->bound[r].revision;
  if (c->view.wedged || c->view.refused) state.reason = UB_AI_BUSY;
+ if (c->a.action == AC_END && h->reason == UB_AI_ENDED) return state;
  if (claimed || c->view.refused || (h->mute && state.active)) return state;
  if (c->a.claim && c->a.action != AC_PICK && !c->life.binding) return state;
  if (!c->live || !c->life.stream || c->life.stream != c->view.announced ||
@@ -249,6 +253,22 @@ int ub_ah_dispatch(struct ub_bdv_audio *a, const struct ub_ac_effect *e) {
      !ub_ac_permitted(c,g,&c->life,c->view.now)) return 0;
  uint32_t r = e->stream-c->load.discs-1u;
  if (e->binding && (r >= 2 || !h->binding_gen[r] || h->dispatch_attempt != e->attempt)) return 0;
+ if (!e->binding || !g->from.binding) {
+  int target = a->stock->return_to(c->load.epoch,ub_ah_back(h));
+  if (target < 0) return 0;
+  if (!target) {
+   if (c->a.action == AC_OFF && c->life.binding && !h->mute) ub_ah_mute(a,0);
+   if (c->a.action == AC_END && !h->reason) h->reason = UB_AI_ENDED;
+   if (c->a.action == AC_RESTORE && !h->kept && !h->reason && !h->action) h->reason = UB_AI_LOST;
+   return 0;
+  }
+  if (!e->binding && (uint32_t)target != e->stream) {
+   if (h->dispatch_attempt) ub_aud_attempt_drop(a,h->native_attempt);
+   h->dispatch_attempt = 0;
+   ub_ac_retarget(c,(uint32_t)target);
+   return 0;
+  }
+ }
  if (h->dispatch_attempt != e->attempt) {
   uint32_t id = ub_aud_attempt_begin(a,UB_AUD_NONE,0,e->stream-1,UB_AUD_NONE);
   if (!id) return 0;
@@ -586,6 +606,17 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
   ub_aud_attempt_drop(a,h->native_attempt);
   h->dispatch_attempt = 0;
  }
+ /* A first pick deferred at the cut has no source to leave. Suspend Busy
+  * before judging its deadline, even when no grant can be issued this pass. */
+ if (h->dispatch_attempt && c->a.binding && !c->a.claim && !c->life.binding &&
+     !a->stock->return_to(c->load.epoch,ub_ah_back(h))) {
+  pthread_mutex_lock(&a->mtx);
+  if (a->att.id == h->native_attempt && a->att.id != a->att.settled && !a->att.returned) {
+   a->att.refused = 0;
+   a->att.begun_at = a->stock->now_ms();
+  }
+  pthread_mutex_unlock(&a->mtx);
+ }
  struct ub_aud_receipt native;
  uint64_t wake;
  if (a->ready && ub_aud_judge(a,v.announced-1u,&native,&wake) &&
@@ -610,6 +641,7 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  }
  struct ub_ac_receipt receipt;
  while (ub_ac_take(c,&receipt)) {
+  if (receipt.outcome == AC_SUPERSEDED && (!c->live || receipt.epoch != c->load.epoch)) continue;
   /* Helper's own return is no departure, unless the viewer's AUDIO went to that very track meanwhile (an Off is theirs anyway) */
   int home = receipt.action != AC_PICK && receipt.outcome == AC_OK;
   if (home) h->mute = 0;
@@ -641,7 +673,8 @@ void ub_ah_pass(struct ub_bdv_audio *a, int64_t at, int trick) {
  }
  if (c->silent && h->rerun_x && c->view.x-h->rerun_x >= 180000 && !h->mute && !h->ack && !h->action && !c->a.id)
   ub_ac_failure(c,c->load.epoch,c->silent,AC_STALL);   /* engage has not taken the restart up within 2 s of film: the disc */
- if (h->mute) {   /* 15 s of normal play before the new binding serves: STALLED first, then disc */
+ if (h->mute && c->a.action == AC_OFF) h->mute_at = 0;
+ else if (h->mute) {   /* 15 s of normal play before the new binding serves: STALLED first, then disc */
   if (h->mute_at && v.play && !trick && !v.seek && c->life.binding == h->mute && !h->search && !h->choosing) h->mute_us += at-h->mute_at;
   h->mute_at = at;
   if (h->mute_us >= 15000000) {

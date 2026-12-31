@@ -154,9 +154,45 @@ static void dark_save(void) {
  dk.failed=1; render_helper(); CHECK(strstr(widget(m.footer)->text,"could not change"));
  drop_page_widgets();
 }
+static void unavailable(void) {
+ const char *message="External Audio is unavailable right now.";
+ uint8_t body[4096];
+ struct ub_ai_topic t={.h={.boot=7,.birth=12,.pid=41,.media=3}};
+ fl_reset();fl_role=UB_BUS_ROLE_BDPLAY;fl_up(3);
+ for(unsigned dark=0;dark<2;dark++) {
+  helper_page(1,1);
+  dk.sheet.dark=dark;
+  hl.model.store=(struct ub_store_state_hdr){.boot_lo=7,.media_gen=3,.media_state=UB_STORE_M_VERIFIED,.write_gate=1};
+  hl.model.fresh|=HM_FRESH_STORE;
+  m.media_kind=10+dark;
+  m.preview=1;
+  int n=ub_ai_body(&t,UB_AUD_TOPIC,body,NULL,sizeof body);
+  CHECK(n);hl_on_topic(NULL,UB_AUD_TOPIC,body,n);render_helper();
+  CHECK(!strcmp(widget(m.info)->text,message) && widget(m.info)->w==618 && widget(m.info)->h==22);
+  m.preview=0;render_helper();CHECK(!strcmp(widget(m.info)->text,message));
+  m.overlay=1;render_helper();CHECK(strcmp(widget(m.info)->text,message));m.overlay=0;
+  hl.model.store.media_gen++;render_helper();CHECK(strcmp(widget(m.info)->text,message));hl.model.store.media_gen--;
+  hl.model.store.boot_lo++;render_helper();CHECK(strcmp(widget(m.info)->text,message));hl.model.store.boot_lo--;
+  hl.model.store.write_gate=0;render_helper();CHECK(!strcmp(widget(m.info)->text,hm_text(HM_T_BANNER_GATE)));
+  hl.model.store.write_gate=1;
+  fl_down();render_helper();CHECK(strcmp(widget(m.info)->text,message));fl_up(4);
+  m.media_kind=1;render_helper();CHECK(strcmp(widget(m.info)->text,message));m.media_kind=10;
+  t.h.load=1;n=ub_ai_body(&t,UB_AUD_TOPIC,body,NULL,sizeof body);CHECK(n);
+  hl_on_topic(NULL,UB_AUD_TOPIC,body,n);render_helper();CHECK(strcmp(widget(m.info)->text,message));
+  t.h.load=0;t.h.pid=0;t.h.birth=0;
+  n=ub_ai_body(&t,UB_AUD_TOPIC,body,NULL,sizeof body);CHECK(n);
+  hl_on_topic(NULL,UB_AUD_TOPIC,body,n);render_helper();CHECK(strcmp(widget(m.info)->text,message));
+  t.h.pid=41;t.h.birth=12;
+  hl_on_link(NULL,0);helper_model_link(&hl.model,0);render_helper();
+  CHECK(!strcmp(widget(m.info)->text,hm_text(HM_T_NOT_RESPONDING)));
+  drop_page_widgets();
+ }
+ dk.sheet.dark=0;
+}
+
 int main(void) {
  assert(setlocale(LC_CTYPE, "C.UTF-8"));
- UB_CASE(0, dvd_rows); UB_CASE(0, helper_rows_case); UB_CASE(0, helper_log_case); UB_CASE(0, picker_rows_case); UB_CASE(0, layout_case); UB_CASE(0, feedback); UB_CASE(0, dark_save);
+ UB_CASE(0, dvd_rows); UB_CASE(0, helper_rows_case); UB_CASE(0, helper_log_case); UB_CASE(0, picker_rows_case); UB_CASE(0, layout_case); UB_CASE(0, feedback); UB_CASE(0, dark_save); UB_CASE(0, unavailable);
  if (ub_case_finish() || failures) return 1;
  printf("page_scroll_test passed (%u cases)\n", ub_case_count);
  return 0;

@@ -24,7 +24,8 @@
 
 clip_stock_parse requires both firmware extracts (UB820_FIRMWARE_DIR = the 1.82
 appfs/dtvrec/bin, 1.85 next to it, or UB820_FIRMWARE_DIR_185) and the recorded disc playlists (UB820_MPLS_CORPUS,
-a list of folders separated by os.pathsep). Missing inputs make the run
+a list of folders separated by os.pathsep). The served case needs UB820_AUDIO_SERVED, the folder with
+its reference set (described at served in clip_stock_test.py). Missing inputs make the run
 INCOMPLETE."""
 import os
 import re
@@ -103,11 +104,15 @@ def jobs(R):
         so = f'{flags} -pthread -fPIC'
         arm = ('-shared -fPIC -nostdlib -fno-stack-protector -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Os -Wall -Wextra -Werror '
                '-Wl,--hash-style=sysv -Wl,--build-id=none')     # the flags of build.py's compile_payloads
+        served = os.environ.get('UB820_AUDIO_SERVED')
+        if not served and (not os.environ.get('UB820_TEST_CASE') or {'served', 'served_first'} & set(os.environ['UB820_TEST_CASE'].split(','))):
+            R.gate_skip('served', 'set UB820_AUDIO_SERVED to the 255 release fixtures')
+        reference = 'UB820_AUDIO_SERVED=' + shlex.quote(R.linux(served)) if served else ''
         args = ' '.join(shlex.quote(R.linux(x)) for x in (fw, f185, *corpus))
         rc, out = R.sh(R.cc_link('gcc', f'{flags} {R.INCLUDE}', srcs(TEST), f'{R.TMP}/clip_dump', flags) + ' && '
                        + R.cc_link('gcc', f'{so} {R.INCLUDE}', srcs(IFO_HOST, *with_bus), f'{R.TMP}/audio_ifo_host.so', f'{so} -shared -Wl,--no-undefined') + ' && '
                        + R.cc_link('arm-linux-gnueabihf-gcc', f'{arm} {R.INCLUDE}', [R.linux(root / s) for s in STOCK_HOOKS], f'{R.TMP}/audio_stock_arm.so', arm)
-                       + f' && python3 tests/features/audio/clip_stock_test.py {R.TMP}/clip_dump {R.TMP}/audio_ifo_host.so {R.TMP}/audio_stock_arm.so {R.TMP}/clip_stock {args}')
+                       + f' && {reference} UB820_SERVED_JOBS={min(5,R.JOBS)} python3 tests/features/audio/clip_stock_test.py {R.TMP}/clip_dump {R.TMP}/audio_ifo_host.so {R.TMP}/audio_stock_arm.so {R.TMP}/clip_stock {args}')
         line = [l for l in out.splitlines() if l.startswith('clip_stock_parse passed')]
         print(line[-1] if line and not rc else 'clip_stock_parse FAILED\n' + out[-6000:])
         return not rc and bool(line)

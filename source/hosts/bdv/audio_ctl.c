@@ -294,6 +294,12 @@ static int progress_ok(const struct ub_ac *c, int64_t now) {
         (p->signal && p->moves > c->a.baseline && now >= p->advanced_at && now-p->advanced_at <= FRESH_US);
 }
 
+/* Only before dispatch, on a permitted return. A different destination needs its own grant. */
+void ub_ac_retarget(struct ub_ac *c, uint32_t track) {
+ revoke(c);
+ c->a.stream = track;
+}
+
 static int authorized(const struct ub_ac *c, int64_t now) {
  const struct ub_ac_attempt *a = &c->a;
  if (!outgoing(c) || c->exhausted || c->view.wedged ||

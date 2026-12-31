@@ -92,6 +92,9 @@ static int precision_plan(struct ub_part *p,struct ub_plan_builder *b,const char
  if(!precision)return 0;
  v=ub_patch_variant(&ub_patches_external_subtitles_mm_guard,sha);
  if(ub_plan_patch_choices(v,"guard",choice))return !ub_payload_variant(p->payload,sha);
+ /* The clock shares its payload with the playlist reader, which may run
+  * before the clock thread or the first connection to engage. */
+ if(!ub_module_enabled("external_audio")&&ub_plan_param(b,"ub_audio_off",1))return 0;
  return ub_plan_add_patch(b,"mm_guard",v,choice)>=0;
 }
 

@@ -237,6 +237,13 @@
       "original_pointer": "ub_original_aud_play",
       "prototype": "void fn(uint32_t pl,const uint32_t *p)",
       "note": "Stock 1.82/1.85: MM playback record, type 6."
+    },
+    {
+      "target": "0xc0750",
+      "replacement": "ub_hook_aud_rows",
+      "original_pointer": "ub_original_aud_rows",
+      "prototype": "uint32_t fn(uint32_t pl,uint32_t kind,uint32_t pi,uint32_t off,uint8_t *b)",
+      "note": "Stock 1.82/1.85: physical setup and indexed stream validation."
     }
   ],
   "bindings": [
@@ -479,6 +486,30 @@
       "symbol": "ub_aud_bind_choice_ra",
       "value": "0xaa748",
       "note": "Stock 1.82/1.85: primary chooser return."
+    },
+    {
+      "symbol": "ub_aud_bind_item",
+      "value": "0x8af82c"
+    },
+    {
+      "symbol": "ub_aud_bind_pl",
+      "value": "0x89e5a8"
+    },
+    {
+      "symbol": "ub_aud_bind_place",
+      "value": "0xbfe89"
+    },
+    {
+      "symbol": "ub_aud_bind_total_ra",
+      "value": "0x99020"
+    },
+    {
+      "symbol": "ub_aud_bind_query_ra",
+      "value": "0xc51fa"
+    },
+    {
+      "symbol": "ub_aud_bind_setup_ra",
+      "value": "0xb9452"
     }
   ],
   "variants": [
@@ -518,7 +549,8 @@
         "ub_hook_aud_pb": "0xbab58",
         "ub_hook_aud_set": "0xbb4e4",
         "ub_hook_aud_mm": "0xad808",
-        "ub_hook_aud_play": "0xae158"
+        "ub_hook_aud_play": "0xae158",
+        "ub_hook_aud_rows": "0xc0750"
       },
       "bindings": {
         "ub_native_get_media_time": "0x655a5",
@@ -568,7 +600,13 @@
         "ub_aud_bind_psr1": "0xb35c10",
         "ub_aud_bind_si_ra": "0x25e410",
         "ub_aud_bind_item_ra": "0x25eb46",
-        "ub_aud_bind_choice_ra": "0xaa748"
+        "ub_aud_bind_choice_ra": "0xaa748",
+        "ub_aud_bind_item": "0x8af91c",
+        "ub_aud_bind_pl": "0x89e698",
+        "ub_aud_bind_place": "0xbfe89",
+        "ub_aud_bind_total_ra": "0x99020",
+        "ub_aud_bind_query_ra": "0xc51fa",
+        "ub_aud_bind_setup_ra": "0xb9452"
       },
       "note": "Stock 1.85 compared with 1.82. The callback, getter and queue wrapper retain their code addresses, control flow and ABI. Absolute data immediates shift by +0xf0. The first four hook bytes are identical (2d e9 f8 4f). The getter's MM id and dispatcher state literals are verified statically for both versions. Physical 1.85 hardware remains untested. The IFO, clip path, allocation, packet count, reader, playback mode and attribute hooks have the same code addresses in both builds (first 16 bytes checked). Data bindings shift by +0xf0 in apl_bdv (FsAvRead 0x104210 and FsAllocAVBuf 0x103c34)."
     }

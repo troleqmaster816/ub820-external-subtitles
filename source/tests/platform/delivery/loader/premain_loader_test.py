@@ -151,7 +151,8 @@ xlate(){
 }
 if [ "%(ONLY)s" = xlate ]; then for v in v182 v185; do xlate $v; done; exit 0; fi
 for v in v182 v185; do
- plan $W/out/$v-bdv $v apl_bdv 0 unit=precision region=2 uop=unlock
+ # No filter here: verify the disabled binding in the installed clock on both builds.
+ plan $W/out/$v-bdv $v apl_bdv 0 audio_off unit=precision region=2 uop=unlock
  run real $v apl_bdv $W/out/$v-bdv
  plan $W/out/$v-bdplay $v apl_meda_bdplay 0 unit=engine
  run real $v apl_meda_bdplay $W/out/$v-bdplay

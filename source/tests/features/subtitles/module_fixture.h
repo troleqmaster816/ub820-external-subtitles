@@ -77,6 +77,7 @@ static int test_kill(pid_t pid,int sig){if(pid==123){assert(sig==SIGKILL);killed
 #define waitpid test_waitpid
 #define kill test_kill
 extern const struct ub_payload ub_payload_external_subtitles_disc;
+int ub_module_enabled(const char *id){return !strcmp(id,"external_audio");}
 #include "features/subtitles/module.c"
 const struct ub_payload ub_payload_external_subtitles_disc={0};
 static unsigned plan_refreshes;
