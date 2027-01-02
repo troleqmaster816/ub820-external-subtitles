@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #define FX_REAL_CONFIG 1
+#define UB_OS_BUILD_API_KEY "build-fixture-key"
 #include "tests/platform/supervisor/engage_fakes.h"
 #include "platform/supervisor/config.c"
 
@@ -122,10 +123,48 @@ static void native_restart(void){
  assert(native_p==0&&native_l==-5);
  file("ub820_menu.cfg",0);
 }
+static void api_key_config(void){
+ file("modules.cfg","[external_subtitles]\nopensubtitles_api_key=abc-DEF_123\nopensubtitles_language=de\nopensubtitles_username=opensub_user\nopensubtitles_password=p#ss= word\n");
+ file("ub820_menu.cfg","[external_subtitles]\nopensubtitles_api_key=menu_key\nopensubtitles_language=fi\nopensubtitles_username=menu_user\nopensubtitles_password=menu_pass\n");
+ logged[0]=0;load();
+ assert(!strcmp(ub_config_external_api_key(),"build-fixture-key"));
+ assert(!strcmp(ub_config_external_language(),"de"));
+ assert(!strcmp(ub_config_external_username(),"opensub_user"));
+ assert(!strcmp(ub_config_external_password(),"p#ss= word"));
+ assert(!strstr(logged,"abc-DEF_123")&&!strstr(logged,"menu_key")&&
+        !strstr(logged,"opensub_user")&&!strstr(logged,"p#ss= word")&&!strstr(logged,"menu_pass"));
+
+ file("modules.cfg","[external_subtitles]\nopensubtitles_api_key=bad:header\nopensubtitles_language=bad_code!\n");
+ file("ub820_menu.cfg",0);logged[0]=0;load();
+ assert(!strcmp(ub_config_external_api_key(),"build-fixture-key"));
+ assert(!strcmp(ub_config_external_language(),"en"));
+ assert(!strcmp(ub_config_external_username(),""));
+ assert(!strcmp(ub_config_external_password(),""));
+ assert(!strstr(logged,"bad:header"));
+
+ file("modules.cfg","[external_subtitles]\napi_key=legacy_key\nlanguage=fi\nusername=legacy_user\npassword=legacy_pass\n");
+ file("ub820_menu.cfg",0);logged[0]=0;load();
+ assert(!strcmp(ub_config_external_username(),""));
+ assert(!strcmp(ub_config_external_password(),""));
+ assert(!strcmp(ub_config_external_api_key(),"build-fixture-key"));
+ assert(!strcmp(ub_config_external_language(),"en"));
+ assert(!strstr(logged,"legacy_user")&&!strstr(logged,"legacy_pass"));
+
+ file("modules.cfg","[external_subtitles]\n");
+ file("ub820_menu.cfg","[external_subtitles]\nopensubtitles_api_key=menu_only\n");
+ logged[0]=0;load();
+ assert(!strcmp(ub_config_external_api_key(),"build-fixture-key"));
+ assert(!strcmp(ub_config_external_language(),"en"));
+ assert(!strcmp(ub_config_external_username(),""));
+ assert(!strcmp(ub_config_external_password(),""));
+ assert(!strstr(logged,"menu_only"));
+ file("modules.cfg",0);file("ub820_menu.cfg",0);
+}
 int main(void) {
  unsigned cases = 0;
  uint32_t n, m1, m2;
  struct ub_config_settled s;
+ assert(!strcmp(ub_config_external_language(),"en"));
  snprintf(dir, sizeof dir, "/tmp/ub820-config-domain-XXXXXX"); assert(mkdtemp(dir));
  setenv("UB_TEST_CONFIG_DIR", dir, 1);
  UB_CASE(0,native_restart);
@@ -345,6 +384,7 @@ int main(void) {
  settle(0, UB_STORE_UNKNOWN, UB_STORE_W_CONTINUITY, 0);
  assert(strstr(logged, "menu choices may not be saved (USB stick continuity lost"));
  m1 = freeze(); settle(m1, UB_STORE_SAVED, 0, 18); cases++;
+ api_key_config();cases++;
  file("modules.cfg", 0); rmdir(dir);
  printf("config_domain_test passed (%u cases)\n", cases);
  return 0;

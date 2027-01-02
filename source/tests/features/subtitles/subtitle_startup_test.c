@@ -1,6 +1,7 @@
 /* The external_subtitles module in engage (features/subtitles/module.c): the SUBMEM and ENCODINGS domains and their
  * owner's admission of bdplay's facts (display, sync, encoding), the start-up hint's composition
  * from the disc memory, and the style. Initial On, the hint's handler, the disc identity and native preferences: initial_on_test.c. The module is included whole with its OS and device transport mocked. */
+#define UB_TEST_NO_BUS_CALLS
 #include "tests/features/subtitles/module_fixture.h"
 int main(void){
  struct ub_target t=target();struct ub_part part={0};unsigned cases=0;

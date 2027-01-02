@@ -6,10 +6,16 @@
  * bdplay memory and evtSend helpers it uses. */
 #include "features/subtitles/helper/engage_core.h"
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "platform/supervisor/ub.h"
 #include "generated/payloads.h"
 #include "platform/supervisor/system.h"
 #include "platform/supervisor/engage_bus.h"
+#include "platform/bus/ops.h"
 #include "platform/supervisor/ledger.h"
 #include "features/subtitles/helper/style.h"
 #include "features/subtitles/helper/native_rows.h"
@@ -17,6 +23,10 @@
 #include "features/subtitles/helper/subtitle_memory.h"
 #include "features/subtitles/model/bdplay_wire.h"
 #include "features/subtitles/helper/disc_id.h"
+#include "features/subtitles/helper/disc_title.h"
+#include "features/subtitles/helper/opensubtitles.h"
+#include "features/subtitles/helper/opensubtitles_worker.h"
+#include "features/subtitles/model/opensubtitles_wire.h"
 #include "platform/delivery/plan_build.h"
 #include "platform/delivery/premain.h"
 #include "platform/delivery/native_wait.h"
@@ -30,6 +40,8 @@
 #include "features/subtitles/helper/encoding_memory.h"
 
 #define ID "external_subtitles"
+_Static_assert(UB_OS_SUBTITLE_MAX <= UB_UFS_USER_FILE_MAX,
+               "OpenSubtitles download limit must fit the Store's generated subtitle read bound");
 #include "features/subtitles/helper/picker_prefs.h"
 #define UB_STYLE_BRIGHTNESS_GLUE 1
 #include "features/subtitles/helper/style_brightness.h"
@@ -97,7 +109,6 @@ static int precision_plan(struct ub_part *p,struct ub_plan_builder *b,const char
  if(!ub_module_enabled("external_audio")&&ub_plan_param(b,"ub_audio_off",1))return 0;
  return ub_plan_add_patch(b,"mm_guard",v,choice)>=0;
 }
-
 /* ---- subtitle memory: the SUBMEM domain ---------------------------
  * sub/ub820_subtitles.cfg: per disc its file, sync and On/Off, and the last folder. memory is the
  * stick's file as last viewed with this run's changes on top (what playback uses); mem_unsaved is
@@ -452,6 +463,38 @@ static int dvd_engine_plan(struct ub_part *p,struct ub_plan_builder *b,const cha
 #endif
 enum { DISC_BD, DISC_DVD, DISC_KINDS };
 static struct { uint32_t key; int state[DISC_KINDS]; char id[DISC_KINDS][33]; } disc_cache;
+static struct { uint32_t key; int state; char title[128]; } disc_title_cache;
+enum { OS_WORK_NONE, OS_WORK_SEARCH, OS_WORK_LANGUAGES, OS_WORK_DOWNLOAD };
+extern const unsigned char ub_os_curl_worker_elf[];
+extern const size_t ub_os_curl_worker_elf_size;
+static struct {
+ pid_t pid;
+ int fd;
+ unsigned kind, pending, sequence;
+ uint32_t download_id, search_pending_seq, search_result_seq;
+ char temp[UB_UFS_PATH_MAX + 1u],worker_path[UB_UFS_PATH_MAX + 1u];
+ int worker_ready;
+ char title[UB_OS_TITLE_BYTES], language[UB_OS_LANGUAGE_BYTES];
+ char work_title[UB_OS_TITLE_BYTES], work_language[UB_OS_LANGUAGE_BYTES];
+ char result_title[UB_OS_TITLE_BYTES], result_language[UB_OS_LANGUAGE_BYTES];
+ char result_message[256],languages_message[256];
+ int result_state,result_error;
+ struct ub_os_result results[UB_OS_RESULTS_MAX];
+ unsigned result_count;
+ int languages_state,languages_error;
+ struct ub_os_language languages[UB_OS_LANGUAGES_MAX];
+ unsigned language_count;
+} os;
+static struct {
+ struct ub_engage_job hook;
+ struct ub_bus_ref ref;
+ uint32_t file_id, job_id;
+ int active, exists;
+ char filename[UB_OS_FILENAME_COMPONENT_BYTES];
+ char source[UB_UFS_PATH_MAX + 1u];
+ char probe[UB_UFS_PATH_MAX + 1u];
+ char destination[UB_UFS_PATH_MAX + 1u];
+} os_download;
 static unsigned disc_kind_of(uint32_t role){return role==UB_BUS_ROLE_DVDV?DISC_DVD:DISC_BD;}   /* CTL: diagnostic, BD */
 static uint32_t disc_mount_key(void){
  static char text[16384];
@@ -467,13 +510,19 @@ static uint32_t disc_mount_key(void){
 }
 /* the handler's question: the identity of this kind it would answer is not the mounted disc's (yet) */
 static int disc_cache_pending(unsigned kind){return disc_memory&&(!disc_cache.state[kind]||disc_mount_key()!=disc_cache.key);}
-/* the module pass and the 1 s step: both identities of the disc mounted now (one of them fails at once on the other
- * kind's disc), computed once per appearance */
+static int disc_title_pending(void){return !disc_title_cache.state||disc_mount_key()!=disc_title_cache.key;}
+/* Cache the volume label independently of disc memory, then compute both playback identities when memory is enabled. */
 static void disc_cache_step(void){
  static const char *const name[DISC_KINDS]={"Blu-ray","DVD"};
  char root[200];uint32_t key;unsigned long long began;
- if(!disc_memory){memset(&disc_cache,0,sizeof disc_cache);return;}
  key=disc_mount_key();
+ if(!disc_title_cache.state||key!=disc_title_cache.key){
+  disc_title_cache.key=key;disc_title_cache.state=-1;disc_title_cache.title[0]=0;
+  if(key&&((ub_disc_root(root,sizeof root)||ub_dvd_disc_root(root,sizeof root))&&
+           !ub_disc_title(root,disc_title_cache.title,sizeof disc_title_cache.title)))
+   disc_title_cache.state=1;
+ }
+ if(!disc_memory){memset(&disc_cache,0,sizeof disc_cache);return;}
  if(disc_cache.state[DISC_BD]&&disc_cache.state[DISC_DVD]&&key==disc_cache.key)return;
  memset(&disc_cache,0,sizeof disc_cache);disc_cache.key=key;
  for(unsigned k=0;k<DISC_KINDS;k++){
@@ -683,8 +732,307 @@ static void dvd_engine_step(struct ub_part *p,struct ub_target *t){
  * that from a crash, so keep this per-disc source unguarded like the engine.
  * Each new process still requires its exact firmware and validated install. */
 /* every second, with or without a playback: the bundled fonts (style_owner.h style_step) */
+/* OpenSubtitles networking is isolated in a short-lived child. Its private scratch file is
+ * consumed only by this main-thread poller; network and USB work never run in a bus handler. */
+static void os_download_finish(int32_t result);
+static int os_download_submit(void);
+static void os_download_store_event(struct ub_engage_job *job,const struct ub_store_event *ev);
+static int os_read_body(int fd,char *out,size_t cap,size_t *used){
+ struct stat st;
+ size_t done=0;
+ if(fstat(fd,&st)||st.st_size<=0||(uint64_t)st.st_size>cap)return -1;
+ while(done<(size_t)st.st_size){
+  ssize_t n=pread(fd,out+done,(size_t)st.st_size-done,(off_t)done);
+  if(n<0&&errno==EINTR)continue;
+  if(n<=0)return -1;
+  done+=(size_t)n;
+ }
+ *used=done;
+ return 0;
+}
+static void os_download_finish(int32_t result){
+ if(!os_download.active)return;
+ if(result==UB_BUS_OK)
+  (void)ub_engage_settle(&os_download.ref,UB_BUS_O_APPLIED,UB_BUS_OK,0,(int32_t)os_download.file_id);
+ else
+  (void)ub_engage_settle(&os_download.ref,UB_BUS_O_REFUSED,result,0,0);
+ if(os_download.source[0])unlink(os_download.source);
+ memset(&os_download,0,sizeof os_download);
+}
+static void os_download_store_event(struct ub_engage_job *job,const struct ub_store_event *ev){
+ struct ub_store *store=ub_engage_store();
+ (void)job;
+ if(!store||!os_download.active||ev->u.job.job_id!=os_download.job_id)return;
+ if(ev->kind==UB_STORE_EV_JOB_BETWEEN){
+  uint8_t cls=ev->u.job.res.op_class[0][0];
+  if(cls==UB_UFS_DONE){
+   os_download.exists=1;
+   int rc=ub_store_continue(store,ev->u.job.job_id,UB_STORE_CONT_DONE,0,0);
+   if(rc){
+    ub_log(ID,UB_ALWAYS,"OpenSubtitles download: store could not finish the existence check (result %d)",rc);
+    os_download_finish(UB_OS_E_STORAGE);
+   }
+  }else if(cls==UB_UFS_ABSENT){
+   struct ub_store_op op={0};
+   if(rename(os_download.source,os_download.probe)){
+    ub_log(ID,UB_ALWAYS,"OpenSubtitles download: cannot stage subtitle for USB write (errno %d)",errno);
+    os_download_finish(UB_OS_E_STORAGE);return;
+   }
+   memcpy(os_download.source,os_download.probe,strlen(os_download.probe)+1u);
+   op.op=UB_UFS_OP_WRITE;op.stick=os_download.destination;op.ram=os_download.source;
+   int rc=ub_store_continue(store,ev->u.job.job_id,UB_STORE_CONT_RUN,&op,1);
+   if(rc){
+    ub_log(ID,UB_ALWAYS,"OpenSubtitles download: store could not start the USB write (result %d)",rc);
+    os_download_finish(UB_OS_E_STORAGE);
+   }
+  }else if(ub_store_continue(store,ev->u.job.job_id,UB_STORE_CONT_ABORT,0,0)){
+   ub_log(ID,UB_ALWAYS,"OpenSubtitles download: store could not abort the existence check");
+   os_download_finish(UB_OS_E_STORAGE);
+  }
+  return;
+ }
+ if(ev->kind==UB_STORE_EV_JOB_DONE){
+  const struct ub_store_result *res=&ev->u.job.res;
+  if(os_download.exists&&res->cls==UB_STORE_C_DURABLE){os_download_finish(UB_OS_E_EXISTS);return;}
+  if(!os_download.exists&&res->cls==UB_STORE_C_DURABLE&&res->runs==2&&
+     res->op_class[1][0]==UB_UFS_DONE){os_download_finish(UB_BUS_OK);return;}
+  {
+   unsigned run=res->runs?res->runs-1u:0u;
+   ub_log(ID,UB_ALWAYS,"OpenSubtitles subtitle not saved to USB: %s (class %u, run %u, op %u, phase %u)",
+          ub_store_reason_name(res->reason),res->cls,res->runs,
+          res->op_class[run][0],res->op_phase[run][0]);
+  }
+  os_download_finish(UB_OS_E_STORAGE);
+ }
+}
+static int os_download_submit(void){
+ struct ub_store_job_spec spec={0};struct ub_store *store=ub_engage_store();
+ int n,rc;
+ if(!store){ub_log(ID,UB_ALWAYS,"OpenSubtitles download: USB store became unavailable");return -1;}
+ if(!ub_engage_write_enabled()){ub_log(ID,UB_ALWAYS,"OpenSubtitles download: USB writes became unavailable");return -1;}
+ if(!++os.sequence)os.sequence=1;
+ n=snprintf(os_download.probe,sizeof os_download.probe,UB_UFS_RAM_PREFIX "oscheck_%ld_%u",
+            (long)getpid(),os.sequence);
+ if(n<0||(size_t)n>=sizeof os_download.probe)return -1;
+ n=snprintf(os_download.destination,sizeof os_download.destination,
+            UB_UFS_STICK_PREFIX "sub/%s",os_download.filename);
+ if(n<0||(size_t)n>=sizeof os_download.destination||
+    !ub_ufs_stick_path_ok(UB_UFS_OP_WRITE,os_download.destination))return -1;
+ spec.kind=UB_STORE_J_COMPOSED;spec.run_count=2;spec.op_count=1;spec.user=&os_download.hook;
+ spec.ops[0].op=UB_UFS_OP_READ;spec.ops[0].stick=os_download.destination;spec.ops[0].ram=os_download.probe;
+ os_download.hook.on_event=os_download_store_event;
+ rc=ub_engage_submit(&spec,&os_download.hook,&os_download.job_id);
+ if(rc)ub_log(ID,UB_ALWAYS,"OpenSubtitles download: USB store refused the write job (result %d)",rc);
+ return rc;
+}
+static int os_worker_log_failure(unsigned kind,int wait_failed,char *detail,size_t detail_cap){
+ char err[256]={0};ssize_t n=pread(os.fd,err,sizeof err-1u,0);
+ int failure=0;
+ if(n>0){
+  err[n]=0;
+  for(ssize_t i=0;i<n;i++)if((unsigned char)err[i]<0x20u)err[i]=' ';
+  if(strstr(err,"NTP_TIME_SYNC_FAILED:"))failure=UB_OS_E_TIME;
+  else if(kind==OS_WORK_DOWNLOAD&&strstr(err,"OpenSubtitles anonymous download quota reached:"))
+   failure=UB_OS_E_QUOTA;
+  else if(kind==OS_WORK_DOWNLOAD&&
+          (strstr(err,"HTTP 401")||strstr(err,"username and password must both be set")))
+   failure=UB_OS_E_AUTH;
+ }
+ if(detail&&detail_cap)
+  snprintf(detail,detail_cap,"%s",err[0]?err:wait_failed?"OpenSubtitles worker wait failed":
+           "OpenSubtitles worker failed without details");
+ if(kind==OS_WORK_LANGUAGES||kind==OS_WORK_SEARCH||kind==OS_WORK_DOWNLOAD)
+  ub_log(ID,UB_ALWAYS,"OpenSubtitles %s request failed: %s",
+         kind==OS_WORK_LANGUAGES?"languages":kind==OS_WORK_DOWNLOAD?"download":"search",
+         err[0]?err:wait_failed?"worker wait failed":"invalid response or worker exited without details");
+ return failure;
+}
+static int os_write_all(int fd,const void *data,size_t len){
+ const unsigned char *p=data;
+ while(len){
+  ssize_t n=write(fd,p,len);
+  if(n<0&&errno==EINTR)continue;
+  if(n<=0)return -1;
+  p+=(size_t)n;len-=(size_t)n;
+ }
+ return 0;
+}
+static int os_worker_materialize(unsigned sequence){
+ int fd,n;
+ if(os.worker_ready)return 0;
+ n=snprintf(os.worker_path,sizeof os.worker_path,"/tmp/ub820_os_worker_%ld_%u",(long)getpid(),sequence);
+ if(n<0||(size_t)n>=sizeof os.worker_path)return -1;
+ fd=open(os.worker_path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0700);
+ if(fd<0)return -1;
+ if(fchmod(fd,0700)||os_write_all(fd,ub_os_curl_worker_elf,ub_os_curl_worker_elf_size)||close(fd)){
+  (void)close(fd);unlink(os.worker_path);os.worker_path[0]=0;return -1;
+ }
+ os.worker_ready=1;
+ return 0;
+}
+static void os_worker_start(void){
+ unsigned kind=os.pending;int fd,request_pipe[2];pid_t pid;int n;
+ const char *key=ub_config_external_api_key();
+ const char *username=ub_config_external_username(),*password=ub_config_external_password();
+ struct ub_os_worker_request request;
+ if(!kind||os.pid)return;
+ os.pending=OS_WORK_NONE;
+ if(!key[0]){
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_API_KEY);
+  return;
+ }
+ if(kind==OS_WORK_SEARCH){
+  os.search_result_seq=os.search_pending_seq;os.search_pending_seq=0;
+  os.result_message[0]=0;
+  memcpy(os.work_title,os.title,sizeof os.work_title);
+  memcpy(os.work_language,os.language,sizeof os.work_language);
+  memcpy(os.result_title,os.work_title,sizeof os.result_title);
+  memcpy(os.result_language,os.work_language,sizeof os.result_language);
+  os.result_state=0;os.result_error=0;
+ }else if(kind==OS_WORK_LANGUAGES){os.languages_state=0;os.languages_error=0;os.languages_message[0]=0;}
+ memset(&request,0,sizeof request);
+ request.magic=UB_OS_WORKER_MAGIC;
+ request.operation=kind==OS_WORK_SEARCH?UB_OS_WORKER_SEARCH:
+                   kind==OS_WORK_LANGUAGES?UB_OS_WORKER_LANGUAGES:UB_OS_WORKER_DOWNLOAD;
+ if(strlen(key)>=sizeof request.api_key){
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_API_KEY);
+  return;
+ }
+ memcpy(request.api_key,key,strlen(key)+1u);
+ if(kind==OS_WORK_DOWNLOAD){
+  size_t username_len=strlen(username),password_len=strlen(password);
+  if(username_len>=sizeof request.username||password_len>=sizeof request.password){
+   os_download_finish(UB_OS_E_AUTH);return;
+  }
+  memcpy(request.username,username,username_len+1u);
+  memcpy(request.password,password,password_len+1u);
+ }
+ if(kind==OS_WORK_SEARCH){
+  memcpy(request.title,os.work_title,sizeof request.title);
+  memcpy(request.language,os.work_language,sizeof request.language);
+ }else if(kind==OS_WORK_DOWNLOAD)request.file_id=os.download_id;
+ if(!++os.sequence)os.sequence=1;
+ if(kind==OS_WORK_DOWNLOAD)
+  n=snprintf(os.temp,sizeof os.temp,"/tmp/ub820_osnet_%ld_%u",(long)getpid(),os.sequence);
+ else
+  n=snprintf(os.temp,sizeof os.temp,UB_UFS_RAM_PREFIX "osnet_%ld_%u",(long)getpid(),os.sequence);
+ if(n<0||(size_t)n>=sizeof os.temp){
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ fd=open(os.temp,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+ if(fd<0){
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ if(pipe(request_pipe)){
+  close(fd);unlink(os.temp);os.temp[0]=0;
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ if(os_write_all(request_pipe[1],&request,sizeof request)){
+  close(request_pipe[0]);close(request_pipe[1]);close(fd);unlink(os.temp);os.temp[0]=0;
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ close(request_pipe[1]);
+ if(os_worker_materialize(os.sequence)){
+  close(request_pipe[0]);close(fd);unlink(os.temp);os.temp[0]=0;
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ pid=fork();
+ if(pid<0){
+  close(request_pipe[0]);close(fd);unlink(os.temp);os.temp[0]=0;
+  unlink(os.worker_path);os.worker_path[0]=0;os.worker_ready=0;
+  if(kind==OS_WORK_SEARCH)os.result_state=-1;
+  else if(kind==OS_WORK_LANGUAGES)os.languages_state=-1;
+  else os_download_finish(UB_OS_E_DOWNLOAD);
+  return;
+ }
+ if(!pid){
+  char *const argv[]={os.worker_path,0};
+  char *const envp[]={"PATH=/usr/bin:/bin",0};
+  if(dup2(request_pipe[0],STDIN_FILENO)<0||dup2(fd,STDOUT_FILENO)<0||
+     ub_child_sanitize(7u)||setsid()<0)_exit(126);
+  execve(os.worker_path,argv,envp);
+  _exit(127);
+ }
+ close(request_pipe[0]);
+ os.pid=pid;os.fd=fd;os.kind=kind;
+ if(kind==OS_WORK_SEARCH)os.result_state=0;
+ else if(kind==OS_WORK_LANGUAGES)os.languages_state=0;
+}
+static void os_worker_poll(void){
+ static char search_body[UB_OS_SEARCH_BODY_MAX],language_body[UB_OS_LANGUAGES_BODY_MAX];
+ int status=0,ok=0,too_large=0,worker_error=0;size_t used=0;pid_t waited;
+ if(!os.pid)return;
+ do waited=waitpid(os.pid,&status,WNOHANG);while(waited<0&&errno==EINTR);
+ if(!waited)return;
+ if(waited==os.pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0){
+  if(os.kind==OS_WORK_DOWNLOAD){
+   struct stat st;
+   if(!fstat(os.fd,&st)&&st.st_size>0){
+    too_large=(uint64_t)st.st_size>UB_UFS_FILE_MAX;
+    ok=!too_large&&(uint64_t)st.st_size<=UB_OS_SUBTITLE_MAX;
+   }
+  }else if(!os_read_body(os.fd,os.kind==OS_WORK_SEARCH?search_body:language_body,
+                         os.kind==OS_WORK_SEARCH?sizeof search_body:sizeof language_body,&used)){
+   if(os.kind==OS_WORK_SEARCH)
+   ok=!ub_os_search_parse(search_body,used,os.results,UB_OS_RESULTS_MAX,&os.result_count);
+   else
+    ok=!ub_os_languages_parse(language_body,used,os.languages,UB_OS_LANGUAGES_MAX,&os.language_count);
+  }
+ }
+ if(!ok&&(os.kind==OS_WORK_LANGUAGES||os.kind==OS_WORK_SEARCH||os.kind==OS_WORK_DOWNLOAD))
+  worker_error=os_worker_log_failure(os.kind,waited!=os.pid,
+   os.kind==OS_WORK_SEARCH?os.result_message:os.kind==OS_WORK_LANGUAGES?os.languages_message:0,
+   os.kind==OS_WORK_SEARCH?sizeof os.result_message:
+   os.kind==OS_WORK_LANGUAGES?sizeof os.languages_message:0);
+ close(os.fd);os.fd=-1;
+ if(os.worker_path[0])unlink(os.worker_path);
+ os.worker_path[0]=0;os.worker_ready=0;
+ if(os.kind==OS_WORK_DOWNLOAD){
+  os.pid=0;os.kind=OS_WORK_NONE;
+  if(ok){
+   memcpy(os_download.source,os.temp,strlen(os.temp)+1u);
+   os.temp[0]=0;
+   if(os_download_submit())os_download_finish(UB_OS_E_STORAGE);
+  }else{
+   if(os.temp[0])unlink(os.temp);
+   os.temp[0]=0;
+   os_download_finish(worker_error?worker_error:too_large?UB_OS_E_TOO_LARGE:UB_OS_E_DOWNLOAD);
+  }
+  if(os.pending)ub_engage_kick(style_module());
+  return;
+ }
+ unlink(os.temp);os.temp[0]=0;
+ if(os.kind==OS_WORK_SEARCH){
+  memcpy(os.result_title,os.work_title,sizeof os.result_title);
+  memcpy(os.result_language,os.work_language,sizeof os.result_language);
+  os.result_state=ok?1:-1;os.result_error=ok?0:worker_error?worker_error:UB_OS_E_NETWORK;
+ }
+ else{os.languages_state=ok?1:-1;os.languages_error=ok?0:worker_error?worker_error:UB_OS_E_NETWORK;}
+ os.pid=0;os.kind=OS_WORK_NONE;
+ if(os.pending)ub_engage_kick(style_module());
+}
+
 /* every second: the engine library published before any bdplay runs (the user fonts' checker loads it) */
-static void look_step(struct ub_part *p,struct ub_target *t){text_globals();style_step(p,t);}
+static void look_step(struct ub_part *p,struct ub_target *t){text_globals();style_step(p,t);os_worker_poll();}
 static struct ub_part parts[]={
  {"precise clock","apl_bdv",UB_SHA256_APL_BDV,&ub_payload_external_subtitles_precision_source,0,0,0,{0},0,0,precision_plan},
  {"engine","apl_meda_bdplay",UB_SHA256_APL_MEDA_BDPLAY,&ub_payload_external_subtitles_engine,0,0,engine_step,{0},0,0,engine_plan},
@@ -704,6 +1052,8 @@ static int module_started;   /* start() ran: the hint answers from this module's
 static void start(struct ub_module *m){
  (void)m;
  text_renderer_retire();
+ if(ub_config_external_api_key()[0])ub_log(ID,UB_INFO,"External subtitles: OpenSubtitles API key included in build");
+ else ub_log(ID,UB_ALWAYS,"External subtitles: no OpenSubtitles API key included in build (set OPENSUBTITLES_API_KEY when building)");
  ub_sys_flag(UB_SYS_F_EXTSUB,1);
  ub_sys_avail(UB_SYS_O_PICKER_VIEW,1);ub_sys_avail(UB_SYS_O_PICKER_FOLDERS,1);
  memory_start();enc_start();style_start();
@@ -726,6 +1076,122 @@ static void hint_request(struct ub_bus_call *c){
  hint_compose(&h,q.life_gen,disc_kind_of(peer->role));
  ub_bdplay_hint_put(out,&h);
  (void)ub_bus_answer(c,UB_BUS_OK,0,out,sizeof out);
+}
+static void disc_title_request(struct ub_bus_call *c){
+ uint16_t len=0;
+ (void)ub_bus_call_body(c,&len);
+ if(len){(void)ub_bus_answer(c,UB_SYS_R_VALUE,0,0,0);return;}
+ if(!module_started||!style_module()->enabled){(void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);return;}
+ if(disc_title_pending()){ub_engage_kick(style_module());(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;}
+ if(disc_title_cache.state!=1){(void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);return;}
+ (void)ub_bus_answer(c,UB_BUS_OK,0,disc_title_cache.title,(uint16_t)(strlen(disc_title_cache.title)+1u));
+}
+static int os_pending_is(unsigned kind,const char *title,const char *language){
+ return os.pending==kind&&(kind!=OS_WORK_SEARCH||
+        (!strcmp(os.title,title)&&!strcmp(os.language,language)));
+}
+static int os_worker_is(unsigned kind,const char *title,const char *language){
+ return os.pid&&os.kind==kind&&(kind!=OS_WORK_SEARCH||
+        (!strcmp(os.work_title,title)&&!strcmp(os.work_language,language)));
+}
+static void os_search_request(struct ub_bus_call *c){
+ uint16_t len=0,n;const uint8_t *body=ub_bus_call_body(c,&len);
+ uint32_t seq=ub_bus_call_seq(c);
+ char title[UB_OS_TITLE_BYTES],language[UB_OS_LANGUAGE_BYTES];uint8_t reply[UB_OS_REPLY_MAX];
+ if(ub_os_search_get(body,len,title,sizeof title,language,sizeof language)){
+  (void)ub_bus_answer(c,UB_SYS_R_VALUE,0,0,0);return;
+ }
+ if(!ub_config_external_api_key()[0]){(void)ub_bus_answer(c,UB_OS_E_API_KEY,0,0,0);return;}
+ if(os.result_state==1&&os.search_result_seq==seq&&
+    !strcmp(os.result_title,title)&&!strcmp(os.result_language,language)){
+  n=ub_os_reply_put(reply,os.results,os.result_count);
+  if(n)(void)ub_bus_answer(c,UB_BUS_OK,0,reply,n);
+  else (void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);
+  return;
+ }
+ if(os.result_state<0&&os.search_result_seq==seq&&
+    !strcmp(os.result_title,title)&&!strcmp(os.result_language,language)){
+  int32_t result=os.result_error?os.result_error:UB_OS_E_NETWORK;
+  n=ub_os_error_reply_put(reply,sizeof reply,os.result_message);
+  if(n){(void)ub_bus_answer(c,UB_BUS_OK,0,reply,n);return;}
+  (void)ub_bus_answer(c,result,0,0,0);return;
+ }
+ if(!os_pending_is(OS_WORK_SEARCH,title,language)&&!os_worker_is(OS_WORK_SEARCH,title,language)&&!os.pending){
+  os.pending=OS_WORK_SEARCH;
+  os.search_pending_seq=seq;
+  memcpy(os.title,title,sizeof os.title);memcpy(os.language,language,sizeof os.language);
+ }
+ if(os_pending_is(OS_WORK_SEARCH,title,language)||os_worker_is(OS_WORK_SEARCH,title,language)||
+    os.pending||os.pid){
+  ub_engage_kick(style_module());(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;
+ }
+ (void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);
+}
+static void os_languages_request(struct ub_bus_call *c){
+ uint16_t len=0,n;const uint8_t *body=ub_bus_call_body(c,&len);unsigned page;
+ uint8_t reply[UB_OS_LANG_REPLY_MAX];
+ if(len!=1||!body||body[0]>=((UB_OS_LANGUAGES_MAX+UB_OS_LANG_PAGE_SIZE-1u)/UB_OS_LANG_PAGE_SIZE)){
+  (void)ub_bus_answer(c,UB_SYS_R_VALUE,0,0,0);return;
+ }
+ page=body[0];
+ if(!ub_config_external_api_key()[0]){(void)ub_bus_answer(c,UB_OS_E_API_KEY,0,0,0);return;}
+ if(os.languages_state==1){
+  n=ub_os_lang_reply_put(reply,page,os.languages,os.language_count,os.language_count,
+                         ub_config_external_language());
+  if(n)(void)ub_bus_answer(c,UB_BUS_OK,0,reply,n);
+  else{
+   os.languages_state=0;os.language_count=0;
+   (void)ub_bus_answer(c,UB_SYS_R_VALUE,0,0,0);
+  }
+  return;
+ }
+ if(os.languages_state<0){
+  int32_t result=os.languages_error?os.languages_error:UB_OS_E_NETWORK;
+  n=ub_os_error_reply_put(reply,sizeof reply,os.languages_message);
+  os.languages_state=0;
+  os.languages_error=0;
+  if(n)(void)ub_bus_answer(c,UB_BUS_OK,0,reply,n);
+  else (void)ub_bus_answer(c,result,0,0,0);
+  return;
+ }
+ if(!os.pending&&!os_worker_is(OS_WORK_LANGUAGES,0,0))os.pending=OS_WORK_LANGUAGES;
+ if(os.pending||os_worker_is(OS_WORK_LANGUAGES,0,0)||os.pid){
+  ub_engage_kick(style_module());(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;
+ }
+ (void)ub_bus_answer(c,UB_SYS_R_UNAVAILABLE,0,0,0);
+}
+static void os_download_request(struct ub_bus_call *c){
+ uint16_t len=0;const uint8_t *body=ub_bus_call_body(c,&len);uint32_t file_id;int rc;
+ const struct ub_os_result *selected=0;
+ char filename[UB_OS_FILENAME_COMPONENT_BYTES];
+ if(len!=4||!body){(void)ub_bus_refuse(c,UB_OS_E_DOWNLOAD);return;}
+ file_id=ub_bus_get32(body);
+ if(!file_id||os.result_state!=1){(void)ub_bus_refuse(c,UB_OS_E_DOWNLOAD);return;}
+ for(unsigned i=0;i<os.result_count;i++)if(os.results[i].file_id==file_id){selected=&os.results[i];break;}
+ if(!selected){(void)ub_bus_refuse(c,UB_OS_E_DOWNLOAD);return;}
+ if(os_download.active||os.pending||os.pid){(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;}
+ if(!ub_config_external_api_key()[0]){
+  (void)ub_bus_refuse(c,UB_OS_E_API_KEY);return;
+ }
+ if(ub_os_make_filename(filename,sizeof filename,
+                         selected->file_name[0]?selected->file_name:os.title,file_id)){
+  ub_log(ID,UB_ALWAYS,"OpenSubtitles download refused: subtitle filename is invalid");
+  (void)ub_bus_refuse(c,UB_OS_E_DOWNLOAD);return;
+ }
+ if(!ub_engage_store()){
+  ub_log(ID,UB_ALWAYS,"OpenSubtitles download refused: USB store is unavailable");
+  (void)ub_bus_refuse(c,UB_OS_E_STORAGE);return;
+ }
+ if(!ub_engage_write_enabled()){
+  ub_log(ID,UB_ALWAYS,"OpenSubtitles download refused: USB writes are not enabled on this firmware");
+  (void)ub_bus_refuse(c,UB_OS_E_STORAGE);return;
+ }
+ rc=ub_bus_defer(c,UB_OS_DOWNLOAD_DEFER_MS,&os_download.ref);
+ if(rc==1){(void)ub_bus_busy(c,UB_HINT_BUSY_MS);return;}
+ if(rc){(void)ub_bus_refuse(c,UB_OS_E_DOWNLOAD);return;}
+ os_download.active=1;os_download.file_id=file_id;os.download_id=file_id;os.pending=OS_WORK_DOWNLOAD;
+ memcpy(os_download.filename,filename,strlen(filename)+1u);
+ ub_engage_kick(style_module());
 }
 /* A REPORT has no session. Use the peer authenticated at accept, even if
  * the child has since exited. Never let a late frame lower either cursor. */
@@ -750,6 +1216,10 @@ static void bus_request(struct ub_module *m,struct ub_bus_call *c){
  if(op==UB_STYLE_SAVE)style_request(c);
  else if(op==UB_STYLE_GREEN_COMMIT)style_green_request(c);
  else if(op==UB_SYS_BDPLAY_HINT)hint_request(c);
+ else if(op==UB_OS_DISC_TITLE)disc_title_request(c);
+ else if(op==UB_OS_SEARCH)os_search_request(c);
+ else if(op==UB_OS_DOWNLOAD)os_download_request(c);
+ else if(op==UB_OS_LANGUAGES)os_languages_request(c);
  else if(op==UB_SYS_SUB_PREF_REPORT)pref_report(m,c);
 }
 static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
@@ -765,6 +1235,8 @@ static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
  if(disc_cache.state[DISC_BD]==1)ub_bus_json_str(j,"disc",disc_cache.id[DISC_BD]);
  ub_bus_json_i32(j,"dvd_identity",disc_cache.state[DISC_DVD]);
  if(disc_cache.state[DISC_DVD]==1)ub_bus_json_str(j,"dvd",disc_cache.id[DISC_DVD]);
+ ub_bus_json_i32(j,"disc_title_state",disc_title_cache.state);
+ if(disc_title_cache.state==1)ub_bus_json_str(j,"disc_title",disc_title_cache.title);
  ub_bus_json_array(j,"initial_on");
  for(unsigned i=0;i<UB_ION_RECORDS;i++){
   if(!ion[i].pid)continue;
@@ -776,13 +1248,19 @@ static void bus_dump(struct ub_module *m,struct ub_bus_json *j){
  ub_bus_json_end(j);
 }
 static void bus_pass(struct ub_module *m){
- (void)m;style_classic_follow();style_green_pass();disc_cache_step();
+ (void)m;style_classic_follow();style_green_pass();disc_cache_step();os_worker_start();
  if(disc_pref.refresh){disc_pref.refresh=0;(void)ub_native_plans_refresh();}
 }
 static const struct ub_bus_op bus_ops[]={
  {UB_STYLE_SAVE,UB_BUS_K_MUTATE,0,UB_STYLE_SAVE_BYTES,UB_STYLE_SAVE_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),0},
  {UB_SYS_SUB_PREF_REPORT,UB_BUS_K_REPORT,0,UB_PREF_BYTES,UB_PREF_BYTES,UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDV)|UB_BUS_ROLE_BIT(UB_BUS_ROLE_BDPLAY),0},
  {UB_SYS_BDPLAY_HINT,UB_BUS_K_QUERY,0,UB_BDPLAY_HINT_REQ_BYTES,UB_BDPLAY_HINT_REQ_BYTES,UB_BUS_ROLES_SUBTITLE_HOST|UB_BUS_ROLE_BIT(UB_BUS_ROLE_CTL),0},
+ {UB_OS_DISC_TITLE,UB_BUS_K_QUERY,0,0,0,UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),0},
+ {UB_OS_SEARCH,UB_BUS_K_QUERY,0,UB_OS_SEARCH_HEADER+2u,UB_OS_SEARCH_REQUEST_MAX,
+  UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),0},
+ {UB_OS_DOWNLOAD,UB_BUS_K_MUTATE,UB_OS_DOWNLOAD_FAMILY,4,4,
+  UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),UB_OS_DOWNLOAD_DEFER_MS},
+ {UB_OS_LANGUAGES,UB_BUS_K_QUERY,0,1,1,UB_BUS_ROLE_BIT(UB_BUS_ROLE_DISPSRV),0},
  {UB_STYLE_GREEN_COMMIT,UB_BUS_K_MUTATE,UB_STYLE_FAMILY_G,UB_STYLE_GREEN_BYTES,UB_STYLE_GREEN_BYTES,UB_BUS_ROLES_SUBTITLE_HOST,UB_STYLE_GREEN_DEFER_MS},
 };
 /* SYSTEM action FONTS_REFRESH (the room's font list opened): a re-list of the stick's fonts, ended at once (the list

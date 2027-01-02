@@ -1,7 +1,7 @@
-"""Execution helpers shared by build.py and tests/run_tests.py (Windows host, tools in WSL).
+"""Execution helpers shared by build.py and tests/run_tests.py (build.py also supports native Linux).
 
 parallel(cmds)  one bash fragment that runs independent commands at the same time, at most
-                UB820_JOBS (default: the CPU count in WSL) at once. Each command's output goes
+                UB820_JOBS (default: the CPU count in the Linux environment) at once. Each command's output goes
                 to its own file and every file is printed in the given order once all have
                 ended, so the log reads as a serial run; the fragment fails if any command did.
                 Use it only for commands that write separate outputs (one object file each):
@@ -15,8 +15,8 @@ CCACHE          shell prefix putting Ubuntu's ccache masquerade directory (/usr/
                 bytes the same compile would produce. Links and multi-source compile-and-link
                 commands pass through uncached. UB820_CCACHE=0 turns it off.
 
-The project's runners keep using one wsl.exe call per step; a step with many compiles
-becomes one call through parallel() instead of one call per compile.
+build.py also uses these shell helpers natively on Linux. The test runner remains WSL-based.
+One shell call per step, with parallel() grouping independent compiles into that call.
 """
 import os
 import posixpath
@@ -80,7 +80,7 @@ def cc_link(cc, flags, sources, out, link_flags=None, libs='', objdir=None, depd
     object: each source compiled with the same flags (all at once, parallel()), then the
     objects linked in the same order with link_flags (default: the same flags). This is
     what the compiler driver does itself with temporary objects, so the output is the same.
-    flags, link_flags and libs are shell text; sources, out and objdir are WSL paths (objdir
+    flags, link_flags and libs are shell text; sources, out and objdir are Linux paths (objdir
     default: <out>.obj; it may be shell text such as "$o"). depdir (a WSL path): every compile
     also writes its make-style dependency file there (-MD -MF <depdir>/<n>-<name>.d), the
     files it really read; the objects are the same. Returns a shell command."""
@@ -117,7 +117,7 @@ def depfile_paths(text):
 
 
 def wsl(p):
-    """The WSL path of a Windows path, as every runner passes it to the compiler."""
+    """A compiler path: converts Windows absolute paths to WSL, leaves POSIX paths unchanged."""
     s = str(Path(p).resolve()).replace('\\', '/')
     return '/mnt/' + s[0].lower() + s[2:] if len(s) > 1 and s[1] == ':' else s
 

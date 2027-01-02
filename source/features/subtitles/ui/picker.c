@@ -2,7 +2,7 @@
  * (platform/ui/page.h), inside OPTIONS or as the overlay the INTERNET key opens while a subtitle
  * engine runs. It is a picker on the native black panel (the style of the
  * stock Operation Menu, *_CmnP_18). Its header holds the title, two tabs that
- * choose the view, and a "Subtitles" checkbox (on/off) with the counter; the
+ * choose the view, "Find subtitle", and a "Subtitles" checkbox (on/off); the
  * list holds only folders and the subtitle files bdplay lists (.srt, .sup, a
  * recognised .txt), the active file marked and focused.
  *  - "Folders": one folder of the stick (UB_SUB_Q_LIST); OK or Right enters a
@@ -15,8 +15,8 @@
  * (picker_view, picker_folders in the SYSTEM topic): read when the page opens,
  * changed here at once and sent to be saved on the stick with the other menu
  * choices via helper_link_set. Defaults: Folders, folders first. Up from the
- * first row moves into the header (Left/Right between tabs and checkbox, OK
- * takes it, Down back to the list).
+ * first row moves into the header (Left/Right between the view tabs, Find
+ * subtitle, and checkbox; OK takes the choice, Down returns to the list).
  * The list is read on every opening and again once after an engine change;
  * "Rescan USB" appears only when nothing could be listed.
  * GREEN opens a slim brightness window at the top of the screen and hides
@@ -37,6 +37,9 @@
 #include "features/subtitles/ui/live_edit.h"
 #include "features/subtitles/model/subtitle_ops.h"   /* enum ub_content: an APPLIED/EMPTY receipt's value */
 #include "features/subtitles/model/subtitle_why.h"   /* a REFUSED receipt's words, the controller's too */
+#include "features/subtitles/helper/opensubtitles.h"
+#include "features/subtitles/model/opensubtitles_wire.h"
+#include "platform/bus/ops.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -54,28 +57,28 @@
 #define STRIP_H 60
 #define STRIP_LINE 20
 #define UPARROW_W 8
-/* Header of the picker (y 6..36): title, tabs, checkbox + "Subtitles", counter;
+/* Header of the picker (y 6..36): title, view tabs, "Find subtitle", checkbox + "Subtitles";
  * the white native tab line (*_CmnF_18) under the shown view's tab. */
 #define TAB_Y 6
 /* Header widths keep about 20% spare over the text measured with the firmware
  * Iwata face: on the TV the overlay title was clipped by about one character
  * (measured on the player), which neither apl_ds_style.rc nor apl_ds_style_qhdbold.rc (bold)
  * accounts for: the player draws these labels wider than the style files suggest. */
-#define USB_ICON_X 544
-#define COUNTER_X 566
-#define COUNTER_W 68
 #define TAB_H 30
 #define TAB_ALL_X 210
-#define TAB_ALL_W 124
-#define TAB_DIR_X 338
-#define TAB_DIR_W 84
-#define CHK_X 432
+#define TAB_ALL_W 118
+#define TAB_DIR_X 332
+#define TAB_DIR_W 78
+#define CHK_X 536
 #define CHK_Y 9
-#define CHK_LABEL_X 460
+#define CHK_LABEL_X 564
+#define CHK_LABEL_W 70
+#define FIND_LABEL_X 414
+#define FIND_LABEL_W 110
 #define KEYBAR_RETURN_X 530   /* overlay: "RETURN: Close" after the four badges */
 #define PNG_DIR "/usr/dtvrec/pixmaps/apl_dispsrv/png/"   /* CTK adds _HD for the HD skin */
 enum { VIEW_FOLDERS, VIEW_ALL };   /* 0: m starts with the Folders view */
-enum { HDR_TAB_ALL, HDR_TAB_FOLDERS, HDR_CHECK };
+enum { HDR_TAB_ALL, HDR_TAB_FOLDERS, HDR_FIND, HDR_CHECK };
 /* Text widths in units: an ASCII character of the Iwata face is one unit
  * (7.5 px at size 18, 7 px at 16), other characters (Polish letters, marks)
  * about two. Rows hold 76 units, the info strip 84 per line; a cut row keeps
@@ -105,7 +108,124 @@ static struct {
  int edited,reset,admitted,refused_said;
 } brightness;
 static unsigned char row_type[SUB_ROWS];static uint16_t row_item[SUB_ROWS];
+static Widget find_button;
+enum { FIND_OFF, FIND_LOADING, FIND_LANGUAGES, FIND_SEARCHING, FIND_RESULTS, FIND_DOWNLOADING, FIND_ERROR, FIND_KEYBOARD };
+enum { FIND_RETRY_OPEN, FIND_RETRY_SEARCH, FIND_RETRY_DOWNLOAD };
+#define FIND_LANG_PAGES ((UB_OS_LANGUAGES_MAX+UB_OS_LANG_PAGE_SIZE-1u)/UB_OS_LANG_PAGE_SIZE)
+static const char *const keyboard_digits[10]={"1","2","3","4","5","6","7","8","9","0"};
+static const char *const keyboard_punctuation[10]={"-",".",",","'","&",":","!","?","(",")"};
+static const char *const keyboard_actions[10]={"Space","Backspace","Clear","Search","Cancel"};
+static const char *const keyboard_qwerty[3][10]={
+ {"Q","W","E","R","T","Y","U","I","O","P"},
+ {"A","S","D","F","G","H","J","K","L"},
+ {"Z","X","C","V","B","N","M"}
+};
+static const char *const keyboard_nordic[3][10]={
+ {"Q","W","E","R","T","Y","U","I","O","P"},
+ {"A","S","D","F","G","H","J","K","L","\xc3\x85"},
+ {"Z","X","C","V","B","N","M","\xc3\x84","\xc3\x96"}
+};
+static const char *const keyboard_danish[3][10]={
+ {"Q","W","E","R","T","Y","U","I","O","P"},
+ {"A","S","D","F","G","H","J","K","L","\xc3\x85"},
+ {"Z","X","C","V","B","N","M","\xc3\x86","\xc3\x98"}
+};
+static const char *const keyboard_german[3][10]={
+ {"Q","W","E","R","T","Z","U","I","O","P"},
+ {"A","S","D","F","G","H","J","K","L","\xc3\x9c"},
+ {"Y","X","C","V","B","N","M","\xc3\x84","\xc3\x96","\xc3\x9f"}
+};
+static const char *const keyboard_french[3][10]={
+ {"A","Z","E","R","T","Y","U","I","O","P"},
+ {"Q","S","D","F","G","H","J","K","L","M"},
+ {"W","X","C","V","B","N"}
+};
+static const char *const keyboard_spanish[3][10]={
+ {"Q","W","E","R","T","Y","U","I","O","P"},
+ {"A","S","D","F","G","H","J","K","L","\xc3\x91"},
+ {"Z","X","C","V","B","N","M"}
+};
+static const char *const keyboard_nordic_extra[2][10]={{"\xc3\x89"}};
+static const char *const keyboard_french_extra[2][10]={
+ {"\xc3\x80","\xc3\x82","\xc3\x86","\xc3\x87","\xc3\x89","\xc3\x88","\xc3\x8a","\xc3\x8b","\xc3\x8e","\xc3\x8f"},
+ {"\xc3\x94","\xc5\x92","\xc3\x99","\xc3\x9b","\xc3\x9c"}
+};
+static const char *const keyboard_spanish_extra[2][10]={
+ {"\xc3\x81","\xc3\x89","\xc3\x8d","\xc3\x93","\xc3\x9a","\xc3\x9c","\xc2\xbf","\xc2\xa1"}
+};
+static const char *const keyboard_portuguese_extra[2][10]={
+ {"\xc3\x81","\xc3\x80","\xc3\x82","\xc3\x83","\xc3\x89","\xc3\x8a","\xc3\x8d","\xc3\x93","\xc3\x94","\xc3\x95"},
+ {"\xc3\x9a","\xc3\x87"}
+};
+static const char *const keyboard_italian_extra[2][10]={
+ {"\xc3\x80","\xc3\x88","\xc3\x89","\xc3\x8c","\xc3\x92","\xc3\x99"}
+};
+static const char *const keyboard_dutch_extra[2][10]={
+ {"\xc3\x89","\xc3\x8b","\xc3\x8f","\xc3\x88","\xc3\x8a"}
+};
+static const char *const keyboard_polish_extra[2][10]={
+ {"\xc4\x84","\xc4\x86","\xc4\x98","\xc5\x81","\xc5\x83","\xc3\x93","\xc5\x9a","\xc5\xb9","\xc5\xbb"}
+};
+struct find_keyboard_layout {
+ const char *language;
+ const char *const (*letters)[10];
+ const char *const (*extra)[10];
+ unsigned extra_rows;
+};
+static const struct find_keyboard_layout keyboard_layouts[]={
+ {"en",keyboard_qwerty,0,0},
+ {"sv",keyboard_nordic,keyboard_nordic_extra,1},
+ {"fi",keyboard_nordic,keyboard_nordic_extra,1},
+ {"no",keyboard_danish,keyboard_nordic_extra,1},
+ {"nb",keyboard_danish,keyboard_nordic_extra,1},
+ {"nn",keyboard_danish,keyboard_nordic_extra,1},
+ {"da",keyboard_danish,keyboard_nordic_extra,1},
+ {"de",keyboard_german,0,0},
+ {"fr",keyboard_french,keyboard_french_extra,2},
+ {"es",keyboard_spanish,keyboard_spanish_extra,1},
+ {"pt",keyboard_qwerty,keyboard_portuguese_extra,2},
+ {"it",keyboard_qwerty,keyboard_italian_extra,1},
+ {"nl",keyboard_qwerty,keyboard_dutch_extra,1},
+ {"pl",keyboard_qwerty,keyboard_polish_extra,1}
+};
+static struct {
+ unsigned stage,retry_action,language_count,language_pages,language_pages_done,result_count;
+ uint32_t title_ticket,language_ticket[FIND_LANG_PAGES],search_ticket,download_ticket;
+ char title[UB_OS_TITLE_BYTES],edit_title[UB_OS_TITLE_BYTES],default_language[UB_OS_LANGUAGE_BYTES];
+ char retry_language[UB_OS_LANGUAGE_BYTES],message[128];
+ unsigned keyboard_row,keyboard_col,keyboard_from_stage,keyboard_from_selected;
+ struct ub_os_language languages[UB_OS_LANGUAGES_MAX];
+ struct ub_os_result results[UB_OS_RESULTS_MAX];
+} find_subtitle;
+static const struct find_keyboard_layout *find_keyboard_layout(void){
+ for(unsigned i=0;i<sizeof keyboard_layouts/sizeof *keyboard_layouts;i++){
+  const char *code=keyboard_layouts[i].language;size_t n=strlen(code);
+  if(!strncmp(find_subtitle.default_language,code,n)&&
+     (!find_subtitle.default_language[n]||find_subtitle.default_language[n]=='-'))return &keyboard_layouts[i];
+ }
+ return &keyboard_layouts[0];
+}
+static unsigned find_keyboard_rows(void){return 6u+find_keyboard_layout()->extra_rows;}
+static const char *const *find_keyboard_row(unsigned row){
+ const struct find_keyboard_layout *layout=find_keyboard_layout();
+ if(!row)return keyboard_digits;
+ if(row<=3)return layout->letters[row-1u];
+ if(row<4u+layout->extra_rows)return layout->extra[row-4u];
+ return row==4u+layout->extra_rows?keyboard_punctuation:keyboard_actions;
+}
+static unsigned find_keyboard_count(unsigned row){
+ const char *const *keys=find_keyboard_row(row);unsigned n=0;
+ while(n<10u&&keys[n])n++;
+ return n;
+}
 
+static unsigned find_rows(void){
+ if(find_subtitle.stage==FIND_LANGUAGES)return find_subtitle.language_count;
+ if(find_subtitle.stage==FIND_RESULTS||find_subtitle.stage==FIND_DOWNLOADING||
+    (find_subtitle.stage==FIND_ERROR&&find_subtitle.retry_action==FIND_RETRY_DOWNLOAD))
+  return find_subtitle.result_count;
+ return 0;
+}
 static int bounded_path(const char *p){return p&&p[0]=='/'&&strnlen(p,UB_PATH_BYTES)<=UB_PATH_LIMIT;}
 static void brightness_forget(void);
 /* ---- Text: UTF-8 widths, middle cut, wrap, folder names ------------------- */
@@ -174,6 +294,9 @@ static const char *leaf_of(const char *path){const char *s=strrchr(path,'/');ret
  * engine's order) or below them (Helper choice), then Rescan when empty. */
 unsigned int sub_rows(void){
  unsigned int n=0,i,pass,shown=0;
+ if(find_subtitle.stage==FIND_LANGUAGES)return find_subtitle.language_count;
+ if(find_subtitle.stage==FIND_RESULTS)return find_subtitle.result_count;
+ if(find_subtitle.stage!=FIND_OFF)return 0;
  for(pass=0;pass<2;pass++)for(i=0;i<subs_view.count;i++){
   int dir=subs_view.items[i].kind==UB_KIND_DIR;
   if(is_up(&subs_view.items[i])||dir!=((pass==0)!=(m.files_first!=0)))continue;
@@ -251,15 +374,15 @@ static void place(Widget w,int x,int y,int width,int height){
  if(!w)return;
  gtk_widget_set_usize(w,width,height);gtk_fixed_move(cast(m.fixed,gtk_fixed_get_type()),w,x,y);gtk_widget_set_uposition(w,x,y);
 }
-/* Header: the two view tabs, the checkbox with its focus variant, the USB
- * drive icon and the counter. The shown view's tab is drawn as the stock
+/* Header: the two view tabs, the checkbox with its focus variant, and the
+ * Find subtitle action. The shown view's tab is drawn as the stock
  * OPTIONS tab strip draws its active tag (smngbr_tab_*_fcs).
  * A white outline, open at the bottom, stands on a white line
  * (*_CmnF_18, as apl_ds_smngbr_fixed_tag_line1_CmnF_18) that runs under the
  * header and breaks below that tab. *_BtnHTabA_18 colours only the focus
  * (PRELIGHT); both tabs keep its NORMAL colours otherwise. */
-static void render_header(unsigned int pos,unsigned int files){
- char text[48],path[96];unsigned int i;int focus=m.header&&!m.preview;
+static void render_header(void){
+ char path[96];unsigned int i;int focus=m.header&&!m.preview,find_focus=focus&&m.hsel==HDR_FIND;
  int x=m.view==VIEW_ALL?TAB_ALL_X:TAB_DIR_X,w=m.view==VIEW_ALL?TAB_ALL_W:TAB_DIR_W,base=TAB_Y+TAB_H+2;
  const char *png;
  for(i=0;i<2;i++)if(m.tab[i])gtk_widget_set_state(m.tab[i],focus&&m.hsel==i?2:0);
@@ -270,12 +393,13 @@ static void render_header(unsigned int pos,unsigned int files){
  place(m.tabframe[4],x+w+2,base+2,PAGE_W-16-(x+w+2),2);  /* line right of the tab */
  png=subs_view.enabled?(focus&&m.hsel==HDR_CHECK?"chkbox_on_fcson.png":"chkbox_on_fcsoff.png"):(focus&&m.hsel==HDR_CHECK?"chkbox_off_fcson.png":"chkbox_off_fcsoff.png");
  if(m.check&&png!=m.check_png){snprintf(path,sizeof path,PNG_DIR "%s",png);CTK_pixmap_set(cast(m.check,CTK_pixmap_get_type()),path);m.check_png=png;}
- /* the label carries the focus state too (no colour change in SLBL_A_18) */
- if(m.check_label)gtk_widget_set_state(m.check_label,focus&&m.hsel==HDR_CHECK?2:0);
- if(pos)snprintf(text,sizeof text,files<100?"%u / %u":files<1000?"%u/%u":"%u",pos,files);
- else if(files)snprintf(text,sizeof text,files==1?"%u file":files<100?"%u files":"%u",files);
- else text[0]=0;
- set_label(m.counter,text);
+ show_if(m.check,1);
+ if(m.check_label){
+  place(m.check_label,CHK_LABEL_X,6,CHK_LABEL_W,30);
+  set_label(m.check_label,"Subtitles");
+  gtk_widget_set_state(m.check_label,focus&&m.hsel==HDR_CHECK?2:0);
+ }
+ if(find_button)gtk_widget_set_state(find_button,find_focus?2:0);
 }
 /* The words of an empty view: for what this view searched (one folder, the whole stick, or the part of it bdplay
  * could read: its line says why), never more */
@@ -286,15 +410,93 @@ static const char *empty_text(void){
  if(subs_view.result!=UB_OK)return "No subtitle files found where the USB stick could be read.\nPress OK to read it again.";
  return "No subtitle files found on the USB stick.\nCopy .srt, .sup or .txt subtitle files onto the stick, then press OK.";
 }
+static void render_find_keyboard(void){
+ unsigned int i,j;char raw[700],text[700],status[320],display_status[320];size_t used;
+ set_label(m.title,"Edit film title");render_header();
+ for(i=0;i<VIEW_ROWS;i++){
+  show_if(m.dirrows[i],0);
+  if(i>=find_keyboard_rows()){gtk_widget_hide(m.rows[i]);continue;}
+  raw[0]=0;used=0;
+  for(j=0;j<find_keyboard_count(i);j++){
+   const char *key=find_keyboard_row(i)[j];int n;
+   n=snprintf(raw+used,sizeof raw-used,"%s%s%s%s",j?"  ":"",
+              i==find_subtitle.keyboard_row&&j==find_subtitle.keyboard_col?"[":"",
+              key,i==find_subtitle.keyboard_row&&j==find_subtitle.keyboard_col?"]":"");
+   if(n<0||(size_t)n>=sizeof raw-used){used=sizeof raw-1;break;}
+   used+=(size_t)n;
+  }
+  ui_display(text,sizeof text,raw,UI_TEXT_CHARS);
+  CTK_button_set_text(cast(m.rows[i],CTK_button_get_type()),text);
+  gtk_widget_show(m.rows[i]);gtk_widget_set_sensitive(m.rows[i],1);
+  gtk_widget_set_state(m.rows[i],i==find_subtitle.keyboard_row?2:0);
+ }
+ ui_vscroll_set(m.scroll,0,0,VIEW_ROWS);show_if(m.uparrow,0);show_if(m.crumb,0);set_label(m.crumb,"");
+ if(find_subtitle.message[0])snprintf(status,sizeof status,"Film title: %s\n%s",find_subtitle.edit_title,find_subtitle.message);
+ else snprintf(status,sizeof status,"Film title: %s\nUse arrows to choose a key.",find_subtitle.edit_title);
+ ui_display(display_status,sizeof display_status,status,UI_TEXT_CHARS);set_label(m.info,display_status);
+ render_keys("Arrows: Move   OK: Select   RETURN: Cancel");
+}
+static void render_find(void){
+ if(find_subtitle.stage==FIND_KEYBOARD){render_find_keyboard();return;}
+ unsigned int total=find_rows(),i,first;char raw[1200],text[1200],status[320],display_status[320];
+ scroll_rows(total);first=m.first;
+ set_label(m.title,"Find subtitle");
+ render_header();
+ for(i=0;i<VIEW_ROWS;i++){
+  unsigned int n=first+i;Widget shown=m.rows[i];
+  show_if(m.dirrows[i],0);
+  if(n>=total){gtk_widget_hide(shown);continue;}
+  if(find_subtitle.stage==FIND_LANGUAGES){
+   const struct ub_os_language *lang=&find_subtitle.languages[n];
+   snprintf(raw,sizeof raw,"%s%s  (%s)",n==m.selected?"> ":"  ",lang->name,lang->code);
+  }else{
+   const struct ub_os_result *result=&find_subtitle.results[n];
+   snprintf(raw,sizeof raw,"%s%s  %s",n==m.selected?"> ":"  ",result->file_name,result->release);
+  }
+  ui_display(text,sizeof text,raw,UB_OS_RELEASE_BYTES+UB_OS_FILENAME_BYTES+32u);
+  CTK_button_set_text(cast(shown,CTK_button_get_type()),text);
+  gtk_widget_show(shown);gtk_widget_set_sensitive(shown,1);gtk_widget_set_state(shown,n==m.selected?2:0);
+ }
+ ui_vscroll_set(m.scroll,first,total,VIEW_ROWS);
+ show_if(m.uparrow,0);show_if(m.crumb,0);set_label(m.crumb,"");
+ status[0]=0;
+ switch(find_subtitle.stage){
+ case FIND_LOADING:ui_copy(status,"Reading the disc title and available languages...",sizeof status);break;
+ case FIND_LANGUAGES:
+  if(find_subtitle.title[0]&&find_subtitle.language_count){
+   const struct ub_os_language *lang=&find_subtitle.languages[m.selected];
+   snprintf(status,sizeof status,"Movie: %s   Language: %s (%s)",find_subtitle.title,lang->name,lang->code);
+  }else ui_copy(status,"Disc title unavailable. Press GREEN to enter a title.",sizeof status);
+  break;
+ case FIND_SEARCHING:ui_copy(status,"Searching OpenSubtitles...",sizeof status);break;
+ case FIND_RESULTS:
+  if(find_subtitle.result_count){
+   const struct ub_os_result *result=&find_subtitle.results[m.selected];
+   snprintf(status,sizeof status,"Movie: %s   %s (%s)",find_subtitle.title,result->language,result->release);
+  }else ui_copy(status,"No subtitles found for this film and language.",sizeof status);
+  break;
+ case FIND_DOWNLOADING:ui_copy(status,"Downloading subtitle and saving it to USB...",sizeof status);break;
+ case FIND_ERROR:ui_copy(status,find_subtitle.message[0]?find_subtitle.message:"Subtitle search failed.",sizeof status);break;
+ default:break;
+ }
+ ui_display(display_status,sizeof display_status,status,UI_TEXT_CHARS);set_label(m.info,display_status);
+ switch(find_subtitle.stage){
+ case FIND_LANGUAGES:render_keys("GREEN: Edit   OK: Search   RETURN: Back");break;
+ case FIND_RESULTS:render_keys(find_subtitle.result_count?"GREEN: Edit   OK: Download   RETURN: Languages":"GREEN: Edit   OK: Retry   RETURN: Languages");break;
+ case FIND_DOWNLOADING:render_keys("Saving to USB...   RETURN: Continue browsing");break;
+ case FIND_ERROR:render_keys(find_subtitle.language_count?"GREEN: Edit   OK: Retry   RETURN: Back":"OK: Retry   RETURN: Back");break;
+ default:render_keys("RETURN: Back");break;
+ }
+}
 void render_subs(void){
- unsigned int i,total=sub_rows(),files=0,pos=0,type,lines;int focus_cut=0,up=0;char text[600],text2[400],row[1200],part[400],path[UB_PATH_BYTES];
+ if(find_subtitle.stage!=FIND_OFF){render_find();return;}
+ unsigned int i,total=sub_rows(),type,lines;int focus_cut=0,up=0;char text[600],text2[400],row[1200],part[400],path[UB_PATH_BYTES];
  const struct ub_item *it=0;
  scroll_rows(total);
  type=total?row_type[m.selected]:R_RESCAN;
  if(total&&type==R_ITEM)it=&subs_view.items[row_item[m.selected]];
  set_label(m.title,"External Subtitles");
- for(i=0;i<subs_view.count;i++)if(subs_view.items[i].kind==UB_KIND_FILE){files++;if(it==&subs_view.items[i])pos=files;}
- render_header(pos,files);
+ render_header();
  for(i=0;i<VIEW_ROWS;i++){
   unsigned int n=m.first+i;int state=n==m.selected&&!m.preview&&!m.header?2:0,cut=0;
   int folder=n<total&&row_type[n]==R_ITEM&&subs_view.items[row_item[n]].kind==UB_KIND_DIR&&m.dirrows[i];
@@ -329,6 +531,7 @@ void render_subs(void){
  }else if(m.pending&&m.pending_op)ui_copy(text,"Reading the USB stick...",sizeof text);
  else if(subs_view.result!=UB_OK&&subs_view.message[0])ui_display(text,sizeof text,subs_view.message,UI_TEXT_CHARS);
  if(m.header&&!m.preview)ui_copy(row,m.hsel==HDR_CHECK?(subs_view.enabled?"External subtitles are shown. OK hides them; disc subtitles are not affected.":"External subtitles are hidden. OK shows them again."):
+                          m.hsel==HDR_FIND?"Search OpenSubtitles for a subtitle to save to USB.":
                           m.hsel==HDR_TAB_ALL?"All subtitles: the USB stick's subtitle files (.srt, .sup, .txt) in one list.":"Folders: the USB stick's folders, as you sorted them.",sizeof row);
  else if(type==R_RESCAN)ui_copy(row,empty_text(),sizeof row);
  else if(it&&focus_cut){
@@ -366,7 +569,10 @@ static const char *refused_text(int32_t r){
         "Subtitle helper refused the request";
 }
 /* A page change no longer wants the picker's listing: it ends on the link, nothing is applied to the page. */
-void mb_detach(void){m.pending_op=0;}
+void mb_detach(void){
+ m.pending_op=0;find_subtitle.stage=FIND_OFF;find_subtitle.title_ticket=find_subtitle.search_ticket=0;
+ memset(find_subtitle.language_ticket,0,sizeof find_subtitle.language_ticket);
+}
 static int send_request(unsigned int op,const char *path){
  uint8_t b[UB_SUB_SELECT_MAX];uint16_t n=UB_SUB_GEN_BYTES;uint32_t t=0,now;int listing=op==UB_SUB_Q_LIST||op==UB_SUB_Q_LIST_FLAT;
  if(!sub_link_up()){ui_copy(m.notice,m.epoch?"Subtitle helper did not answer; choose Rescan USB to retry":empty_text(),sizeof m.notice);render();return -1;}
@@ -818,19 +1024,18 @@ static Widget tab_button(const char *name,const char *text,int x,int w){
  return b;
 }
 int create_subs_widgets(void){
- Widget usb;
- m.counter=label(m.fixed,"ub820_extsub_count_SLBL_A_16",COUNTER_X,10,COUNTER_W,24);
  m.info=label(m.fixed,"ub820_extsub_strip_SLBL_A_16",ROW_X,STRIP_Y,618,STRIP_H);
  m.crumb=label(m.fixed,"ub820_extsub_crumb_SLBL_A_16",ROW_X+UPARROW_W+4,STRIP_Y,618-UPARROW_W-4,STRIP_LINE);
  m.uparrow=pixmap("ub820_extsub_uparrow_SLBL_B_18","icon_chap_left_f.png",ROW_X,STRIP_Y+3,UPARROW_W,15);
  if(!m.crumb)return -1;
  m.footer=label(m.fixed,"ub820_extsub_keys_SLBL_A_16",ROW_X,448,618,24);
- m.check_label=label(m.fixed,"ub820_extsub_check_lbl_SLBL_A_18",CHK_LABEL_X,6,USB_ICON_X-4-CHK_LABEL_X,30);
+ m.check_label=label(m.fixed,"ub820_extsub_check_lbl_SLBL_A_18",CHK_LABEL_X,6,CHK_LABEL_W,30);
  m.tab[0]=tab_button("ub820_extsub_tab_all_BtnHTabA_18","All subtitles",TAB_ALL_X,TAB_ALL_W);
  m.tab[1]=tab_button("ub820_extsub_tab_folders_BtnHTabA_18","Folders",TAB_DIR_X,TAB_DIR_W);
- if(!m.counter||!m.info||!m.footer||!m.check_label||!m.tab[0]||!m.tab[1])return -1;
+ find_button=tab_button("ub820_extsub_find_BtnHTabA_18","Find subtitle",FIND_LABEL_X,FIND_LABEL_W);
+ if(!m.info||!m.footer||!m.check_label||!find_button||!m.tab[0]||!m.tab[1])return -1;
  set_label(m.check_label,"Subtitles");
- gtk_misc_set_alignment(cast(m.counter,gtk_misc_get_type()),1.0f,0.5f);gtk_misc_set_alignment(cast(m.info,gtk_misc_get_type()),0.0f,0.0f);
+ gtk_misc_set_alignment(cast(m.info,gtk_misc_get_type()),0.0f,0.0f);
  {unsigned int i;char name[48];
   for(i=0;i<5;i++){
    Widget f=CTK_fixed_new();if(!f)continue;
@@ -838,7 +1043,6 @@ int create_subs_widgets(void){
    gtk_fixed_put(cast(m.fixed,gtk_fixed_get_type()),f,0,0);gtk_widget_show(f);m.tabframe[i]=f;
   }}
  m.check=pixmap("ub820_extsub_check_SLBL_B_18","chkbox_off_fcsoff.png",CHK_X,CHK_Y,24,24);m.check_png="chkbox_off_fcsoff.png";
- usb=pixmap("ub820_extsub_usb_SLBL_B_18","icon_drive_usb.png",USB_ICON_X,14,19,16);(void)usb;
  {/* key bar, OPTIONS and overlay: badge + word, red 16, green 136, yellow 294, blue 380 */
   static const char *const badge[4]={"colkey_A.png","colkey_B.png","colkey_C.png","colkey_D.png"};
   static const int bx[4]={ROW_X,136,294,380},tw[4]={76,114,44,104};
@@ -855,6 +1059,254 @@ static void send_closing(unsigned int op,const char *path){
  if(t>0&&m.overlay)m.close_seq=(unsigned)t;
 }
 static void folder_list(const char *path){m.moved=0;(void)send_request(UB_SUB_Q_LIST,path);}
+static void find_message(const char *message){
+ find_subtitle.stage=FIND_ERROR;ui_copy(find_subtitle.message,message,sizeof find_subtitle.message);render();
+}
+static int find_api_reply_error(const uint8_t *body,uint16_t len){
+ char message[UB_OS_ERROR_MESSAGE_BYTES];
+ int rc=ub_os_error_reply_get(body,len,message,sizeof message);
+ if(rc>0)find_message(message);
+ else if(rc<0)find_message("OpenSubtitles returned an invalid error response. Check player log.");
+ return rc!=0;
+}
+static void find_load_language_page(unsigned page){
+ uint8_t body=(uint8_t)page;uint32_t ticket=0;
+ if(page>=FIND_LANG_PAGES||helper_link_query(&hl,UB_OS_LANGUAGES,&body,sizeof body,&ticket)){
+  find_message("Could not load OpenSubtitles languages. Check the player log.");
+  return;
+ }
+ find_subtitle.language_ticket[page]=ticket;
+}
+static void find_open(void){
+ uint32_t ticket=0;
+ if(find_subtitle.download_ticket){ui_copy(m.notice,"A subtitle download is already in progress",sizeof m.notice);render();return;}
+ memset(&find_subtitle,0,sizeof find_subtitle);
+ find_subtitle.stage=FIND_LOADING;find_subtitle.retry_action=FIND_RETRY_OPEN;m.header=0;m.selected=m.first=0;m.notice[0]=0;
+ if(!helper_link_query(&hl,UB_OS_DISC_TITLE,0,0,&ticket))find_subtitle.title_ticket=ticket;
+ find_load_language_page(0);
+}
+static void find_search(void){
+ uint8_t body[UB_OS_SEARCH_REQUEST_MAX];uint16_t len;uint32_t ticket=0;
+ const struct ub_os_language *lang;
+ find_subtitle.retry_action=FIND_RETRY_SEARCH;
+ if(!find_subtitle.title[0]||!find_subtitle.language_count||m.selected>=find_subtitle.language_count){
+  find_message("Choose a film title and language before searching.");return;
+ }
+ lang=&find_subtitle.languages[m.selected];
+ memcpy(find_subtitle.retry_language,lang->code,sizeof find_subtitle.retry_language);
+ len=ub_os_search_put(body,find_subtitle.title,lang->code);
+ if(!len||helper_link_query(&hl,UB_OS_SEARCH,body,len,&ticket)){
+  find_message("Could not start the subtitle search. Try again.");
+  return;
+ }
+ find_subtitle.search_ticket=ticket;find_subtitle.stage=FIND_SEARCHING;find_subtitle.message[0]=0;render();
+}
+static void find_keyboard_open(void){
+ if(!find_subtitle.language_count)return;
+ find_subtitle.keyboard_from_stage=find_subtitle.stage;
+ find_subtitle.keyboard_from_selected=m.selected;
+ if(find_subtitle.stage==FIND_RESULTS&&find_subtitle.result_count&&m.selected<find_subtitle.result_count){
+  const char *code=find_subtitle.results[m.selected].language;unsigned i,found=0;
+  for(i=0;i<find_subtitle.language_count;i++)if(!strcmp(find_subtitle.languages[i].code,code)){m.selected=i;found=1;break;}
+  if(!found)m.selected=find_subtitle.language_count;
+ }else if(find_subtitle.stage==FIND_ERROR&&find_subtitle.retry_action==FIND_RETRY_SEARCH){
+  m.selected=find_subtitle.language_count;
+  for(unsigned i=0;i<find_subtitle.language_count;i++)
+   if(!strcmp(find_subtitle.languages[i].code,find_subtitle.retry_language)){m.selected=i;break;}
+ }
+ if(m.selected>=find_subtitle.language_count){
+  m.selected=0;
+  for(unsigned i=0;i<find_subtitle.language_count;i++)
+   if(!strcmp(find_subtitle.languages[i].code,find_subtitle.default_language)){m.selected=i;break;}
+ }
+ ui_copy(find_subtitle.edit_title,find_subtitle.title,sizeof find_subtitle.edit_title);
+ find_subtitle.keyboard_row=1;find_subtitle.keyboard_col=0;
+ find_subtitle.message[0]=0;find_subtitle.stage=FIND_KEYBOARD;render();
+}
+static void find_keyboard_cancel(void){
+ find_subtitle.stage=find_subtitle.keyboard_from_stage;
+ m.selected=find_subtitle.keyboard_from_selected;m.first=0;
+ find_subtitle.message[0]=0;render();
+}
+static void find_keyboard_insert(const char *text){
+ size_t used=strlen(find_subtitle.edit_title),add=strlen(text);
+ if(used+add>=sizeof find_subtitle.edit_title){
+  ui_copy(find_subtitle.message,"Title is full; remove some characters first.",sizeof find_subtitle.message);return;
+ }
+ memcpy(find_subtitle.edit_title+used,text,add+1);find_subtitle.message[0]=0;
+}
+static void find_keyboard_backspace(void){
+ size_t n=strlen(find_subtitle.edit_title),i;
+ if(!n)return;
+ i=n-1;
+ while(i&&((unsigned char)find_subtitle.edit_title[i]&0xc0)==0x80)i--;
+ find_subtitle.edit_title[i]=0;find_subtitle.message[0]=0;
+}
+static void find_keyboard_search(void){
+ if(!find_subtitle.edit_title[0]){
+  ui_copy(find_subtitle.message,"Enter a film title before searching.",sizeof find_subtitle.message);render();return;
+ }
+ ui_copy(find_subtitle.title,find_subtitle.edit_title,sizeof find_subtitle.title);
+ find_subtitle.stage=FIND_LANGUAGES;find_subtitle.message[0]=0;m.first=0;
+ if(m.selected>=find_subtitle.language_count)m.selected=0;
+ find_search();
+}
+static void find_keyboard_select(void){
+ unsigned row=find_subtitle.keyboard_row,col=find_subtitle.keyboard_col;
+ if(row+1u<find_keyboard_rows()){find_keyboard_insert(find_keyboard_row(row)[col]);render();return;}
+ switch(col){
+ case 0:find_keyboard_insert(" ");break;
+ case 1:find_keyboard_backspace();break;
+ case 2:find_subtitle.edit_title[0]=0;find_subtitle.message[0]=0;break;
+ case 3:find_keyboard_search();return;
+ case 4:find_keyboard_cancel();return;
+ default:return;
+ }
+ render();
+}
+static void find_download(void){
+ uint8_t body[4];uint32_t ticket=0,file_id;
+ if(!find_subtitle.result_count||m.selected>=find_subtitle.result_count)return;
+ file_id=find_subtitle.results[m.selected].file_id;ub_bus_put32(body,file_id);
+ if(helper_link_mutate(&hl,UB_OS_DOWNLOAD,body,sizeof body,file_id,&ticket)){
+  find_message("Could not start the download. Check the API key and USB stick.");
+  return;
+ }
+ find_subtitle.download_ticket=ticket;find_subtitle.stage=FIND_DOWNLOADING;find_subtitle.message[0]=0;render();
+}
+static void find_retry(void){
+ switch(find_subtitle.retry_action){
+ case FIND_RETRY_SEARCH:
+  if(find_subtitle.title[0]&&find_subtitle.language_count){
+   m.selected=find_subtitle.language_count;
+   for(unsigned i=0;i<find_subtitle.language_count;i++)
+    if(!strcmp(find_subtitle.languages[i].code,find_subtitle.retry_language)){m.selected=i;break;}
+   if(m.selected<find_subtitle.language_count)find_search();else find_open();
+  }else find_open();
+  break;
+ case FIND_RETRY_DOWNLOAD:
+  if(find_subtitle.result_count&&m.selected<find_subtitle.result_count)find_download();
+  else find_open();
+  break;
+ default:find_open();break;
+ }
+}
+static void find_ready(void){
+ if(find_subtitle.stage!=FIND_LOADING||find_subtitle.title_ticket||
+    !find_subtitle.language_pages||find_subtitle.language_pages_done!=find_subtitle.language_pages)return;
+ find_subtitle.stage=FIND_LANGUAGES;find_subtitle.message[0]=0;
+ for(unsigned i=0;i<find_subtitle.language_count;i++){
+  if(!strcmp(find_subtitle.languages[i].code,find_subtitle.default_language)){m.selected=i;break;}
+ }
+ if(m.selected>=find_subtitle.language_count)m.selected=0;
+ m.first=0;render();
+}
+void picker_helper_query(uint32_t ticket,int32_t result,uint32_t aux,uint8_t restarted,
+                         const uint8_t *body,uint16_t len){
+ (void)aux;(void)restarted;
+ if(!ticket)return;
+ if(ticket==find_subtitle.title_ticket){
+  find_subtitle.title_ticket=0;
+  if(find_subtitle.stage!=FIND_LOADING)return;
+  if(result<0||!body||len<2||len>sizeof find_subtitle.title||body[len-1]||
+     memchr(body,0,len-1)){
+   find_ready();return;
+  }
+  memcpy(find_subtitle.title,body,len);
+  find_ready();return;
+ }
+ if(ticket==find_subtitle.search_ticket){
+  find_subtitle.search_ticket=0;
+  if(find_subtitle.stage!=FIND_SEARCHING)return;
+  if(result==UB_OS_E_API_KEY){
+   find_message("OpenSubtitles API key is not included in this build. Contact the build provider.");return;
+  }
+  if(result==UB_OS_E_TIME){
+   find_message("Player time could not be synchronized. Check the network and retry.");return;
+  }
+  if(result==UB_OS_E_NETWORK){
+   find_message("OpenSubtitles request failed. Check /tmp/ub820_submenu.log.");return;
+  }
+  if(result<0){
+   char error[128];snprintf(error,sizeof error,"Subtitle search failed (bus result %ld). Check player log.",(long)result);
+   find_message(error);return;
+  }
+  if(find_api_reply_error(body,len))return;
+  if(ub_os_reply_get(body,len,find_subtitle.results,UB_OS_RESULTS_MAX,&find_subtitle.result_count)){
+   find_message("OpenSubtitles returned an invalid search response. Check player log.");return;
+  }
+  find_subtitle.stage=FIND_RESULTS;m.selected=m.first=0;find_subtitle.message[0]=0;render();return;
+ }
+ for(unsigned page=0;page<FIND_LANG_PAGES;page++)if(ticket==find_subtitle.language_ticket[page]){
+  struct ub_os_language rows[UB_OS_LANG_PAGE_SIZE];unsigned count=0,pages=0,total=0;
+  char default_language[UB_OS_LANGUAGE_BYTES]={0};
+  find_subtitle.language_ticket[page]=0;
+  if(find_subtitle.stage!=FIND_LOADING)return;
+  if(result==UB_OS_E_API_KEY){
+   find_message("OpenSubtitles API key is not included in this build. Contact the build provider.");return;
+  }
+  if(result==UB_OS_E_TIME){
+   find_message("Player time could not be synchronized. Check the network and retry.");return;
+  }
+  if(result==UB_OS_E_NETWORK){
+   find_message("OpenSubtitles request failed. Check /tmp/ub820_submenu.log.");return;
+  }
+  if(result<0){
+   char error[128];snprintf(error,sizeof error,"Language list failed (bus result %ld). Check player log.",(long)result);
+   find_message(error);return;
+  }
+  if(find_api_reply_error(body,len))return;
+  if(ub_os_lang_reply_get(body,len,page,rows,UB_OS_LANG_PAGE_SIZE,&count,&pages,&total,
+                          default_language,sizeof default_language)||
+     !pages||pages>FIND_LANG_PAGES||page>=pages){
+   find_message("Could not load OpenSubtitles languages. Press OK to retry.");return;
+  }
+  if(!find_subtitle.language_pages){
+   find_subtitle.language_pages=pages;
+   memcpy(find_subtitle.default_language,default_language,sizeof find_subtitle.default_language);
+   if(!count||!total){find_message("OpenSubtitles returned no available languages.");return;}
+   find_subtitle.language_count=total;
+   if(find_subtitle.language_count>UB_OS_LANGUAGES_MAX){find_message("OpenSubtitles returned too many languages.");return;}
+   for(unsigned p=1;p<pages;p++)find_load_language_page(p);
+  }else if(pages!=find_subtitle.language_pages||
+           strcmp(default_language,find_subtitle.default_language)){
+   find_message("OpenSubtitles language list changed; try again.");return;
+  }
+  memcpy(find_subtitle.languages+page*UB_OS_LANG_PAGE_SIZE,rows,count*sizeof rows[0]);
+  find_subtitle.language_pages_done++;
+  find_ready();return;
+ }
+}
+int picker_helper_answer(uint32_t ticket,uint8_t state,int32_t result){
+ if(!ticket||ticket!=find_subtitle.download_ticket)return 0;
+ if(state==UB_BUS_M_QUEUED||state==UB_BUS_M_SENT||state==UB_BUS_M_DEFERRED||state==UB_BUS_M_UNKNOWN)return 1;
+ if(state==UB_BUS_M_TERMINAL&&result==UB_BUS_OK){
+  find_subtitle.download_ticket=0;find_subtitle.stage=FIND_OFF;
+  if(m.active&&m.kind==PAGE_SUBS)folder_list(USB_ROOT "/sub");
+  ui_copy(m.notice,"Subtitle saved in USB/sub. Choose it from the list.",sizeof m.notice);
+  render();return 1;
+ }
+ if(state==UB_BUS_M_TERMINAL&&result==UB_OS_E_EXISTS){
+  find_subtitle.download_ticket=0;find_subtitle.stage=FIND_OFF;
+  if(m.active&&m.kind==PAGE_SUBS)folder_list(USB_ROOT "/sub");
+  ui_copy(m.notice,"Subtitle is already in USB/sub. Choose it from the list.",sizeof m.notice);
+  render();return 1;
+ }
+ find_subtitle.download_ticket=0;
+ if(result==UB_OS_E_API_KEY)ui_copy(m.notice,"OpenSubtitles API key is not included in this build.",sizeof m.notice);
+ else if(result==UB_OS_E_TIME)ui_copy(m.notice,"Player time could not be synchronized. Check the network and retry.",sizeof m.notice);
+ else if(result==UB_OS_E_AUTH)ui_copy(m.notice,"OpenSubtitles rejected authentication (HTTP 401). Check the configured username/password or anonymous-download access.",sizeof m.notice);
+ else if(result==UB_OS_E_QUOTA)ui_copy(m.notice,"OpenSubtitles download limit reached. See player log for reset time.",sizeof m.notice);
+ else if(result==UB_OS_E_STORAGE)ui_copy(m.notice,"USB write failed or the stick is unavailable.",sizeof m.notice);
+ else if(result==UB_OS_E_TOO_LARGE)ui_copy(m.notice,"Subtitle is too large for the USB writer (1 MiB maximum).",sizeof m.notice);
+ else if(result==UB_OS_E_DOWNLOAD)ui_copy(m.notice,"OpenSubtitles could not download this subtitle.",sizeof m.notice);
+ else ui_copy(m.notice,"Download status is unknown. Check USB/sub before retrying.",sizeof m.notice);
+ if(m.active&&m.kind==PAGE_SUBS&&find_subtitle.stage==FIND_DOWNLOADING){
+  ui_copy(find_subtitle.message,m.notice,sizeof find_subtitle.message);
+  find_subtitle.retry_action=FIND_RETRY_DOWNLOAD;find_subtitle.stage=FIND_ERROR;
+ }
+ render();return 1;
+}
 static void go_up(void){
  char path[UB_PATH_BYTES];
  ui_copy(m.came_from,subs_view.dir,sizeof m.came_from);dir_of(subs_view.dir,path,sizeof path);
@@ -928,8 +1380,60 @@ static int subs_common_key(unsigned int key){
  }
  return key>=0x90?PK_OTHER:PK_DONE;
 }
-/* The header: tabs and checkbox in a row; Left past the first tab goes back to
- * the OPTIONS column like Left on the list. */
+static int find_key(unsigned int key){
+ unsigned int total=find_rows();
+ if(find_subtitle.stage==FIND_KEYBOARD){
+  switch(key){
+  case KEY_BACK:find_keyboard_cancel();return PK_DONE;
+  case KEY_LEFT:if(find_subtitle.keyboard_col){find_subtitle.keyboard_col--;render();}return PK_DONE;
+  case KEY_RIGHT:if(find_subtitle.keyboard_col+1u<find_keyboard_count(find_subtitle.keyboard_row)){find_subtitle.keyboard_col++;render();}return PK_DONE;
+  case KEY_UP:
+   if(find_subtitle.keyboard_row){find_subtitle.keyboard_row--;if(find_subtitle.keyboard_col>=find_keyboard_count(find_subtitle.keyboard_row))find_subtitle.keyboard_col=find_keyboard_count(find_subtitle.keyboard_row)-1u;render();}
+   return PK_DONE;
+  case KEY_DOWN:
+   if(find_subtitle.keyboard_row+1u<find_keyboard_rows()){find_subtitle.keyboard_row++;if(find_subtitle.keyboard_col>=find_keyboard_count(find_subtitle.keyboard_row))find_subtitle.keyboard_col=find_keyboard_count(find_subtitle.keyboard_row)-1u;render();}
+   return PK_DONE;
+  case KEY_OK:find_keyboard_select();return PK_DONE;
+  case KEY_CLEAR:find_subtitle.edit_title[0]=0;find_subtitle.message[0]=0;render();return PK_DONE;
+  default:return PK_DONE;
+  }
+ }
+ if(key==KEY_GREEN&&(find_subtitle.stage==FIND_LANGUAGES||find_subtitle.stage==FIND_RESULTS||find_subtitle.stage==FIND_ERROR)){
+  find_keyboard_open();return PK_DONE;
+ }
+ switch(key){
+ case KEY_BACK:
+  find_subtitle.stage=FIND_OFF;find_subtitle.title_ticket=find_subtitle.search_ticket=0;
+  memset(find_subtitle.language_ticket,0,sizeof find_subtitle.language_ticket);
+  if(find_subtitle.download_ticket)ui_copy(m.notice,"Download continues in the background",sizeof m.notice);
+  render();return PK_DONE;
+ case KEY_LEFT:
+  if(find_subtitle.stage==FIND_RESULTS){
+   for(unsigned i=0;i<find_subtitle.language_count;i++)
+    if(!strcmp(find_subtitle.languages[i].code,find_subtitle.results[m.selected].language)){m.selected=i;break;}
+   find_subtitle.stage=FIND_LANGUAGES;render();return PK_DONE;
+  }
+  find_subtitle.stage=FIND_OFF;find_subtitle.title_ticket=find_subtitle.search_ticket=0;
+  memset(find_subtitle.language_ticket,0,sizeof find_subtitle.language_ticket);
+  if(find_subtitle.download_ticket)ui_copy(m.notice,"Download continues in the background",sizeof m.notice);
+  render();return PK_DONE;
+ case KEY_UP:
+  if(total&&m.selected){m.selected--;render();}return PK_DONE;
+ case KEY_DOWN:
+  if(total&&m.selected+1u<total){m.selected++;render();}return PK_DONE;
+ case KEY_OK:
+  if(find_subtitle.stage==FIND_LANGUAGES){
+   if(find_subtitle.title[0])find_search();else find_keyboard_open();
+  }
+  else if(find_subtitle.stage==FIND_RESULTS){
+   if(find_subtitle.result_count)find_download();
+   else find_retry();
+  }else if(find_subtitle.stage==FIND_ERROR)find_retry();
+  return PK_DONE;
+ default:return subs_common_key(key);
+ }
+}
+/* Left past the first tab goes back to the OPTIONS column like Left on the list. */
 static int header_key(unsigned int key){
  switch(key){
  case KEY_LEFT:if(!m.hsel)return m.overlay?PK_DONE:PK_CLOSE;m.hsel--;render();return PK_DONE;
@@ -938,6 +1442,7 @@ static int header_key(unsigned int key){
  case KEY_UP:{unsigned total=sub_rows();if(total){m.header=0;m.selected=total-1;m.moved=1;render();}return PK_DONE;}
  case KEY_OK:
   if(m.hsel==HDR_CHECK)toggle_subs();
+  else if(m.hsel==HDR_FIND)find_open();
   else{unsigned int v=m.hsel==HDR_TAB_ALL?VIEW_ALL:VIEW_FOLDERS;m.flat_unsupported=0;if(v!=m.view)set_view(v);else render();}
   return PK_DONE;
  default:return subs_common_key(key);
@@ -945,6 +1450,7 @@ static int header_key(unsigned int key){
 }
 int subs_key(unsigned int key){
  unsigned int total=sub_rows();
+ if(find_subtitle.stage!=FIND_OFF)return find_key(key);
  if(m.header)return header_key(key);
  switch(key){
  case KEY_UP:

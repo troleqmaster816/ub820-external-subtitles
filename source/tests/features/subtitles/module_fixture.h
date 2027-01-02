@@ -80,6 +80,31 @@ extern const struct ub_payload ub_payload_external_subtitles_disc;
 int ub_module_enabled(const char *id){return !strcmp(id,"external_audio");}
 #include "features/subtitles/module.c"
 const struct ub_payload ub_payload_external_subtitles_disc={0};
+const unsigned char ub_os_curl_worker_elf[]={0};
+const size_t ub_os_curl_worker_elf_size=sizeof ub_os_curl_worker_elf;
+const char *ub_config_external_api_key(void){return "";}
+const char *ub_config_external_language(void){return "sv";}
+const char *ub_config_external_username(void){return "";}
+const char *ub_config_external_password(void){return "";}
+uint32_t ub_bus_call_seq(const struct ub_bus_call *c){(void)c;abort();}
+int ub_disc_title(const char *root,char *out,size_t size){(void)root;if(size)out[0]=0;return -1;}
+int ub_os_search_parse(const char *json,size_t len,struct ub_os_result *results,unsigned cap,unsigned *count){
+ (void)json;(void)len;(void)results;(void)cap;(void)count;abort();
+}
+int ub_os_languages_parse(const char *json,size_t len,struct ub_os_language *languages,unsigned cap,unsigned *count){
+ (void)json;(void)len;(void)languages;(void)cap;(void)count;abort();
+}
+#ifdef UB_TEST_NO_BUS_CALLS
+const struct ub_bus_op *ub_bus_call_op(const struct ub_bus_call *c){(void)c;abort();}
+const struct ub_bus_peer *ub_bus_call_peer(const struct ub_bus_call *c){(void)c;abort();}
+const uint8_t *ub_bus_call_body(const struct ub_bus_call *c,uint16_t *len){(void)c;(void)len;abort();}
+int ub_bus_answer(struct ub_bus_call *c,int32_t result,uint32_t aux,const void *body,uint16_t len){(void)c;(void)result;(void)aux;(void)body;(void)len;abort();}
+int ub_bus_busy(struct ub_bus_call *c,uint32_t retry){(void)c;(void)retry;abort();}
+int ub_bus_done(struct ub_bus_call *c,int32_t result,const void *body,uint16_t len){(void)c;(void)result;(void)body;(void)len;abort();}
+int ub_bus_refuse(struct ub_bus_call *c,int32_t result){(void)c;(void)result;abort();}
+struct ub_bus_ref ub_bus_call_pending(const struct ub_bus_call *c){(void)c;abort();}
+int ub_bus_defer(struct ub_bus_call *c,uint32_t ms,struct ub_bus_ref *ref){(void)c;(void)ms;(void)ref;abort();}
+#endif
 static unsigned plan_refreshes;
 int ub_native_plans_refresh(void){plan_refreshes++;return 0;}
 #undef open

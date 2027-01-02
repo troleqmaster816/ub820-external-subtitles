@@ -11,7 +11,7 @@
  ],
  "_ratchet_ceiling": "tests/boundaries_test.py limits the number of ratchet entries to this value. Lower the ceiling when removing entries.",
  "_tmp_scope": "a permanent tmp_path entry marked \"tmp_scope\": \"local\" holds files one process writes and reads, or a kernel interface; every other /tmp file between processes is one of the listed exceptions to one mechanism per concern",
- "ratchet_ceiling": 29,
+ "ratchet_ceiling": 31,
  "ratchet": [
   {
    "rule": "generated",
@@ -75,6 +75,31 @@
    "count": 1,
    "owner": "C bdplay",
    "exit": "permanent: the one presenter thread"
+  },
+  {
+   "rule": "mechanism",
+   "file": "features/subtitles/helper/http_curl.c",
+   "detail": "tmp_path",
+   "count": 1,
+   "owner": "C subtitle helper",
+   "exit": "permanent: the short-lived libcurl worker writes and reads its bundled CA certificate at this private RAM path",
+   "tmp_scope": "local"
+  },
+  {
+   "rule": "mechanism",
+   "file": "features/subtitles/helper/time_sync.c",
+   "detail": "socket",
+   "count": 1,
+   "owner": "C subtitle helper",
+   "exit": "permanent: bounded UDP NTP samples for the player's clock preflight; accepts agreeing server times and sends no OpenSubtitles credentials"
+  },
+  {
+   "rule": "mechanism",
+   "file": "features/subtitles/module.c",
+   "detail": "tmp_path",
+   "count": 2,
+   "owner": "C subtitle helper",
+   "exit": "permanent: the helper writes its embedded, firmware-linked libcurl worker to a private RAM path and execs it as the network child; the download response is staged outside the store-owned job directory until that directory's sweep is over"
   },
   {
    "rule": "mechanism",
@@ -929,8 +954,10 @@
     "hosts/bdv/audio_io.c",
     "hosts/bdv/disc.c",
     "features/subtitles/model/sub_pref.h",
+    "features/subtitles/model/opensubtitles_wire.h",
     "hosts/bdv/audio_loop.c",
     "features/power/module.c",
+    "features/subtitles/module.c",
     "platform/delivery/module.c",
     "features/subtitles/helper/style_owner.h",
     "features/subtitles/helper/user_fonts.h",
@@ -939,6 +966,7 @@
     "features/subtitles/model/style_wire.h",
     "features/subtitles/model/subtitle_wire.h",
     "features/subtitles/ui/room.c",
+    "features/subtitles/ui/picker.c",
     "features/subtitles/ui/sub_link.c",
     "features/subtitles/host/controller.c",
     "hosts/dispsrv/dispsrv_internal.h",
@@ -966,7 +994,7 @@
     "features/sftp/module.c",
     "tools/sftp/ub-sftp-ufs.c"
    ],
-   "_clients": "the overlay and store contracts' frozen headers declare their use of the bus; production clients: engage's loop and SYSTEM owner, the style owner, the UI hosts' link to engage, bdplay's controller (the engage.sock client, its one owner) and the SYS_BDPLAY_HINT codec (features/subtitles/model/bdplay_wire.h)"
+   "_clients": "the overlay and store contracts' frozen headers declare their use of the bus; production clients: engage's loop and SYSTEM owner, the style owner, the UI hosts' link to engage, bdplay's controller (the engage.sock client, its one owner) the SYS_BDPLAY_HINT codec (features/subtitles/model/bdplay_wire.h), and the OpenSubtitles request/reply codec, feature module and picker"
   },
   "overlay": {
    "owner": "D ui",

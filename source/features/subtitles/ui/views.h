@@ -37,6 +37,9 @@ int brightness_edited(void);              /* a brightness edit of this process i
 /* the engine's state and the page's tickets, from the host's timer (the link's RAM: no I/O) */
 void read_status(void);
 void picker_poll(void);
+void picker_helper_query(uint32_t ticket,int32_t result,uint32_t aux,uint8_t restarted,
+                         const uint8_t *body,uint16_t len);
+int picker_helper_answer(uint32_t ticket,uint8_t state,int32_t result);
 void auto_list(void);
 void select_deadline(void);
 void display_flush(void);

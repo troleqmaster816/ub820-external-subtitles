@@ -71,6 +71,16 @@ int main(int argc,char **argv){
  unsigned iterations=argc>1?(unsigned)strtoul(argv[1],0,10):20000;
  struct ub_plan_builder b;const struct ub_payload_variant *v;unsigned char choice[3];size_t total=0;
  {int ub_b0=failures;if(ub_case_begin("fw_units",0)){   /* the real payloads of both firmware (L1-L5) */
+ {static const char *const dispsrv[2]={"3ca762ac044acba426c45be240075f2644fc9f645a0fbbb1aabc4c8656dcec1d","d5b3a79dcaf3fbc9248131a5758db4edd8cc93139eef5c25c562f37ee823122b"};
+  const struct ub_payload *p=&ub_payload_ui_menu;struct ub_plan_view view;size_t n;
+  for(unsigned fw=0;fw<2;fw++){
+   v=ub_payload_variant(p,dispsrv[fw]);CHECK(v==&p->variants[0]);
+   CHECK(!ub_plan_begin(&b,dispsrv[fw],id(7,1000,1500000),0,0,1));
+   CHECK(v&&ub_plan_add_payload(&b,p,v,0,0)==0);
+   n=ub_plan_finish(&b,buf,sizeof buf);CHECK(n&&!ub_plan_validate(&view,buf,n));
+  }
+  CHECK(!ub_payload_variant(p,"0000000000000000000000000000000000000000000000000000000000000000"));
+ }
  for(unsigned fw=0;fw<2;fw++){
   /* apl_bdv: precision source + BD region at the source, with a guard */
   const struct ub_payload *p=&ub_payload_external_subtitles_precision_source;v=&p->variants[fw];

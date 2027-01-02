@@ -9,6 +9,7 @@
 #include <time.h>
 #include "platform/os/linux44.h"
 
+int ub_linux44_clock_gettime32(clockid_t, struct ub_ktime32 *) __asm__("__clock_gettime");
 long __real_syscall(long n, ...);
 /* volatile: the compiler may not assume that clock_gettime (outside this file) leaves them alone */
 static volatile struct ub_ktime32 fixed;
@@ -35,16 +36,21 @@ int main(void) {
     int failures = 0;
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         struct timespec ts;
+        struct ub_ktime32 legacy;
         time_t t1, t2;
         fixed.sec = cases[i].sec;
         fixed.nsec = cases[i].nsec;
         fixed_on = 1;
         asked = 0;
+        int legacy_rc = ub_linux44_clock_gettime32(CLOCK_REALTIME, &legacy);
         int rc = clock_gettime(CLOCK_REALTIME, &ts);
         t1 = time(&t2);
         fixed_on = 0;
-        if (rc || ts.tv_sec != (time_t)cases[i].sec || ts.tv_nsec != cases[i].nsec || t1 != (time_t)cases[i].sec || t2 != t1 || asked != 2) {
-            printf("FAIL case %u: rc %d, %lld.%09ld, time %lld/%lld, kernel calls %d\n", i, rc, (long long)ts.tv_sec, (long)ts.tv_nsec,
+        if (legacy_rc || legacy.sec != cases[i].sec || legacy.nsec != cases[i].nsec ||
+            rc || ts.tv_sec != (time_t)cases[i].sec || ts.tv_nsec != cases[i].nsec ||
+            t1 != (time_t)cases[i].sec || t2 != t1 || asked != 3) {
+            printf("FAIL case %u: legacy %d %d.%09d, rc %d, %lld.%09ld, time %lld/%lld, kernel calls %d\n",
+                   i, legacy_rc, legacy.sec, legacy.nsec, rc, (long long)ts.tv_sec, (long)ts.tv_nsec,
                    (long long)t1, (long long)t2, asked);
             failures++;
         }

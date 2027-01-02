@@ -24,6 +24,8 @@ struct helper_link {
  void (*changed)(void *user);
  void (*topic)(void *user, uint16_t topic, const uint8_t *body, uint16_t len);
  void (*answer)(void *user, uint32_t ticket, uint8_t state, int32_t result, const uint8_t *body, uint16_t len);
+ void (*query)(void *user, uint32_t ticket, int32_t result, uint32_t aux,
+               uint8_t restarted, const uint8_t *body, uint16_t len);
  void (*link)(void *user, int up);     /* optional: the link went down (0) or a new connection is ready (1) */
  void *user;
 };
@@ -39,4 +41,6 @@ int  helper_link_set(struct helper_link *l, uint16_t option, int32_t value);
 int  helper_link_action(struct helper_link *l, uint16_t action);
 /* Any other mutation; its answer comes to answer(). 0 and *ticket, else the bus's refusal. */
 int  helper_link_mutate(struct helper_link *l, uint16_t op, const void *body, uint16_t len, uint32_t key, uint32_t *ticket);
+/* Issue a QUERY; its answer is delivered to query(). 0 queued, else the bus's refusal. */
+int  helper_link_query(struct helper_link *l, uint16_t op, const void *body, uint16_t len, uint32_t *ticket);
 #endif

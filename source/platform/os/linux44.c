@@ -10,9 +10,9 @@
  * - __tls_init_tp registers rseq (398) at start-up, and pthread_create for each thread
  *   while the main thread's registration holds.
  * The first two are defined here over the 4.4 calls. In a static link a definition here
- * wins, and glibc's member (fstatat64.o, clock_gettime.o) is then not linked; a
- * reference to one of its 32-bit-time names would link it after all, and the duplicate
- * definition fails the link. rseq is turned off with glibc's own tunable,
+ * wins, and glibc's member (fstatat64.o, clock_gettime.o) is then not linked; the legacy
+ * __clock_gettime entry point is also provided below for glibc internals using 32-bit time.
+ * rseq is turned off with glibc's own tunable,
  * glibc.pthread.rseq=0, set at start-up before the TLS setup reads it: the link passes
  * -Wl,--wrap=__tunables_init (buildkit.LINUX44_LDFLAGS), and without it this file does
  * not link (__real___tunables_init is undefined). With rseq off, glibc's sched_getcpu
@@ -57,6 +57,12 @@ int clock_gettime(clockid_t clock,struct timespec *out){
  if(ub_k_clock_gettime((int)clock,&t))return -1;
  memset(out,0,sizeof *out);out->tv_sec=t.sec;out->tv_nsec=t.nsec;
  return 0;
+}
+
+/* Legacy 32-bit ABI used by static glibc internals such as getaddrinfo. */
+int ub_linux44_clock_gettime32(clockid_t clock,struct ub_ktime32 *out) __asm__("__clock_gettime");
+int ub_linux44_clock_gettime32(clockid_t clock,struct ub_ktime32 *out){
+ return ub_k_clock_gettime((int)clock,out);
 }
 
 /* Called by __libc_start_main before IRELATIVE relocations, TLS and the stack guard

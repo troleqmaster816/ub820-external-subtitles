@@ -346,6 +346,28 @@ static inline int ub_ufs_user_file(const char *p) {
  }
  return 0;
 }
+/* OpenSubtitles downloads use this generated numeric name, optionally followed by a safe title
+ * stem. They use the user-file size ceiling so a bounded READ can test a later no-overwrite write. */
+static inline int ub_ufs_downloaded_subtitle(const char *p) {
+ static const char prefix[] = "/mnt/usb/sub/ub820_subtitle_";
+ const char *s = p;
+ size_t i, tail = 0;
+ if (!p) return 0;
+ for (i = 0; i < sizeof prefix - 1u; i++) if (!p[i] || p[i] != prefix[i]) return 0;
+ s = p + i;
+ if (*s < '0' || *s > '9') return 0;
+ do s++; while (*s >= '0' && *s <= '9');
+ if (*s == '.') return s[1] == 's' && s[2] == 'r' && s[3] == 't' && !s[4];
+ if (*s++ != '_') return 0;
+ while (*s) {
+  if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+        (*s >= '0' && *s <= '9') || *s == '_' || *s == '-' || *s == '.')) return 0;
+  if (++tail > 38u) return 0;
+  s++;
+ }
+ return tail >= 5u && tail <= 38u && s[-4] == '.' && s[-3] == 's' &&
+        s[-2] == 'r' && s[-1] == 't' && tail - 4u <= 34u;
+}
 /* The one stick-path rule per op: read a strict path or a user file; load strict; list a user folder;
  * write and mkdir strict and owned. */
 static inline int ub_ufs_stick_path_ok(unsigned op, const char *p) {
@@ -365,7 +387,9 @@ static inline int ub_ufs_stick_path_ok(unsigned op, const char *p) {
 }
 static inline int ub_ufs_ram_path_ok(const char *p) { return ub_ufs_strict_path_ok(p, UB_UFS_RAM_PREFIX); }
 /* The size limit of a read of p (a load's is UB_UFS_FILE_MAX). */
-static inline uint32_t ub_ufs_read_max(const char *p) { return ub_ufs_user_file(p) ? UB_UFS_USER_FILE_MAX : UB_UFS_FILE_MAX; }
+static inline uint32_t ub_ufs_read_max(const char *p) {
+ return ub_ufs_user_file(p) || ub_ufs_downloaded_subtitle(p) ? UB_UFS_USER_FILE_MAX : UB_UFS_FILE_MAX;
+}
 
 /* Phases (record field "phase"). Each record is written before the call it announces. */
 enum ub_ufs_phase {

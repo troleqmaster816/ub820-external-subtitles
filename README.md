@@ -17,6 +17,7 @@ to stock until you start Helper again.
 
 - **Bring your own subtitles.** Pick a text file during a Blu-ray, Ultra HD Blu-ray or DVD.
   On Blu-ray and Ultra HD Blu-ray you can also use image subtitles (`.sup`).
+- **Find subtitles online.** Search OpenSubtitles by the disc's title, choose a result and save it to the USB stick.
 - **Choose a soundtrack from the stick.** On Blu-ray and Ultra HD Blu-ray, [External Audio](#play-a-soundtrack)
   lets you swap the disc's sound for a file of your own.
 - **Make subtitles easy to read.** Choose a look, add your own fonts and adjust the timing as you watch.
@@ -129,6 +130,30 @@ you can also pick `.sup` files (PGS).
 | BLUE | Lists folders first or files first. |
 
 You can still pause, skip or fast-forward with the list open.
+
+### Find subtitles online
+
+Downloads are limited to 1 MiB by the USB writer.
+Choose the downloaded file from the subtitle list to use it. If the title is missing or incorrect, press
+**GREEN** on the language or results page to edit it with the on-screen remote-control keyboard.
+The keyboard follows `opensubtitles_language` in `sub/modules.cfg` (default `en`): English,
+Swedish, Finnish, Norwegian, Danish, German, French, Spanish, Portuguese, Italian, Dutch and Polish
+layouts are available. Other languages use the English layout.
+
+Searching requires an OpenSubtitles API key and an internet connection. OpenSubtitles requires one
+developer API key per application and does not allow apps to ask users to create their own. The
+project API key is included in builds by setting `OPENSUBTITLES_API_KEY` in the build environment;
+it is not configured on the USB stick. Treat the distributed Helper as containing a public
+client-side key: it can be extracted from the binary. Requests use the player's libcurl/OpenSSL
+runtime with certificate and hostname verification enabled. To use your OpenSubtitles account for
+downloads, optionally set both `opensubtitles_username=...` and `opensubtitles_password=...` in `[external_subtitles]`. This can
+provide a higher account download allowance than anonymous access, subject to your account's own
+quota. Credentials are plain text on the USB stick and are not logged; keep the stick private.
+Leave both blank to download anonymously (5 downloads per IP per 24 hours by default).
+Search results are capped at 32 entries; use Up/Down to scroll the list.
+Before an OpenSubtitles request, the add-on checks that the player's clock is in a supported range and
+attempts to synchronize it with NTP if needed. If TLS reports a certificate date error, it makes one
+synchronization attempt and retries the request once. This sets the player's shared system clock.
 
 **Disc memory** keeps the file and timing for up to 200 discs. If a disc has no saved choice, Helper
 tries `sub/sub.srt` if it exists. If a remembered file has moved, pick it again.

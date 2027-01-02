@@ -97,7 +97,12 @@ static void hl_on_topic(void *user,uint16_t topic,const uint8_t *body,uint16_t l
 static void hl_on_answer(void *user,uint32_t ticket,uint8_t state,int32_t result,const uint8_t *body,uint16_t len){
  (void)user;
  if(ticket && ticket==m.audio.ticket){audio_ui_answer(ticket,state);return;}
+ if(picker_helper_answer(ticket,state,result))return;
  room_style_answer(ticket,state,result,body,len);
+}
+static void hl_on_query(void *user,uint32_t ticket,int32_t result,uint32_t aux,uint8_t restarted,
+                        const uint8_t *body,uint16_t len){
+ (void)user;picker_helper_query(ticket,result,aux,restarted,body,len);
 }
 static void hl_on_link(void *user,int up){
  (void)user;room_style_link(up);
@@ -186,7 +191,7 @@ void ensure_timer(void){
  ub_ov_init(&ovm,&ov_host,&ui_loop);
  if(ub_ui_loop_start(&ui_loop,menu_tick,0))return;
  m.timer=1;
- hl.changed=hl_on_change;hl.topic=hl_on_topic;hl.answer=hl_on_answer;hl.link=hl_on_link;
+ hl.changed=hl_on_change;hl.topic=hl_on_topic;hl.answer=hl_on_answer;hl.query=hl_on_query;hl.link=hl_on_link;
  uint32_t topics=UB_ENGAGE_SUB_SYSTEM|UB_ENGAGE_SUB_STORE_STATE|UB_ENGAGE_SUB_STYLE;
  topics|=UB_ENGAGE_SUB_AUDIO;
  (void)helper_link_start(&hl,&ui_loop,UB_BUS_ROLE_DISPSRV,topics);
