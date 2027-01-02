@@ -11,18 +11,9 @@
  *   dvd_plan_publishes_bridge   apl_meda_dvdv's part: before its plan is answered, the X bridge its presenter opens is
  *                               in UB_TEXT_DIR (this test's own folder) with engage's bytes, 0500, renamed into place
  * A partial install (the loader refuses the unit, the payload runs) is mm_gate_needs_guard's (mm_gate_test.c). */
-#include "tests/features/subtitles/module_fixture.h"
-#include "platform/bus/bus.h"
 /* the module's bus handlers are linked but never called here (initial_on_test.c drives them) */
-const struct ub_bus_op *ub_bus_call_op(const struct ub_bus_call *c){(void)c;abort();}
-const struct ub_bus_peer *ub_bus_call_peer(const struct ub_bus_call *c){(void)c;abort();}
-const uint8_t *ub_bus_call_body(const struct ub_bus_call *c,uint16_t *len){(void)c;(void)len;abort();}
-int ub_bus_answer(struct ub_bus_call *c,int32_t result,uint32_t aux,const void *body,uint16_t len){(void)c;(void)result;(void)aux;(void)body;(void)len;abort();}
-int ub_bus_busy(struct ub_bus_call *c,uint32_t retry){(void)c;(void)retry;abort();}
-int ub_bus_done(struct ub_bus_call *c,int32_t result,const void *body,uint16_t len){(void)c;(void)result;(void)body;(void)len;abort();}
-int ub_bus_refuse(struct ub_bus_call *c,int32_t result){(void)c;(void)result;abort();}
-struct ub_bus_ref ub_bus_call_pending(const struct ub_bus_call *c){(void)c;abort();}
-int ub_bus_defer(struct ub_bus_call *c,uint32_t ms,struct ub_bus_ref *ref){(void)c;(void)ms;(void)ref;abort();}
+#define UB_TEST_NO_BUS_CALLS
+#include "tests/features/subtitles/module_fixture.h"
 static int failures;
 #define UB_CASE_TEST "precision_plan_test"
 #include "tests/ub_test_case.h"

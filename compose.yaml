@@ -1,0 +1,23 @@
+services:
+  builder:
+    build: .
+    environment:
+      OPENSUBTITLES_API_KEY: ${OPENSUBTITLES_API_KEY:?Set OPENSUBTITLES_API_KEY}
+      UB820_V182: /firmware/v182
+      UB820_FIRMWARE_DIR: /firmware/v182/appfs/dtvrec/bin
+      UB820_FIRMWARE_DIR_185: /firmware/v185/appfs/dtvrec/bin
+      UB820_FIRMWARE_ROOT: /firmware/v185
+    volumes:
+      - type: bind
+        source: .
+        target: /workspace
+      - type: bind
+        source: ${UB820_FIRMWARE_BASE:?Set UB820_FIRMWARE_BASE to the directory containing v182 and v185}
+        target: /firmware
+        read_only: true
+      - type: volume
+        source: build-cache
+        target: /home/ub820/.cache/ub820-flac
+
+volumes:
+  build-cache:

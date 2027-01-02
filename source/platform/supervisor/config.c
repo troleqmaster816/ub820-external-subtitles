@@ -28,6 +28,15 @@
  * reads the files; config.c parses the bytes, never a path. */
 #define UB_CONFIG_LINES 256
 #define UB_CONFIG_FILE_MAX (64u * 1024u)
+/* OpenSubtitles account credentials in sub/modules.cfg are read-only to modules and never logged. */
+#define UB_CONFIG_LANGUAGE_MAX 16u
+#define UB_CONFIG_OS_CREDENTIAL_MAX 240u
+static char ub_external_language[UB_CONFIG_LANGUAGE_MAX + 1] = "en";
+static char ub_external_username[UB_CONFIG_OS_CREDENTIAL_MAX + 1];
+static char ub_external_password[UB_CONFIG_OS_CREDENTIAL_MAX + 1];
+#ifndef UB_OS_BUILD_API_KEY
+#define UB_OS_BUILD_API_KEY ""
+#endif
 #define MODULES_STICK UB_UFS_STICK_PREFIX "sub/modules.cfg"
 #define DISC_STYLE_STICK UB_UFS_STICK_PREFIX "sub/disc_style.cfg"
 #define MENU_STICK UB_UFS_STICK_PREFIX "sub/ub820_menu.cfg"
@@ -61,6 +70,11 @@ const struct ub_option *ub_option_find(const char *module,const char *key){
  for(const struct ub_option *o=m?m->options:0;o&&o->key;o++)if(!strcmp(o->key,key))return o;
  return 0;
 }
+/* The API key is injected by build.py and never read from a stick config. */
+const char *ub_config_external_api_key(void){return UB_OS_BUILD_API_KEY;}
+const char *ub_config_external_language(void){return ub_external_language;}
+const char *ub_config_external_username(void){return ub_external_username;}
+const char *ub_config_external_password(void){return ub_external_password;}
 
 static int parse_value(const char *text,const struct ub_option *o,long *out){
  char *end;long v;
@@ -76,6 +90,55 @@ static int apply(const char *id,const char *key,const char *text,const char *sou
  if(!strcmp(key,"enabled")){
   if(parse_value(text,0,&v)||v<0||v>1){ub_log("config",UB_INFO,"%s:%u: [%s] enabled must be 0 or 1",source,line,id);return -1;}
   if(set)m->enabled=(int)v;
+  return 0;
+ }
+ if(!strcmp(id,"external_subtitles")&&
+    (!strcmp(key,"opensubtitles_username")||!strcmp(key,"opensubtitles_password"))){
+  int username_key=!strcmp(key,"opensubtitles_username");
+  char *credential=username_key?ub_external_username:ub_external_password;
+  const char *canonical_key=username_key?"opensubtitles_username":"opensubtitles_password";
+  size_t n;
+  if(strcmp(source,MODULES_STICK)){
+   ub_log("config",UB_INFO,"%s:%u: %s is read only from %s",source,line,key,MODULES_STICK);
+   return -1;
+  }
+  if(!set)return 0;
+  n=strlen(text);
+  if(n>UB_CONFIG_OS_CREDENTIAL_MAX){
+   ub_log("config",UB_INFO,"%s:%u: [external_subtitles] %s is too long; ignored",source,line,canonical_key);
+   return -1;
+  }
+  for(size_t i=0;i<n;i++){
+   unsigned char c=(unsigned char)text[i];
+   if(c<0x20u||c==0x7fu){
+    ub_log("config",UB_INFO,"%s:%u: [external_subtitles] %s contains unsupported characters; ignored",source,line,canonical_key);
+    return -1;
+   }
+  }
+  memset(credential,0,UB_CONFIG_OS_CREDENTIAL_MAX+1u);
+  if(n)memcpy(credential,text,n+1u);
+  return 0;
+ }
+ if(!strcmp(id,"external_subtitles")&&!strcmp(key,"opensubtitles_language")){
+  size_t n;
+  if(strcmp(source,MODULES_STICK)){
+   ub_log("config",UB_INFO,"%s:%u: opensubtitles_language is read only from %s",source,line,MODULES_STICK);
+   return -1;
+  }
+  if(!set)return 0;
+  n=strlen(text);
+  if(!n||n>UB_CONFIG_LANGUAGE_MAX){
+   ub_log("config",UB_INFO,"%s:%u: [external_subtitles] opensubtitles_language code is invalid; default kept",source,line);
+   return -1;
+  }
+  for(size_t i=0;i<n;i++){
+   unsigned char c=(unsigned char)text[i];
+   if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-')){
+    ub_log("config",UB_INFO,"%s:%u: [external_subtitles] opensubtitles_language code is invalid; default kept",source,line);
+    return -1;
+   }
+  }
+  memcpy(ub_external_language,text,n+1);
   return 0;
  }
  for(const struct ub_option *o=m->options;o&&o->key;o++){
@@ -111,9 +174,18 @@ static int next_line(const char *text,size_t n,size_t *at,char *buf,size_t cap,i
 #define CFG_SECTION_BYTES 64
 enum { CL_BLANK, CL_SECTION, CL_BAD_SECTION, CL_ASSIGN, CL_NO_EQ };
 static int cfg_line(const char *line,char work[CFG_LINE_BYTES],char section[CFG_SECTION_BYTES],char **key,char **value){
- char *p,*eq,*hash;
+ char *p,*eq,*hash;int credential_line=0;
  snprintf(work,CFG_LINE_BYTES,"%s",line);
- if((hash=strchr(work,'#')))*hash=0;
+ if(!strcmp(section,"external_subtitles")&&(eq=strchr(work,'='))){
+  char *key_start=work,*key_end=eq;
+  while(key_start<key_end&&isspace((unsigned char)*key_start))key_start++;
+  while(key_end>key_start&&isspace((unsigned char)key_end[-1]))key_end--;
+  credential_line=((size_t)(key_end-key_start)==sizeof "opensubtitles_username"-1u&&
+                   !memcmp(key_start,"opensubtitles_username",sizeof "opensubtitles_username"-1u))||
+                  ((size_t)(key_end-key_start)==sizeof "opensubtitles_password"-1u&&
+                   !memcmp(key_start,"opensubtitles_password",sizeof "opensubtitles_password"-1u));
+ }
+ if(!credential_line&&(hash=strchr(work,'#')))*hash=0;
  p=trim(work);if(!*p)return CL_BLANK;
  if(*p=='['){
   char *close=strchr(p,']');
@@ -435,6 +507,9 @@ static void startup_current(void){
 }
 static void apply_files(void){
  int legacy=-1,menu=-1;
+ memcpy(ub_external_language,"en",3);
+ memset(ub_external_username,0,sizeof ub_external_username);
+ memset(ub_external_password,0,sizeof ub_external_password);
  if(!disc_rc)legacy=parse_text(DISC_STYLE_STICK,disc_text,disc_n,1,0);
  if(modules_rc||parse_text(MODULES_STICK,modules_text,modules_n,0,0)){
   if(legacy)ub_log("config",UB_ALWAYS,"no modules.cfg (%s)%s; defaults used",modules_rc>0?"absent":"not read",disc_rc>0?"":", nor disc_style.cfg");

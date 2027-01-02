@@ -52,6 +52,12 @@
 #define UB_STYLE_GREEN_COMMIT    0x0302u /* MUTATE family UB_STYLE_FAMILY_G, roles BDPLAY | DVDV, 12 B, defer_max_ms 30 000 */
 #define UB_STYLE_FAMILY_G        2u      /* engage.sock's deferred family of STYLE_GREEN_COMMIT: one pending per session */
 #define UB_STYLE_GREEN_DEFER_MS  30000u
+#define UB_OS_DISC_TITLE         0x0320u /* external subtitles: QUERY for the cached disc volume label */
+#define UB_OS_SEARCH             0x0321u /* QUERY for a bounded OpenSubtitles result list */
+#define UB_OS_DOWNLOAD           0x0322u /* deferred MUTATE: download the selected result to USB */
+#define UB_OS_DOWNLOAD_FAMILY    3u
+#define UB_OS_DOWNLOAD_DEFER_MS  120000u
+#define UB_OS_LANGUAGES          0x0323u /* QUERY for pages of the OpenSubtitles language list */
 
 /* External audio. REPORT is an ordered mutation. No operation can defer.
  * The server's CTL mutation gate also applies to the SET role mask. */
@@ -123,6 +129,7 @@ static inline uint32_t ub_bus_audio_topic_roles(uint16_t topic, unsigned index) 
  UB_BUS_BODY_HEADER("features/subtitles/model/bdplay_wire.h") \
  UB_BUS_BODY_HEADER("features/subtitles/model/subtitle_ops.h") \
  UB_BUS_BODY_HEADER("features/subtitles/model/subtitle_wire.h") \
+ UB_BUS_BODY_HEADER("features/subtitles/model/opensubtitles_wire.h") \
  UB_BUS_BODY_HEADER("features/audio/model/iface.h") \
  UB_BUS_BODY_HEADER("platform/store/store_wire.h") \
  UB_BUS_BODY_HEADER("platform/store/ufs_abi.h") \

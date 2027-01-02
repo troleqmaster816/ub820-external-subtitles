@@ -158,6 +158,14 @@ int ub_config_started(void);   /* startup choices applied, including defaults fo
 int ub_menu_known_at_start(void);
 /* The declared option of a module, or 0. */
 const struct ub_option *ub_option_find(const char *module,const char *key);
+/* OpenSubtitles API key injected at build time; never read from a stick config. */
+const char *ub_config_external_api_key(void);
+/* The default subtitle language from opensubtitles_language (default "en"). */
+const char *ub_config_external_language(void);
+/* Optional opensubtitles_username/password from sub/modules.cfg.
+ * Never logged or saved by menus. */
+const char *ub_config_external_username(void);
+const char *ub_config_external_password(void);
 /* A choice for sub/ub820_menu.cfg: *o->value = value at once (in RAM, the value in effect), and the
  * key is staged as change chg (0: a change of the module's own, no UI waits for it) with the store's
  * urgency (enum ub_store_urgency). It cannot fail: every declared key has its slot from start. Only

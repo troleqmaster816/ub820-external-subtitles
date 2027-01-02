@@ -438,16 +438,28 @@ def payload_arm(R):
     return good
 
 
-def functions(dis):
-    """{name: [instruction text]} of an objdump -d listing."""
+def function_rows(dis):
+    """{name: [(address, instruction text)]} of an objdump -d listing."""
     out, cur = {}, None
     for line in dis.splitlines():
         if line.endswith('>:') and '<' in line:
             cur = line[line.index('<') + 1:-2]
             out[cur] = []
         elif cur and '\t' in line:
-            out[cur].append(line.split('\t', 1)[1].strip())
+            try:
+                address = int(line.split(':', 1)[0].strip(), 16)
+            except ValueError:
+                continue
+            fields = line.split('\t')
+            text = ' '.join(x.strip() for x in fields[2:]).strip()
+            if text and not text.startswith('.word'):
+                out[cur].append((address, text))
     return out
+
+
+def functions(dis):
+    """{name: [instruction text]} of an objdump -d listing."""
+    return {name: [text for _, text in rows] for name, rows in function_rows(dis).items()}
 
 
 def reaches(fns, name):
@@ -470,12 +482,12 @@ def barrier_check(dis, B):
     store seq, dmb ish, the words, dmb ish, store seq at the same address; load seq, dmb ish, the words,
     dmb ish, load seq at the same address), and every key lease writer reaches ub_seq_write, every reader
     ub_seq_read (no snapshot is published or read past the lock). Returns the failures."""
-    fns, fails = functions(dis), []
+    fns, rows, fails = functions(dis), function_rows(dis), []
     for name in ('ub_seq_write', 'ub_seq_read'):
         if name not in fns:
             fails.append(f'{name} not in the linked code')
         else:
-            fails += B.seqlock_shape(name, fns[name])
+            fails += B.seqlock_shape(name, rows[name])
     for f, lock in (('ub_key_cl0_publish', 'ub_seq_write'), ('ub_key_cl1_publish', 'ub_seq_write'),
                     ('ub_key_cl0_restart', 'ub_seq_write'), ('ub_key_cl1_restart', 'ub_seq_write'),
                     ('ub_key_cl0_read', 'ub_seq_read'), ('ub_key_cl1_read', 'ub_seq_read')):

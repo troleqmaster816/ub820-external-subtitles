@@ -188,7 +188,7 @@ def sh_script(script):
 def build(name,sources,defines):
  sources=list(dict.fromkeys(sources))   # a shared list (ENGAGE_STUB, UI_SLOT) may name a file the test lists too
  flags='-std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -DUB_HOST_TEST -pthread -fsanitize=alignment -fno-sanitize-recover=alignment'
- if name in ('audio_owner_test','subtitle_startup_test','submem_owner_test','initial_on_test','precision_plan_test','style_owner_test','user_fonts_test','green_two_hop_test','ssh_runtime_test','settings_tile_test','settings_bus_test','settings_scroll_test','cpu_backend_test','hook_transfer_test','elf_alignment_test'):flags+=' -ffunction-sections -fdata-sections -Wl,--gc-sections'
+ if name in ('audio_owner_test','subtitle_startup_test','submem_owner_test','initial_on_test','precision_plan_test','config_test','style_owner_test','user_fonts_test','green_two_hop_test','ssh_runtime_test','settings_tile_test','settings_bus_test','settings_scroll_test','cpu_backend_test','hook_transfer_test','elf_alignment_test'):flags+=' -ffunction-sections -fdata-sections -Wl,--gc-sections'
  if name in ('settings_tile_test','settings_bus_test','settings_scroll_test','premain_test'):flags+=' -no-pie'
  if name=='store_abi_check':flags+=' -Wconversion -Wno-sign-conversion'   # as the store contract checks its codecs
  if name=='user_fonts_test':flags+=' -Wl,--wrap=read -Wl,--wrap=unlink'   # engage never reads a staged font; no handler unlinks
@@ -883,6 +883,9 @@ def suite_jobs():
  def build_info():
   r=subprocess.run([sys.executable,str(ROOT/'tests/platform/log/build_info_test.py')],capture_output=True,text=True)
   print((r.stdout+r.stderr).strip());return not r.returncode
+ def opensubtitles_build_config():
+  r=subprocess.run([sys.executable,str(ROOT/'tests/platform/log/opensubtitles_build_config_test.py')],capture_output=True,text=True)
+  print((r.stdout+r.stderr).strip());return not r.returncode
  def release_cut():
   # Copy source/ without PRIVATE_DIR, decisions/, build output or Python caches.
   # The release copy must support the default build and pass boundaries --build on its own.
@@ -1020,6 +1023,8 @@ def suite_jobs():
   ('subtitle_memory_test',['tests/features/subtitles/helper/subtitle_memory_test.c'],{}),
   ('sync_offset_test',['tests/features/subtitles/model/sync_offset_test.c'],{}),
   ('disc_id_test',['tests/features/subtitles/helper/disc_id_test.c','platform/os/sys.c','platform/os/fs.c'],{}),
+  ('disc_title_test',['tests/features/subtitles/helper/disc_title_test.c','features/subtitles/helper/disc_title.c'],{}),
+  ('opensubtitles_test',['tests/features/subtitles/helper/opensubtitles_test.c','features/subtitles/helper/opensubtitles.c','features/subtitles/helper/time_sync.c'],{}),
   ('settings_tile_test',['tests/hosts/setting/settings_tile_test.c',*SETTINGS_REST],{}),
   ('settings_bus_test',['tests/hosts/setting/settings_bus_test.c',*SETTINGS_REST],{}),
   ('settings_scroll_test',['tests/hosts/setting/settings_scroll_test.c',*SETTINGS_REST],{'UB_LOG_FILE':TMP+'/settings-scroll.log'}),
@@ -1087,7 +1092,7 @@ def suite_jobs():
   ('log_lines_test',['tests/platform/log/log_lines_test.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/lines.log'}),
   ('log_snapshot_test',['tests/platform/log/log_snapshot_test.c','platform/log/log.c','platform/log/line.c'],{'UB_LOG_FILE':TMP+'/snap.log'}),
   ('ssh_test',['tests/features/ssh/ssh_test.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/bus/json.c','platform/bus/sys.c',*sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('tools.c'))],{'UB_LOG_FILE':TMP+'/ssh.log'}),
-  ('config_test',['tests/platform/supervisor/config_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'features/subtitles/helper/disc_id.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
+  ('config_test',['tests/platform/supervisor/config_test.c','platform/supervisor/core.c','platform/supervisor/config.c','platform/log/log.c','platform/log/line.c','platform/os/sys.c','platform/os/fs.c','platform/delivery/procmem.c','platform/delivery/injector.c',*ENGAGE_STUB,'features/subtitles/helper/disc_id.c','features/subtitles/helper/disc_title.c','features/subtitles/helper/opensubtitles.c','platform/delivery/premain.c','platform/delivery/plan_build.c',
                   'platform/bus/sys.c','platform/bus/dirs.c',
                   *[s for s in B.module_sources() if s!='features/audio/decoder/decoder.c'],'tests/platform/supervisor/engage_audio_stubs.c',
                   *sorted(str(p.relative_to(ROOT)) for p in (ROOT/'generated').glob('*.c'))],
@@ -1232,7 +1237,8 @@ def suite_jobs():
  return [('genmerge_test',genmerge_check),('runner_verdict_test',runner_verdict),('runner_prefix_test',runner_prefix),('hook_codegen_test',hook_codegen),('hook_codegen_arm',hook_codegen_arm),('mm_guard_patch_manifest',mm_guard_manifest),*[(n,lambda n=n,s=s,d=d:unit(n,s,d)) for n,s,d in tests],('lang_test',lang),
          ('elf_alignment_arm',elf_arm_check),('plan_arm',plan_arm_check),*[(n+'_headers',lambda n=n:contract_headers_check(n)) for n in CONTRACT_HEADERS],('premain_loader_test',premain_loader),('uop_emulation_test',uop_emulation),('pgs',pgs_check),
          ('text_arm',text_arm_check),('model_arm',model_arm_check),('subtext_lib',subtext_lib),('subtext_fw',subtext_fw),('subtitle_text',subtitle_text),('helper_fonts',fonts),('system_values',system_values),('sys_check',sys_check),('linux44_guard',linux44_guard),('boundaries',boundaries),('release_cut',release_cut),('bus_build_id_test',bus_build_id),('build_info_test',build_info),('seqlock_gate_test',seqlock_gate),('live_edit_model_test',live_edit_model),('admission_model_test',admission_model),('dvd_life_model_test',dvd_life_model),('style_save_model_check',style_save_model),('state_owner_test',state_owner),('session_parts_test',session_parts),('bdplay_payload_sources',bdplay_payload_sources),('bdplay_ufs_imports',bdplay_ufs_imports),('mutation_runner_test',mutation_runner),*[(t[:-len('_test')]+('_tsan_test' if m=='tsan' else '_arm'),lambda t=t,m=m:threaded_check(t,m)) for t in THREADED for m in THREADED[t][1]],
-         *bus_jobs.jobs(sys.modules[__name__]),*mgr_jobs.jobs(sys.modules[__name__]),*dispsrv_jobs.jobs(sys.modules[__name__]),*store_jobs.jobs(sys.modules[__name__]),*fontcheck_jobs.jobs(sys.modules[__name__]),*audio_jobs.jobs(sys.modules[__name__])]
+         *bus_jobs.jobs(sys.modules[__name__]),*mgr_jobs.jobs(sys.modules[__name__]),*dispsrv_jobs.jobs(sys.modules[__name__]),*store_jobs.jobs(sys.modules[__name__]),*fontcheck_jobs.jobs(sys.modules[__name__]),*audio_jobs.jobs(sys.modules[__name__]),
+         ('opensubtitles_build_config_test',opensubtitles_build_config)]
 
 def select_jobs(jobs,only):
  """The jobs (name, ...) --only REGEX selects: by a job's name or by its group's (--only subtext and

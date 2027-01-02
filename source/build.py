@@ -6,7 +6,7 @@
                              UB820_FIRMWARE_DIR_185 for manifests with a 1.85
                              variant)
   python build.py --helper   helper only, from the committed generated payloads;
-                             module registry is refreshed (no firmware needed)
+                             module registry is refreshed (generated curl worker required)
 
 A module is a module.json (format 2, found under platform/ and features/ at any
 depth; every path in it is written from source/), its helper files linked into engage
@@ -14,7 +14,7 @@ depth; every path in it is written from source/), its helper files linked into e
 with its "defines" against its hook manifest. See CONTRIBUTING.md.
 
 Every compile has one include root (-I source -I source/generated) and writes a dependency
-file (build/deps/); build.json records per payload, asset, library, tool and engage the
+file (build/deps/); build.json records per payload, asset, library, tool, OpenSubtitles worker and engage the
 project files that went in ("inputs", "inputs_sha256"), the payload's "flags", and the
 "toolchain".
 """
@@ -31,6 +31,7 @@ MODULE_DIRS=('platform','features')
 # engage's own sources before the modules' helper files, and after them, in link order. The
 # link order affects the output, so keep it stable across builds.
 ENGAGE_PLATFORM=['platform/supervisor/audmem.c','platform/supervisor/config.c','platform/supervisor/core.c','platform/supervisor/engage_bus.c','platform/supervisor/system.c','features/subtitles/helper/disc_id.c','platform/delivery/injector.c','platform/os/linux44.c','platform/log/log.c','platform/log/line.c',
+                 'features/subtitles/helper/disc_title.c','features/subtitles/helper/opensubtitles.c',
                  'platform/delivery/plan_build.c','platform/delivery/premain.c','platform/delivery/procmem.c','platform/os/sys.c','platform/os/fs.c',
                  # the one stick store, driven by engage's loop with engage.sock (platform/supervisor/engage_bus.c);
                  # the store reaps the blob lane on its tick; the style owner publishes and reads blobs
@@ -38,7 +39,7 @@ ENGAGE_PLATFORM=['platform/supervisor/audmem.c','platform/supervisor/config.c','
                  'platform/bus/sys.c','platform/bus/dirs.c',
                  # engage ctl dump | trace: the CTL client and the key lease reader
                  'platform/bus/ctl.c','platform/bus/client.c','platform/bus/link.c','platform/bus/json.c','platform/bus/keys.c']
-ENGAGE_GENERATED=['generated/assets.c','generated/libraries.c','generated/payloads.c','generated/registry.c','generated/tools.c']
+ENGAGE_GENERATED=['generated/assets.c','generated/libraries.c','generated/os_curl_worker.c','generated/payloads.c','generated/registry.c','generated/tools.c']
 # Directories holding the stock player executables (apl_dispsrv, apl_mgr, ...)
 # per firmware: 1.82, the one every manifest is written for, and 1.85 for the
 # manifests' "variants" (addresses of a program whose code changed in 1.85).
@@ -73,7 +74,15 @@ CLASS_A={'apl_bdv','apl_meda_bdplay','apl_meda_dvdv','apl_setting'}
 def linux(p):return K.wsl(p)
 def run(args,log):
  BUILD.mkdir(exist_ok=True)
- r=subprocess.run(['wsl.exe','-d','Ubuntu','--',*args],capture_output=True,text=True,encoding='utf-8',errors='replace')
+ if os.name=='nt':
+  command=['wsl.exe','-d','Ubuntu','--',*args]
+  cwd=None
+ elif sys.platform.startswith('linux'):
+  command=args
+  cwd=ROOT.parent
+ else:
+  raise RuntimeError('build.py supports Windows with WSL or native Linux')
+ r=subprocess.run(command,cwd=cwd,capture_output=True,text=True,encoding='utf-8',errors='replace')
  (BUILD/log).write_text(r.stdout+r.stderr)
  if r.returncode:raise RuntimeError((r.stdout+r.stderr)[-7000:])
  return r.stdout
@@ -117,7 +126,7 @@ def inputs(depfiles,extra=(),need_deps=True):
   DEPFILES.append(Path(f).relative_to(BUILD).as_posix())
   for p in K.depfile_paths(Path(f).read_text(encoding='utf-8',errors='surrogateescape')):
    rel=K.project_path(p,root)
-   if rel is not None:files.add(rel)
+   if rel is not None and rel!='build/opensubtitles_build_config.h':files.add(rel)
  lines=[f'{p} {sha_file(ROOT/p)}' for p in sorted(files)]
  return {'inputs':lines,'inputs_sha256':hashlib.sha256(('\n'.join(lines)+'\n').encode()).hexdigest()}
 def banner():
@@ -263,7 +272,13 @@ def seqlock_shape(name,ins):
  is the first argument (r0, or a register copied from it), as ub_seq_write/ub_seq_read take seq first; or, in a
  copy the compiler specialised to its unit's one lock (every caller there passes the same seq: constant
  propagation into the body, which noclone does not forbid), one absolute address both times (listing_instructions
- writes a PC-relative base as "abs" and the address)."""
+ writes a PC-relative base as "abs" and the address). Addressed listings check base preservation only along
+ control-flow paths from the first sequence load to the second; plain instruction lists use the conservative
+ linear check."""
+ addresses=None
+ if ins and isinstance(ins[0],tuple):
+  addresses=[addr for addr,_ in ins]
+  ins=[text for _,text in ins]
  ops=[_op(x) for x in ins]
  dmb=[i for i,(m,o) in enumerate(ops) if m=='dmb' and o=='ish']
  if len(dmb)<2:return [f'{name}: {len(dmb)} dmb ish']
@@ -277,8 +292,42 @@ def seqlock_shape(name,ins):
   return [f'{name}: the sequence accesses around the fences differ ({first} / {last})']
  base=_mem(first)[1:-1].split(',')[0]
  i0,i1=before[-1],(after[-1] if kind=='str' else after[0])
- if not base.startswith('abs0x') and any(base in _written(m,o) for m,o in ops[i0+1:i1]):
-  return [f'{name}: the sequence word\'s base {base} is rewritten between its two accesses']
+ if not base.startswith('abs0x'):
+  if addresses:
+   successors=[]
+   by_address={addr:i for i,addr in enumerate(addresses)}
+   conditional={'beq','bne','bcs','bhs','bcc','blo','bmi','bpl','bvs','bvc','bhi','bls','bge','blt','bgt','ble','bal'}
+   for i,(m,o) in enumerate(ops):
+    fallthrough=[i+1] if i+1<len(ops) else []
+    branch_text=o.split(',')[-1] if m in ('cbz','cbnz') else o
+    target_match=re.match(r'\s*(?:0x)?([0-9a-f]+)\b',branch_text)
+    target=by_address.get(int(target_match.group(1),16)) if target_match else None
+    if m=='b':successors.append([target] if target is not None else [])
+    elif m in conditional or m in ('cbz','cbnz'):
+     successors.append(fallthrough+([target] if target is not None else []))
+    elif m=='bx' or (m.startswith(('pop','ldm')) and re.search(r'\bpc\b',o)) or (m in ('mov','ldr') and o.split(',')[0].strip()=='pc'):
+     successors.append([])
+    else:successors.append(fallthrough)
+   predecessors=[[] for _ in ops]
+   for i,nexts in enumerate(successors):
+    for j in nexts:predecessors[j].append(i)
+   reaches_stop={i1};todo=[i1]
+   while todo:
+    j=todo.pop()
+    for i in predecessors[j]:
+     if i not in reaches_stop:reaches_stop.add(i);todo.append(i)
+   todo=[i0+1];seen=set();rewritten=False
+   while todo:
+    i=todo.pop()
+    if i==i1 or i in seen or i not in reaches_stop:continue
+    seen.add(i)
+    if base in _written(*ops[i]):rewritten=True;break
+    todo.extend(successors[i])
+   if i0+1 not in reaches_stop:
+    return [f'{name}: the second sequence access is unreachable from the first']
+   if rewritten:return [f'{name}: the sequence word\'s base {base} is rewritten between its two accesses']
+  elif any(base in _written(m,o) for m,o in ops[i0+1:i1]):
+   return [f'{name}: the sequence word\'s base {base} is rewritten between its two accesses']
  copies={'r0'}
  for m,o in ops[:before[-1]]:
   regs=[r.strip() for r in o.split(',')]
@@ -301,10 +350,11 @@ def function_copies(so,name):
    if s.name==name:copies.append((s['st_value']&~1,s['st_size']))   # bit 0: Thumb
    elif s.name.startswith(name+'.'):clones.append(s.name)
  return sorted(set(copies)),sorted(set(clones))
-def listing_instructions(listing):
+def listing_instructions(listing,with_addresses=False):
  """The instruction texts of an objdump -d listing, in order. A register that holds a PC-relative address
  (Thumb: ldr rX, [pc, #k] of a literal word, then add rX, pc) is written as "abs0x<address>" in the memory
- operands that use it, so two accesses to one global through two such loads compare equal."""
+ operands that use it, so two accesses to one global through two such loads compare equal. Optionally keep each
+ instruction's address for control-flow-aware checks."""
  rows,words=[],{}
  for l in listing.splitlines():
   if l.count('\t')>=2 and l.strip()[:1] in '0123456789abcdef' and ':' in l.split('\t')[0]:
@@ -322,7 +372,7 @@ def listing_instructions(listing):
    absr[regs[0]]=(lit.pop(regs[0])+addr+4)&0xffffffff
   else:
    for w in _written(m,o):lit.pop(w,None);absr.pop(w,None)
-  out.append(text)
+  out.append((addr,text) if with_addresses else text)
  return out
 def barrier_failures(label,so,source):
  """[] when every function BARRIERS names for source has its barriers in the linked payload, in every
@@ -336,7 +386,7 @@ def barrier_failures(label,so,source):
   for k,(addr,size) in enumerate(copies):
    who=name if len(copies)==1 else f'{name} (copy {k+1} of {len(copies)} at {addr:#x})'
    out=run(['arm-linux-gnueabihf-objdump','-d',f'--start-address={addr:#x}',f'--stop-address={addr+size:#x}',linux(so)],f'{label}-barriers.log')
-   ins=listing_instructions(out)
+   ins=listing_instructions(out,with_addresses=True)
    if not ins:fails.append(f'{who}: no instructions at {addr:#x}');continue
    if want=='shape':fails+=[f.replace(name,who,1) for f in seqlock_shape(name,ins)];continue
    n=sum(1 for x in ins if x.startswith('dmb') and 'ish' in x)
@@ -466,6 +516,111 @@ def helper_sources():
  """engage's sources in link order (the one list; tests/run_tests.py sys_check uses it too)."""
  return [ROOT/p for p in ENGAGE_PLATFORM]+[ROOT/h for _,d,m in modules() for h in module_helpers(d,m)]+[ROOT/p for p in ENGAGE_GENERATED]
 
+CURL_VERSION='7.49.1'
+CURL_ARCHIVE='curl-'+CURL_VERSION+'.tar.gz'
+CURL_SHA256='ff3e80c1ca6a068428726cd7dd19037a47cc538ce58ef61c59587191039b2ca6'
+
+def build_os_curl_worker():
+ """Build the dynamic libcurl worker against the firmware runtime and embed its ELF in engage."""
+ import shutil
+ root_text=os.environ.get('UB820_FIRMWARE_ROOT')
+ if not root_text:
+  raise SystemExit('OpenSubtitles libcurl worker requires UB820_FIRMWARE_ROOT (the extracted firmware root)')
+ root=Path(root_text)
+ target_usr=root/'rootfs'/'usr_root'/'lib'
+ target_lib=root/'rootfs'/'lib'
+ required=(target_usr/'libcurl.so.4',target_usr/'libssl.so.1.0.0',
+           target_usr/'libcrypto.so.1.0.0',target_lib/'ld-linux-armhf.so.3')
+ missing=[str(p) for p in required if not p.exists()]
+ if missing:raise SystemExit('firmware root is missing required libcurl runtime files: '+', '.join(missing))
+
+ sources=[ROOT/'features/subtitles/helper/opensubtitles.c',
+          ROOT/'features/subtitles/helper/http_curl.c',
+          ROOT/'features/subtitles/helper/time_sync.c',
+          ROOT/'features/subtitles/helper/opensubtitles_worker.c']
+ out=BUILD/'os_curl_worker';full=BUILD/'os_curl_worker.full'
+ deps=depdir('os_curl_worker')
+ flags=['-std=gnu11',*CFLAGS,'-U_FILE_OFFSET_BITS','-U_TIME_BITS',
+        '-fno-pie','-fno-stack-protector','-ffunction-sections','-fdata-sections',
+        '-Wno-deprecated-declarations']
+ usr=linux(target_usr);lib=linux(target_lib)
+ startfiles=' '.join('$(arm-linux-gnueabihf-gcc -print-file-name=%s)'%n
+                     for n in ('crt1.o','crti.o','crtbegin.o'))
+ link_flags=shell(['-no-pie','-nostdlib','-Wl,--dynamic-linker=/lib/ld-linux-armhf.so.3',
+                   '-Wl,--disable-new-dtags',
+                   '-Wl,-rpath=/usr/X11R6/lib:/usr/dtvrec/lib:/lib:/usr/lib:/usr/local/lib',
+                   '-Wl,-rpath-link='+usr,'-Wl,-rpath-link='+lib,
+                   '-Wl,--hash-style=sysv','-Wl,--build-id=none',
+                   '-Wl,--allow-shlib-undefined','-Wl,-z,norelro'])+' '+startfiles
+ libs=' '.join([shell(['-L'+usr,'-L'+lib,'-Wl,-l:libcurl.so.4','-Wl,-l:libc.so.6',
+                       '-Wl,-l:ld-linux-armhf.so.3']),
+                '$(arm-linux-gnueabihf-gcc -print-file-name=libgcc.a)',
+                '$(arm-linux-gnueabihf-gcc -print-file-name=crtend.o)',
+                '$(arm-linux-gnueabihf-gcc -print-file-name=crtn.o)'])
+ header_root=BUILD/'curl-headers'
+ shutil.rmtree(header_root,ignore_errors=True)
+ header_root.mkdir(parents=True)
+ run_script('cache="$HOME/.cache/ub820-flac"\n'
+            'mkdir -p "$cache"\n'
+            'archive="$cache"/'+shell([CURL_ARCHIVE])+'\n'
+            'work=$(mktemp -d "$cache/.curl-headers.XXXXXX"); trap \'rm -rf "$work"\' EXIT\n'
+            'if [ ! -f "$archive" ]; then\n'
+            '  curl -fsSL --proto =https '+shell(['https://curl.se/download/'+CURL_ARCHIVE])+' -o "$work/archive"\n'
+            '  printf "%s  %s\\n" '+shell([CURL_SHA256])+' "$work/archive" | sha256sum -c -\n'
+            '  mv "$work/archive" "$archive"\n'
+            'fi\n'
+            'printf "%s  %s\\n" '+shell([CURL_SHA256])+' "$archive" | sha256sum -c -\n'
+            'tar -xzf "$archive" -C "$work"\n'
+            'cd "$work"/'+shell(['curl-'+CURL_VERSION])+'\n'
+            'CC=arm-linux-gnueabihf-gcc ./configure --host=arm-linux-gnueabihf '
+            '--without-ssl --without-zlib --without-libidn --without-librtmp --disable-ldap\n'
+            'cp -R include/curl '+shell([linux(header_root/'curl')]),
+            'opensubtitles-curl-headers.log')
+ cmd=K.cc_link('arm-linux-gnueabihf-gcc',shell([*flags,'-I'+linux(header_root),*include_flags()]),
+               [linux(s) for s in sources],linux(full),link_flags=link_flags,libs=libs,
+               objdir='"$o"',depdir=linux(deps))
+ run_script('o=$(mktemp -d); trap \'rm -rf "$o"\' EXIT\n'+cmd+
+            '\n'+shell(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)]),
+            'opensubtitles-curl-worker-compile.log')
+
+ dynamic=run(['arm-linux-gnueabihf-readelf','-d',linux(out)],'opensubtitles-curl-worker-dynamic.log')
+ needed=set(re.findall(r'\(NEEDED\).*?\[(.*?)\]',dynamic))
+ if 'libcurl.so.4' not in needed:raise SystemExit('OpenSubtitles worker does not link to firmware libcurl')
+ versions=run(['arm-linux-gnueabihf-readelf','-V',linux(out)],'opensubtitles-curl-worker-versions.log')
+ glibc_versions={tuple(int(x) for x in v.split('.')) for v in re.findall(r'Name: GLIBC_([0-9.]+)',versions)}
+ if any(v>(2,20) for v in glibc_versions):
+  raise SystemExit('OpenSubtitles worker needs a newer glibc than firmware 1.85 provides')
+
+ for firmware,firm in FIRMS.items():
+  fwroot=firm.parents[2]
+  fwusr=fwroot/'rootfs'/'usr_root'/'lib'
+  fwlib=fwroot/'rootfs'/'lib'
+  if not (fwusr/'libcurl.so.4').is_file() or not (fwlib/'ld-linux-armhf.so.3').is_file():
+   raise SystemExit(f'firmware {firmware} is missing the libcurl runtime')
+  run_script('q=$(mktemp -d); trap \'rm -rf "$q"\' EXIT\n'
+             'mkdir -p "$q/usr" "$q/tmp"\n'
+             'ln -s '+shell([linux(fwlib)])+' "$q/lib"\n'
+             'ln -s '+shell([linux(fwusr)])+' "$q/usr/lib"\n'
+             'ln -s '+shell([linux(fwroot/'appfs'/'dtvrec')])+' "$q/usr/dtvrec"\n'
+             'qemu-arm -L "$q" '+shell([linux(out),'--selftest']),
+             f'opensubtitles-curl-worker-selftest-{firmware}.log')
+
+ image=out.read_bytes()
+ generated=['#include <stddef.h>','const unsigned char ub_os_curl_worker_elf[]={']
+ generated.extend(','.join('0x%02x'%b for b in image[i:i+16])+','
+                  for i in range(0,len(image),16))
+ generated.extend(['};','const size_t ub_os_curl_worker_elf_size=sizeof(ub_os_curl_worker_elf);',''])
+ (GEN/'os_curl_worker.c').write_text('\n'.join(generated),newline='\n')
+ worker_inputs=inputs(roster(deps,K.depfile_names(sources)),['build.py','buildkit.py'])
+ linked={}
+ for p in required:
+  linked[p.name]={'path':str(p.relative_to(root)),'sha256':sha_file(p.resolve())}
+ return {'file':out.name,'sha256':sha_file(out),'bytes':out.stat().st_size,
+         'needed':sorted(needed),'glibc_versions':['.'.join(map(str,v)) for v in sorted(glibc_versions)],
+         'linked_against':linked,'selftest':'passed','selftest_firmwares':sorted(FIRMS),
+         'headers':{'version':CURL_VERSION,'archive':CURL_ARCHIVE,'sha256':CURL_SHA256},
+         'inputs':worker_inputs['inputs'],'inputs_sha256':worker_inputs['inputs_sha256']}
+
 def payload_sources(mid,name):
  """The sources of one payload (module id, payload name), relative to source/."""
  for m,_,meta in modules():
@@ -482,6 +637,7 @@ def module_sources():
 # engage's identity line in the RAM log names both. Written by every build (also --helper): it is
 # a function of VERSION alone; tests/platform/log/build_info_test.py checks the committed copy.
 BUILD_INFO=GEN/'build_info.h'
+OPENSUBTITLES_BUILD_CONFIG=BUILD/'opensubtitles_build_config.h'
 def helper_version(root=None):
  v=((root or ROOT)/'VERSION').read_text(encoding='utf-8').strip()
  if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z.+~-]{0,31}',v):raise SystemExit(f'source/VERSION: {v!r} is not a version (letters, digits, . + ~ -; at most 32)')
@@ -494,6 +650,15 @@ def write_build_info():
  GEN.mkdir(exist_ok=True)
  text=build_info_text(helper_version())
  if not BUILD_INFO.is_file() or BUILD_INFO.read_text(encoding='utf-8')!=text:BUILD_INFO.write_text(text,newline='\n')
+def write_opensubtitles_build_config():
+ key=os.environ.get('OPENSUBTITLES_API_KEY','')
+ if len(key)>256 or any(not (c.isascii() and (c.isalnum() or c in '-_.')) for c in key):
+  raise SystemExit('OPENSUBTITLES_API_KEY must contain at most 256 ASCII letters, digits, ".", "_" or "-"; the value is not shown')
+ BUILD.mkdir(exist_ok=True)
+ fd=os.open(OPENSUBTITLES_BUILD_CONFIG,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+ with os.fdopen(fd,'w',encoding='ascii',newline='\n') as config:
+  if os.name!='nt':os.fchmod(config.fileno(),0o600)
+  config.write('#define UB_OS_BUILD_API_KEY '+json.dumps(key)+'\n')
 def build_registry():
  """Honor module order for full builds and --helper builds alike."""
  registry='/* Generated by build.py. Do not edit. */\n#include "platform/supervisor/ub.h"\n'
@@ -599,8 +764,13 @@ def build_helper():
  RECIPE.extend([recipe,*['build/ffmpeg/lib/lib'+n+'.a' for n in ('avformat','avcodec','swresample','avutil')]])
  # `gcc <flags> <sources> -o engage` as its two halves: one object per source, compiled in
  # parallel (and cached), linked in the same order (objects in a WSL temporary directory)
- run_script('o=$(mktemp -d); trap \'rm -rf "$o"\' EXIT\n'+K.cc_link('arm-linux-gnueabihf-gcc',shell([*flags,*include_flags()]),
-            [linux(s) for s in helper_sources()],linux(full),libs=libs,link_flags=shell([*flags,*K.LINUX44_LDFLAGS]),objdir='"$o"',depdir=linux(deps))+'\n'+shell(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)]),'helper-compile.log')
+ write_opensubtitles_build_config()
+ try:
+  compile_flags=shell([*flags,'-include',linux(OPENSUBTITLES_BUILD_CONFIG),*include_flags()])
+  run_script('o=$(mktemp -d); trap \'rm -rf "$o"\' EXIT\n'+K.cc_link('arm-linux-gnueabihf-gcc',compile_flags,
+             [linux(s) for s in helper_sources()],linux(full),libs=libs,link_flags=shell([*flags,*K.LINUX44_LDFLAGS]),objdir='"$o"',depdir=linux(deps))+'\n'+shell(['arm-linux-gnueabihf-strip','-o',linux(out),linux(full)]),'helper-compile.log')
+ finally:
+  OPENSUBTITLES_BUILD_CONFIG.unlink()
  # engage, and every library it carries into the player's processes exactly as embedded
  # (payloads, assets, libubsubtext from generated/*.c: a --helper build checks the same bytes)
  embedded=[]
@@ -972,7 +1142,7 @@ def full_build():
    for p in meta.get('payloads',[]):
     label=f"{mid}_{p['name']}"
     out=BUILD/f'{label}.so';log=BUILD/f'{label}-compile.log';deps=depdir(label)
-    flags=[*EXPERIMENT_FLAGS,*['-D'+x for x in p.get('defines',[])]]
+    flags=['-std=gnu11',*EXPERIMENT_FLAGS,*['-D'+x for x in p.get('defines',[])]]
     cflags=['-shared','-fPIC','-nostdlib','-fno-stack-protector',*CFLAGS,*flags]
     c=K.cc_link('arm-linux-gnueabihf-gcc',shell([*cflags,'-Wl,--hash-style=sysv','-Wl,--build-id=none',*include_flags()]),
                 [linux(ROOT/s) for s in p['sources']],linux(out),objdir=f'"$o"/{label}',depdir=linux(deps))
@@ -1168,24 +1338,28 @@ def main():
  helper_only='--helper' in sys.argv[1:]
  if helper_only and any((GEN/n).read_text().startswith(EXPERIMENT_BANNER) for n in ('payloads.c','payloads.h')):
   raise SystemExit('generated/payloads.* come from a build with experiments: run a full build without UB820_EXPERIMENTS first')
+ if helper_only and not (GEN/'os_curl_worker.c').is_file():
+      raise SystemExit('generated/os_curl_worker.c is missing: run a full build with UB820_FIRMWARE_ROOT first')
  labels(modules())
  write_build_info()
- if helper_only:bus=helper_guard(bus_flags());build_registry();reports,assets,subtext,tool=[],[],None,None
+ if helper_only:bus=helper_guard(bus_flags());build_registry();reports,assets,subtext,tool=[],[],None,None;worker_report=None
  else:
   # the build id first: every payload and engage read it
   bus=stamp_bus_build_id()
-  # the four producers of generated/* share no file (each its own outputs and logs):
+  GEN.mkdir(exist_ok=True)
+  # The independent producers share no file; engage links them after all finish.
   # they run at the same time, the helper after all of them
   from concurrent.futures import ThreadPoolExecutor
-  with ThreadPoolExecutor(4) as pool:
-   steps=[pool.submit(step) for step in (full_build,build_assets,build_subtext,build_tool)]
-   reports,assets,subtext,tool=[s.result() for s in steps]
+  with ThreadPoolExecutor(5) as pool:
+   steps=[pool.submit(step) for step in (full_build,build_assets,build_subtext,build_tool,build_os_curl_worker)]
+   reports,assets,subtext,tool,worker_report=[s.result() for s in steps]
  if subtext:embed_libraries(subtext)
  out,smoke,listing,linux44,engage_inputs=build_helper()
  if EXPERIMENTS_ON and helper_only:raise SystemExit('experiments live in the payloads: run a full build')
  report={'target_firmware':sorted(FIRMS),'experiments':{e:EXPERIMENTS[e] for e in EXPERIMENTS_ON},
          'mode':'helper' if helper_only else 'full','dependency_files':sorted(DEPFILES),
          'modules':[m for m,_,_ in modules()],'payloads':reports,'assets':assets,'libraries':[subtext] if subtext else [],'tool':tool,
+         'opensubtitles_worker':worker_report,
          'helper_sha256':hashlib.sha256(out.read_bytes()).hexdigest(),'helper_bytes':out.stat().st_size,
          'helper_inputs':engage_inputs['inputs'],'helper_inputs_sha256':engage_inputs['inputs_sha256'],'toolchain':toolchain(),
          'linux44':linux44,'selftest':smoke,'module_listing':listing.splitlines(),'USB_written':False,'hardware_executed':False}

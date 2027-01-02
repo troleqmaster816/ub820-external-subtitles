@@ -252,6 +252,116 @@ int main(void){
   sys_feed_init(UB_SYS_F_EXTSUB|UB_SYS_F_REMOTE_KEYS,0,v);sys_feed_send();render();
   assert(!strcmp(widget(m.keytext[0])->text,"Subtitles")&&!strcmp(widget(m.keytext[2])->text,"View")&&!strcmp(widget(m.keytext[3])->text,"Folders first")&&!widget(m.footer)->text[0]);
   sys_feed_init(UB_SYS_F_EXTSUB,0,v);sys_feed_send();cases++;}
+ /* Find subtitle receives a disc title and paged languages, selects the configured default,
+  * then decodes results and returns to the matching language without any synchronous network work. */
+ reset(80,204);
+ {
+  static const struct ub_os_language languages[]={{"en","English"},{"sv","Swedish"}};
+  struct ub_os_result result={.file_id=123};
+  uint8_t lang_body[UB_OS_LANG_REPLY_MAX],reply[UB_OS_REPLY_MAX],api_error_reply[UB_OS_REPLY_ERROR_MAX];
+  static const uint8_t title[]="A test film";uint16_t lang_len,reply_len;
+  memset(&find_subtitle,0,sizeof find_subtitle);find_subtitle.stage=FIND_LOADING;
+  find_subtitle.title_ticket=11;find_subtitle.language_ticket[0]=12;
+  picker_helper_query(11,UB_BUS_OK,0,0,title,sizeof title);
+  lang_len=ub_os_lang_reply_put(lang_body,0,languages,2,2,"sv");assert(lang_len);
+  picker_helper_query(12,UB_BUS_OK,0,0,lang_body,lang_len);
+  assert(find_subtitle.stage==FIND_LANGUAGES&&m.selected==1&&!strcmp(find_subtitle.title,"A test film"));
+  strcpy(result.language,"sv");strcpy(result.release,"WEB");strcpy(result.file_name,"test.srt");
+  reply_len=ub_os_reply_put(reply,&result,1);find_subtitle.search_ticket=13;find_subtitle.stage=FIND_SEARCHING;
+  picker_helper_query(13,UB_BUS_OK,0,0,reply,reply_len);
+  assert(find_subtitle.stage==FIND_RESULTS&&find_subtitle.result_count==1&&!strcmp(find_subtitle.results[0].file_name,"test.srt"));
+  assert(find_key(KEY_LEFT)==PK_DONE&&find_subtitle.stage==FIND_LANGUAGES&&m.selected==1);
+  find_subtitle.download_ticket=14;find_subtitle.stage=FIND_DOWNLOADING;
+  assert(picker_helper_answer(14,UB_BUS_M_TERMINAL,UB_OS_E_EXISTS));
+  assert(find_subtitle.stage==FIND_OFF&&strstr(m.notice,"already")&&!strcmp(fl_listing.path,"/mnt/usb/sub"));
+  find_subtitle.download_ticket=15;find_subtitle.stage=FIND_DOWNLOADING;
+  assert(picker_helper_answer(15,UB_BUS_M_TERMINAL,UB_OS_E_QUOTA));
+  assert(find_subtitle.stage==FIND_ERROR&&strstr(m.notice,"download limit reached"));
+  static const char api_error[]="OpenSubtitles search returned HTTP 400: Unsupported language code";
+  uint16_t api_error_len=ub_os_error_reply_put(api_error_reply,sizeof api_error_reply,api_error);
+  assert(api_error_len);
+  find_subtitle.search_ticket=16;find_subtitle.stage=FIND_SEARCHING;
+  picker_helper_query(16,UB_BUS_OK,0,0,api_error_reply,api_error_len);
+  assert(find_subtitle.stage==FIND_ERROR&&strstr(find_subtitle.message,"HTTP 400: Unsupported language code"));
+  cases++;
+ }
+ /* A missing disc title must not discard the language reply, in either reply order. */
+ reset(80,204);
+ {
+  static const struct ub_os_language languages[]={{"en","English"}};
+  uint8_t lang_body[UB_OS_LANG_REPLY_MAX];
+  uint16_t lang_len=ub_os_lang_reply_put(lang_body,0,languages,1,1,"en");
+  assert(lang_len);
+  for(unsigned title_first=0;title_first<2;title_first++){
+   sys_feed_fresh_queue();
+   memset(&find_subtitle,0,sizeof find_subtitle);find_subtitle.stage=FIND_LOADING;
+   find_subtitle.title_ticket=11;find_subtitle.language_ticket[0]=12;
+   if(title_first)picker_helper_query(11,-1,0,0,0,0);
+   picker_helper_query(12,UB_BUS_OK,0,0,lang_body,lang_len);
+   if(!title_first){
+    assert(find_subtitle.stage==FIND_LOADING);
+    picker_helper_query(11,-1,0,0,0,0);
+   }
+   assert(find_subtitle.stage==FIND_LANGUAGES&&find_subtitle.language_count==1&&!find_subtitle.title[0]);
+   assert(strstr(widget(m.info)->text,"GREEN"));
+   assert(find_key(title_first?KEY_GREEN:KEY_OK)==PK_DONE&&find_subtitle.stage==FIND_KEYBOARD);
+   strcpy(find_subtitle.edit_title,"Manual title");
+   find_keyboard_search();
+   assert(find_subtitle.stage==FIND_SEARCHING&&!strcmp(find_subtitle.title,"Manual title"));
+  }
+  cases++;
+ }
+ /* The configured language, not the temporarily selected subtitle language, chooses the keyboard. */
+ reset(80,204);
+ {
+  static const struct {const char *code,*first,*special;} layouts[]={
+   {"en","Q","?"},{"sv","Q","\xc3\x85"},{"fi","Q","\xc3\x84"},
+   {"no","Q","\xc3\x98"},{"da","Q","\xc3\x86"},{"de","Q","\xc3\x9f"},
+   {"fr","A","\xc5\x92"},{"es","Q","\xc3\x91"},{"pt","Q","\xc3\x83"},
+   {"it","Q","\xc3\x8c"},{"nl","Q","\xc3\x8f"},{"pl","Q","\xc5\xbb"},
+   {"nb","Q","\xc3\x98"},{"sv-se","Q","\xc3\x85"},{"ja","Q","?"}
+  };
+  memset(&find_subtitle,0,sizeof find_subtitle);find_subtitle.stage=FIND_LANGUAGES;
+  find_subtitle.language_count=2;strcpy(find_subtitle.languages[0].code,"en");
+  strcpy(find_subtitle.languages[1].code,"sv");strcpy(find_subtitle.default_language,"pl");
+  m.selected=1;
+  assert(find_key(KEY_GREEN)==PK_DONE&&find_subtitle.stage==FIND_KEYBOARD&&m.selected==1);
+  for(unsigned i=0;i<sizeof layouts/sizeof *layouts;i++){
+   int found=0;
+   strcpy(find_subtitle.default_language,layouts[i].code);
+   assert(find_keyboard_rows()<=VIEW_ROWS&&!strcmp(find_keyboard_row(1)[0],layouts[i].first));
+   for(unsigned row=0;row<find_keyboard_rows();row++){
+    unsigned n=find_keyboard_count(row);assert(n&&n<=10);
+    for(unsigned col=0;col<n;col++)if(!strcmp(find_keyboard_row(row)[col],layouts[i].special))found=1;
+   }
+   assert(found);render();
+   assert(strstr(widget(m.rows[1])->text,layouts[i].first));
+  }
+  strcpy(find_subtitle.default_language,"pl");find_subtitle.keyboard_row=4;find_subtitle.keyboard_col=0;
+  memset(find_subtitle.edit_title,'x',UB_OS_TITLE_BYTES-2u);find_subtitle.edit_title[UB_OS_TITLE_BYTES-2u]=0;
+  assert(find_key(KEY_OK)==PK_DONE&&strlen(find_subtitle.edit_title)==UB_OS_TITLE_BYTES-2u&&find_subtitle.message[0]);
+  find_subtitle.edit_title[UB_OS_TITLE_BYTES-3u]=0;
+  assert(find_key(KEY_OK)==PK_DONE&&strlen(find_subtitle.edit_title)==UB_OS_TITLE_BYTES-1u&&!find_subtitle.message[0]);
+  assert(!strcmp(find_subtitle.edit_title+UB_OS_TITLE_BYTES-3u,"\xc4\x84"));
+  find_subtitle.edit_title[0]=0;find_subtitle.keyboard_row=1;find_subtitle.keyboard_col=9;
+  assert(find_key(KEY_DOWN)==PK_DONE&&find_subtitle.keyboard_row==2&&find_subtitle.keyboard_col==8);
+  find_subtitle.keyboard_col=0;
+  assert(find_key(KEY_DOWN)==PK_DONE&&find_key(KEY_DOWN)==PK_DONE&&find_subtitle.keyboard_row==4);
+  assert(find_key(KEY_OK)==PK_DONE&&!strcmp(find_subtitle.edit_title,"\xc4\x84"));
+  assert(find_key(KEY_DOWN)==PK_DONE&&find_key(KEY_DOWN)==PK_DONE);
+  assert(find_subtitle.keyboard_row+1u==find_keyboard_rows());
+  assert(find_key(KEY_RIGHT)==PK_DONE&&find_key(KEY_OK)==PK_DONE&&!find_subtitle.edit_title[0]);
+  assert(find_key(KEY_UP)==PK_DONE&&find_key(KEY_UP)==PK_DONE&&find_key(KEY_LEFT)==PK_DONE&&find_key(KEY_OK)==PK_DONE);
+  assert(!strcmp(find_subtitle.edit_title,"\xc4\x84"));
+  assert(find_key(KEY_BACK)==PK_DONE&&find_subtitle.stage==FIND_LANGUAGES&&m.selected==1);
+  assert(find_key(KEY_GREEN)==PK_DONE);
+  find_subtitle.keyboard_row=4;find_subtitle.keyboard_col=0;
+  assert(find_key(KEY_OK)==PK_DONE&&find_key(KEY_DOWN)==PK_DONE&&find_key(KEY_DOWN)==PK_DONE);
+  assert(find_key(KEY_RIGHT)==PK_DONE&&find_key(KEY_RIGHT)==PK_DONE&&find_key(KEY_RIGHT)==PK_DONE);
+  assert(find_key(KEY_OK)==PK_DONE&&find_subtitle.stage==FIND_SEARCHING&&find_subtitle.search_ticket);
+  assert(!strcmp(find_subtitle.title,"\xc4\x84")&&!strcmp(find_subtitle.retry_language,"sv"));
+  cases++;
+ }
  close_child(0);
  printf("subtitle_brightness_ui_test passed (%u scenarios)\n",cases);return 0;
 }

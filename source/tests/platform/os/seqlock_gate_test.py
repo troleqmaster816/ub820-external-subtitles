@@ -78,6 +78,19 @@ def listing(rows):
     return '\n'.join(f'{a:8x}:\t0000      \t' + t.replace(' ', '\t', 1) for a, t in rows)
 
 
+EARLY_RETURN = [(0x1000, 'ldr r4, [r0, #0]'), (0x1002, 'dmb ish'), (0x1004, 'cbz r4, 100c'),
+                (0x1006, 'mvn.w r0, #1'), (0x1008, 'bx lr'), (0x100a, 'nop'),
+                (0x100c, 'ldr r5, [r1, #0]'), (0x100e, 'dmb ish'),
+                (0x1010, 'ldr r3, [r0, #0]'), (0x1012, 'bx lr')]
+early_ok = B.seqlock_shape('ub_seq_read', B.listing_instructions(listing(EARLY_RETURN), with_addresses=True))
+early_bad_rows = [r if r[0] != 0x1008 else (0x1008, 'b.n 100c') for r in EARLY_RETURN]
+early_bad = B.seqlock_shape('ub_seq_read', B.listing_instructions(listing(early_bad_rows), with_addresses=True))
+if early_ok:
+    fails.append(f'a return-only base write is treated as reachable: {early_ok}')
+if not early_bad:
+    fails.append('a base write on a path to the second sequence load passes')
+
+
 spec_ok = B.seqlock_shape('ub_seq_write', B.listing_instructions(listing(SPEC_LISTING)))
 clobbered = [r if r[0] != 0x9f1e else (0x9f1e, 'ldrd r2, r4, [r1, #0]') for r in SPEC_LISTING] + [(0x9f20, 'str.w r3, [r2, #328] @ 0x148')]
 clobbered.sort(key=lambda r: r[0])

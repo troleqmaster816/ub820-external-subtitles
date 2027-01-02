@@ -34,6 +34,11 @@ static void on_event(void *user, const struct ub_bus_client_event *ev) {
   changed(l);
   return;
  }
+ case UB_BUS_CEV_QUERY:
+  if (l->query) l->query(l->user, ev->u.query.ticket, ev->u.query.result, ev->u.query.aux,
+                         ev->u.query.restarted, ev->u.query.body, ev->u.query.body_len);
+  changed(l);
+  return;
  default: return;
  }
 }
@@ -60,6 +65,13 @@ int helper_link_mutate(struct helper_link *l, uint16_t op, const void *body, uin
  int rc;
  if (!l->started) return UB_BUS_E_ROLE;
  rc = ub_bus_mutate(&l->client, op, body, len, key, HELPER_LINK_GIVE_UP_MS, ticket);
+ ub_ui_bus_sync(&l->bus);
+ return rc;
+}
+int helper_link_query(struct helper_link *l, uint16_t op, const void *body, uint16_t len, uint32_t *ticket) {
+ int rc;
+ if (!l->started) return UB_BUS_E_ROLE;
+ rc = ub_bus_query(&l->client, op, body, len, ticket);
  ub_ui_bus_sync(&l->bus);
  return rc;
 }

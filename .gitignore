@@ -1,4 +1,5 @@
 source/build/
+/release/
 engage_check
 __pycache__/
 *.pyc

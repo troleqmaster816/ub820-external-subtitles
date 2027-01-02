@@ -181,6 +181,8 @@ static void stick_paths(void) {
  CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_MKDIR, "/mnt/usb/sub/fonts"));
  CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/ub820_menu.cfg") && ub_ufs_stick_path_ok(UB_UFS_OP_LOAD, "/mnt/usb/sub/ub820_menu.cfg"));
  CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/ub820_menu.cfg") && !ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/menu.cfg"));
+ CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_READ, "/mnt/usb/sub/ub820_subtitle_123.srt") &&
+       ub_ufs_stick_path_ok(UB_UFS_OP_WRITE, "/mnt/usb/sub/ub820_subtitle_123.srt"));
  CHECK(ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts"));
  CHECK(!ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub") && !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts/") &&
        !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/Fonts") && !ub_ufs_stick_path_ok(UB_UFS_OP_LIST, "/mnt/usb/sub/fonts/x") &&
@@ -192,7 +194,10 @@ static void stick_paths(void) {
  CHECK(ub_ufs_user_file(p) && ub_ufs_read_max(p) == UB_UFS_USER_FILE_MAX);
  p[UB_UFS_PATH_MAX - 4] = 'x';
  CHECK(!ub_ufs_user_file(p) && !ub_ufs_stick_path_ok(UB_UFS_OP_READ, p));
- CHECK(ub_ufs_read_max("/mnt/usb/sub/ub820_menu.cfg") == UB_UFS_FILE_MAX && ub_ufs_read_max("/mnt/usb/sub/fonts/a.ttf") == UB_UFS_USER_FILE_MAX);
+ CHECK(ub_ufs_read_max("/mnt/usb/sub/ub820_menu.cfg") == UB_UFS_FILE_MAX &&
+       ub_ufs_read_max("/mnt/usb/sub/ub820_subtitle_123.srt") == UB_UFS_USER_FILE_MAX &&
+       ub_ufs_read_max("/mnt/usb/sub/ub820_subtitle_x.srt") == UB_UFS_FILE_MAX &&
+       ub_ufs_read_max("/mnt/usb/sub/fonts/a.ttf") == UB_UFS_USER_FILE_MAX);
  CHECK(ub_ufs_ram_path_ok(UB_UFS_RAM_PREFIX "uf.1.0") && !ub_ufs_ram_path_ok(UB_UFS_RAM_PREFIX "a b") && !ub_ufs_ram_path_ok("/tmp/x"));
  CHECK(ub_ufs_op_outputs(UB_UFS_OP_READ) && ub_ufs_op_outputs(UB_UFS_OP_LOAD) && ub_ufs_op_outputs(UB_UFS_OP_LIST) &&
        !ub_ufs_op_outputs(UB_UFS_OP_PROBE) && !ub_ufs_op_outputs(UB_UFS_OP_WRITE) && !ub_ufs_op_outputs(UB_UFS_OP_MKDIR));

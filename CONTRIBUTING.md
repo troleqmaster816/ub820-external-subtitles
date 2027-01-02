@@ -240,14 +240,51 @@ Several payloads may live in the same process, one per module part.
 
 ## Building the helper
 
-Run these commands in PowerShell from the repository root. The build uses
-Windows Python and a WSL distribution named `Ubuntu`.
+### Docker (optional)
 
-- **Windows** needs Python 3 with `pyelftools`, `capstone` and `keystone-engine`.
-- **WSL** needs Python 3 with tarfile extraction filters, `curl`, `make`, `gcc`,
+Docker builds both firmware variants and prepares the files for a USB stick.
+Install Docker with Compose and place the extracted firmware trees in sibling
+directories named `v182` and `v185`. From the repository root on Linux or macOS:
+
+```sh
+export UB820_FIRMWARE_BASE=/path/to/firmware
+export OPENSUBTITLES_API_KEY='<project API key>'
+docker compose run --build --rm builder
+```
+
+In PowerShell with Docker Desktop:
+
+```powershell
+$env:UB820_FIRMWARE_BASE = 'C:/firmware'
+$env:OPENSUBTITLES_API_KEY = '<project API key>'
+docker compose run --build --rm builder
+```
+
+Firmware is mounted read-only and dependencies are cached in a Docker volume.
+After a successful build, `release/` contains the USB files and license texts.
+Known output files are overwritten; other files already in `release/` are left
+alone. The folder is ignored by Git because its configuration can contain
+credentials and its helper embeds the API key. It is not a complete source
+distribution; see [license information](source/licenses/README.md) before
+redistributing a build.
+
+The existing Windows Python/WSL workflow below is unchanged; Docker is optional.
+
+### Native Linux or Windows/WSL
+
+Run these commands from the repository root. On Windows, the build uses
+Windows Python and a WSL distribution named `Ubuntu`; on Linux, `build.py`
+runs the build tools natively.
+
+- **Python** needs `pyelftools`, `capstone` and `keystone-engine`.
+- **Linux or WSL** needs Python 3 with tarfile extraction filters, `curl`, `make`, `gcc`,
   the ARM hard-float cross compiler
   (`arm-linux-gnueabihf-gcc`), its binutils and libc development files,
   and `qemu-arm`.
+
+The OpenSubtitles worker uses curl 7.49.1 headers, matching the firmware library.
+The build downloads and verifies the curl source archive into `~/.cache/ub820-flac/`
+if it is not already cached. It tests the worker against each configured firmware tree.
 
 **Both builds link FFmpeg.** The [WSL recipe](source/third_party/ffmpeg/build.py)
 downloads `ffmpeg-7.1.6.tar.xz` if it is missing from `~/.cache/ub820-flac/`.
@@ -256,7 +293,16 @@ For an offline build, have the tools and the verified archive in place first.
 
 ### Build without firmware files
 
+Set `OPENSUBTITLES_API_KEY` in the build environment to include the project's API key.
+It is embedded in the resulting helper binary and is therefore extractable; keep it out of
+source control and treat it as a public client-side key. If unset, OpenSubtitles search and
+downloads are unavailable in that build.
+Obtain the key for the application through the OpenSubtitles API consumers profile section.
+Their API docs require one developer key per application, prohibit prompting users to create
+their own keys, and ask developers to contact OpenSubtitles when releasing an application.
+
 ```powershell
+$env:OPENSUBTITLES_API_KEY = '<project API key>'
 python source/build.py --helper
 ```
 
@@ -273,9 +319,11 @@ included in the repository. Preserve their directory structure, including
 paths below to match your copies.
 
 ```powershell
+$env:OPENSUBTITLES_API_KEY = '<project API key>'
 $env:UB820_V182 = 'C:/firmware/v182'
 $env:UB820_FIRMWARE_DIR = 'C:/firmware/v182/appfs/dtvrec/bin'
 $env:UB820_FIRMWARE_DIR_185 = 'C:/firmware/v185/appfs/dtvrec/bin'
+$env:UB820_FIRMWARE_ROOT = 'C:/firmware/v185'
 python source/build.py
 ```
 
@@ -285,7 +333,7 @@ The DVD bridge finds `libXdavex`, `libXext` and `libX11` under
 `rootfs/usr_root/X11R6/lib` relative to the firmware root derived from that
 libc path.
 
-Both modes write `source/build/engage`, run its self-test and file hashing
+All build modes write `source/build/engage`, run its self-test and file hashing
 check under QEMU, and write reports to `source/build/`. Neither mode updates
 the program in `USB-CONTENTS/`.
 
